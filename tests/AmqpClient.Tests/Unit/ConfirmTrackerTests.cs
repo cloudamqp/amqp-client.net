@@ -4,6 +4,8 @@ namespace CloudAMQP.Amqp.Tests.Unit;
 
 public class ConfirmTrackerTests
 {
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
     private static (ConfirmTracker Tracker, ConfirmWaiter[] Waiters) WithWaiters(int count)
     {
         var tracker = new ConfirmTracker();
@@ -51,7 +53,7 @@ public class ConfirmTrackerTests
     public async Task Out_of_order_acks_settle_the_right_waiters()
     {
         var (tracker, w) = WithWaiters(3);
-        ValueTask<bool> all = tracker.WaitForAllAsync();
+        ValueTask<bool> all = tracker.WaitForAllAsync(Ct);
         tracker.Settle(3, multiple: false, ack: true);
         tracker.Settle(1, multiple: false, ack: true);
         Assert.True(await w[0].Task);
@@ -87,14 +89,14 @@ public class ConfirmTrackerTests
         tracker.Settle(3, multiple: true, ack: true);
         Assert.True(await waiter.Task);
         Assert.Equal(0, tracker.Outstanding);
-        Assert.True(await tracker.WaitForAllAsync());
+        Assert.True(await tracker.WaitForAllAsync(Ct));
     }
 
     [Fact]
     public async Task Wait_for_all_completes_at_once_when_nothing_is_outstanding()
     {
         var tracker = new ConfirmTracker();
-        ValueTask<bool> all = tracker.WaitForAllAsync();
+        ValueTask<bool> all = tracker.WaitForAllAsync(Ct);
         Assert.True(all.IsCompleted);
         Assert.True(await all);
     }
@@ -105,7 +107,7 @@ public class ConfirmTrackerTests
         var tracker = new ConfirmTracker();
         tracker.Register(null);
         tracker.Register(null);
-        ValueTask<bool> all = tracker.WaitForAllAsync();
+        ValueTask<bool> all = tracker.WaitForAllAsync(Ct);
         tracker.Settle(1, multiple: false, ack: true);
         Assert.False(all.IsCompleted);
         tracker.Settle(2, multiple: false, ack: true);
@@ -119,7 +121,7 @@ public class ConfirmTrackerTests
         tracker.Register(null);
         tracker.Register(null);
         tracker.Settle(1, multiple: false, ack: false);
-        ValueTask<bool> all = tracker.WaitForAllAsync();
+        ValueTask<bool> all = tracker.WaitForAllAsync(Ct);
         tracker.Settle(2, multiple: false, ack: true);
         Assert.False(await all);
     }
@@ -130,7 +132,7 @@ public class ConfirmTrackerTests
         var (tracker, w) = WithWaiters(1);
         tracker.Settle(1, multiple: false, ack: false);
         Assert.False(await w[0].Task);
-        Assert.True(await tracker.WaitForAllAsync());
+        Assert.True(await tracker.WaitForAllAsync(Ct));
     }
 
     [Fact]
@@ -139,9 +141,9 @@ public class ConfirmTrackerTests
         var tracker = new ConfirmTracker();
         tracker.Register(null);
         tracker.Settle(1, multiple: false, ack: false);
-        Assert.False(await tracker.WaitForAllAsync());
+        Assert.False(await tracker.WaitForAllAsync(Ct));
         tracker.Register(null);
-        ValueTask<bool> second = tracker.WaitForAllAsync();
+        ValueTask<bool> second = tracker.WaitForAllAsync(Ct);
         tracker.Settle(2, multiple: false, ack: true);
         Assert.True(await second);
     }
@@ -151,9 +153,9 @@ public class ConfirmTrackerTests
     {
         var tracker = new ConfirmTracker();
         tracker.Register(null);
-        ValueTask<bool> first = tracker.WaitForAllAsync();
+        ValueTask<bool> first = tracker.WaitForAllAsync(Ct);
         tracker.Register(null);
-        ValueTask<bool> second = tracker.WaitForAllAsync();
+        ValueTask<bool> second = tracker.WaitForAllAsync(Ct);
         tracker.Settle(2, multiple: false, ack: false);
         Assert.False(first.IsCompleted);
         tracker.Settle(1, multiple: false, ack: true);
@@ -162,10 +164,73 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
+    public async Task Overlapping_barriers_both_see_a_nack_that_both_cover()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        ValueTask<bool> first = tracker.WaitForAllAsync(Ct);
+        tracker.Register(null);
+        ValueTask<bool> second = tracker.WaitForAllAsync(Ct);
+        tracker.Settle(1, multiple: false, ack: false);
+        Assert.False(await first);
+        Assert.False(second.IsCompleted);
+        tracker.Settle(2, multiple: false, ack: true);
+        Assert.False(await second);
+        Assert.True(await tracker.WaitForAllAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_nack_is_not_lost_when_an_earlier_wait_was_canceled()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        ValueTask<bool> abandoned = tracker.WaitForAllAsync(cts.Token);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await abandoned);
+        tracker.Settle(1, multiple: false, ack: false);
+        Assert.False(await tracker.WaitForAllAsync(Ct));
+        Assert.True(await tracker.WaitForAllAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_nack_is_not_lost_when_the_wait_is_canceled_after_the_nack()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        tracker.Register(null);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        ValueTask<bool> abandoned = tracker.WaitForAllAsync(cts.Token);
+        tracker.Settle(1, multiple: false, ack: false);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await abandoned);
+        ValueTask<bool> next = tracker.WaitForAllAsync(Ct);
+        Assert.False(next.IsCompleted);
+        tracker.Settle(2, multiple: false, ack: true);
+        Assert.False(await next);
+        Assert.True(await tracker.WaitForAllAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_canceled_wait_that_saw_only_acks_does_not_hide_a_later_nack()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await tracker.WaitForAllAsync(new CancellationToken(canceled: true))
+        );
+        tracker.Settle(1, multiple: false, ack: true);
+        tracker.Register(null);
+        tracker.Settle(2, multiple: false, ack: false);
+        Assert.False(await tracker.WaitForAllAsync(Ct));
+        Assert.True(await tracker.WaitForAllAsync(Ct));
+    }
+
+    [Fact]
     public async Task Close_fails_waiters_and_barriers_and_later_calls_throw()
     {
         var (tracker, w) = WithWaiters(2);
-        ValueTask<bool> all = tracker.WaitForAllAsync();
+        ValueTask<bool> all = tracker.WaitForAllAsync(Ct);
         tracker.Close(new IOException("socket gone"));
 
         var error = await Assert.ThrowsAsync<ConnectionClosedException>(async () =>
@@ -176,7 +241,7 @@ public class ConfirmTrackerTests
         await Assert.ThrowsAsync<ConnectionClosedException>(async () => await all);
         Assert.Throws<ConnectionClosedException>(() => tracker.Register(null));
         await Assert.ThrowsAsync<ConnectionClosedException>(async () =>
-            await tracker.WaitForAllAsync()
+            await tracker.WaitForAllAsync(Ct)
         );
         Assert.Equal(0, tracker.Outstanding);
         tracker.Close(new IOException("second close is ignored"));
@@ -203,7 +268,7 @@ public class ConfirmTrackerTests
     public async Task Barrier_waiter_is_pooled_too()
     {
         var tracker = new ConfirmTracker();
-        Assert.True(await tracker.WaitForAllAsync());
+        Assert.True(await tracker.WaitForAllAsync(Ct));
         ConfirmWaiter reused = tracker.RentWaiter();
         tracker.Register(reused);
         tracker.Settle(1, multiple: false, ack: true);

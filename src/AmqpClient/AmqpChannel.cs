@@ -598,15 +598,16 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// <summary>
     /// Waits until every publish so far is confirmed. False if the broker nacked any of them.
     /// </summary>
+    /// <remarks>
+    /// A nack is reported until a call has returned false for it. Calls that wait at the same time
+    /// all return false, and the calls after them return true. A canceled call returns nothing, so
+    /// the next call reports the nack.
+    /// </remarks>
     public async Task<bool> WaitForConfirmsAsync(CancellationToken cancellationToken = default)
     {
         ConfirmTracker confirms = _confirms
             ?? throw new InvalidOperationException("Call ConfirmSelectAsync first");
-        return await confirms
-            .WaitForAllAsync()
-            .AsTask()
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return await confirms.WaitForAllAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Starts a transaction mode on the channel.</summary>
