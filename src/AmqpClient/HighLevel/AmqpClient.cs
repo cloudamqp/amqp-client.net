@@ -261,7 +261,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// 75 to 125 % of the doubled delay. The cap lowers the upper end, so the jitter stays.
+    /// 75 to 125 % of the doubled delay. Capped, 60 to 100 % of
+    /// <see cref="ClientOptions.MaxReconnectDelay"/>.
     /// </summary>
     internal TimeSpan Backoff(int failures)
     {

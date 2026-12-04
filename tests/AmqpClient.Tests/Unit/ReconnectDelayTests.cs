@@ -22,7 +22,7 @@ public class ReconnectDelayTests
     {
         await using var client = new AmqpClient("amqp://localhost");
 
-        for (int failures = 0; failures < 4; failures++)
+        for (int failures = 0; failures < 5; failures++)
         {
             double seconds = Math.Pow(2, failures);
             for (int i = 0; i < 100; i++)
@@ -39,8 +39,14 @@ public class ReconnectDelayTests
     {
         await using var client = new AmqpClient("amqp://localhost");
 
-        for (int failures = 0; failures < 20; failures++)
-        for (int i = 0; i < 100; i++)
-            Assert.InRange(client.Backoff(failures), TimeSpan.Zero, TimeSpan.FromSeconds(30));
+        for (int failures = 5; failures < 20; failures++)
+        {
+            TimeSpan[] delays = [.. Enumerable.Range(0, 100).Select(_ => client.Backoff(failures))];
+
+            Assert.All(delays, delay =>
+                Assert.InRange(delay, TimeSpan.FromSeconds(18), TimeSpan.FromSeconds(30))
+            );
+            Assert.True(delays.Distinct().Count() > 1);
+        }
     }
 }
