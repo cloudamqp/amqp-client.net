@@ -1,3 +1,4 @@
+using System.Reflection;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -212,18 +213,25 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
-    public async Task A_canceled_wait_that_saw_only_acks_does_not_hide_a_later_nack()
+    public async Task Reported_nacks_are_dropped_while_waits_overlap()
     {
         var tracker = new ConfirmTracker();
+        var nacked =
+            (List<ulong>)
+                typeof(ConfirmTracker)
+                    .GetField("_nacked", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .GetValue(tracker)!;
         tracker.Register(null);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await tracker.WaitForAllAsync(new CancellationToken(canceled: true))
-        );
-        tracker.Settle(1, multiple: false, ack: true);
-        tracker.Register(null);
-        tracker.Settle(2, multiple: false, ack: false);
-        Assert.False(await tracker.WaitForAllAsync(Ct));
-        Assert.True(await tracker.WaitForAllAsync(Ct));
+        ValueTask<bool> wait = tracker.WaitForAllAsync(Ct);
+        for (ulong seq = 1; seq <= 10; seq++)
+        {
+            tracker.Register(null);
+            ValueTask<bool> next = tracker.WaitForAllAsync(Ct);
+            tracker.Settle(seq, multiple: false, ack: false);
+            Assert.False(await wait);
+            Assert.Equal([seq], nacked);
+            wait = next;
+        }
     }
 
     [Fact]

@@ -130,8 +130,10 @@ internal sealed class ConfirmTracker
         lock (_lock)
         {
             _reportedUpTo = Math.Max(_reportedUpTo, barrier.UpTo);
-            if (_barriers.Count == 0)
-                _nacked.RemoveAll(seq => seq <= _reportedUpTo);
+            ulong keep = _reportedUpTo;
+            foreach (Barrier pending in _barriers)
+                keep = Math.Min(keep, pending.From);
+            _nacked.RemoveAll(seq => seq <= keep);
         }
         return allAcked;
     }
