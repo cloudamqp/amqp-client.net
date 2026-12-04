@@ -291,19 +291,22 @@ public sealed partial class AmqpClient : IAsyncDisposable
             return ValueTask.FromResult(session);
         if (Volatile.Read(ref _started) == 0)
             throw new InvalidOperationException("Call StartAsync before using the client");
-        if (_stopping.IsCancellationRequested)
+        if (!_stopping.IsCancellationRequested)
         {
-            throw Volatile.Read(ref _stopReason) is { } reason
-                ? new ConnectionClosedException(reason.Message, reason)
-                : new ConnectionClosedException("The client is stopped");
+            // The supervisor waits for OnConnected, so a wait for the next session would never end
+            if (_onConnectedRun.Value?.Value is { } own)
+                own.Connection.ThrowIfClosed();
+            // The supervisor may not have seen the drop yet; don't hand out the closed session
+            if (session is not null)
+                ForgetSession(session);
+            // StopAsync fails only the source it finds, so read it before the check
+            Task<Session> ready = _ready.Task;
+            if (!_stopping.IsCancellationRequested)
+                return new ValueTask<Session>(ready.WaitAsync(cancellationToken));
         }
-        // The supervisor waits for OnConnected, so a wait for the next session would never end
-        if (_onConnectedRun.Value?.Value is { } own)
-            own.Connection.ThrowIfClosed();
-        // The supervisor may not have seen the drop yet; don't hand out the closed session
-        if (session is not null)
-            ForgetSession(session);
-        return new ValueTask<Session>(_ready.Task.WaitAsync(cancellationToken));
+        throw Volatile.Read(ref _stopReason) is { } reason
+            ? new ConnectionClosedException(reason.Message, reason)
+            : new ConnectionClosedException("The client is stopped");
     }
 
     private void ForgetSession(Session closed)
