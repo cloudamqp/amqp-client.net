@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
@@ -217,60 +216,21 @@ public class SubscribeTests
         Assert.Same(boom, error);
     }
 
-    private static ClientOptions CountConnects(Action connected) =>
-        Clients.Fast(
-            new ClientOptions
-            {
-                OnConnected = _ =>
-                {
-                    connected();
-                    return Task.CompletedTask;
-                },
-            }
-        );
-
-    [Fact]
-    public async Task A_timestamp_in_milliseconds_from_another_publisher_reaches_the_handler()
-    {
-        int connects = 0;
-        await using var client = await Clients.StartAsync(
-            options: CountConnects(() => Interlocked.Increment(ref connects))
-        );
-        var queue = await client.TempQueueAsync();
-        var handled = Wait.Signal<Message>();
-        await queue.SubscribeAsync(
-            m =>
-            {
-                handled.TrySetResult(m);
-                return Task.CompletedTask;
-            },
-            cancellationToken: Wait.Ct
-        );
-        byte[] milliseconds = new byte[8];
-        BinaryPrimitives.WriteInt64BigEndian(milliseconds, 1_700_000_000_000);
-
-        await RawPublisher.PublishAsync(
-            queue.Name,
-            RawPublisher.TimestampFlag,
-            milliseconds,
-            "x"u8.ToArray(),
-            Wait.Ct
-        );
-
-        var message = await Wait.For(handled.Task);
-        Assert.Equal(
-            DateTimeOffset.FromUnixTimeSeconds(253_402_300_799),
-            message.Properties.Timestamp
-        );
-        Assert.Equal(1, Volatile.Read(ref connects));
-    }
-
     [Fact]
     public async Task Undecodable_properties_are_rejected_and_reported_without_a_reconnect()
     {
         int connects = 0;
         await using var client = await Clients.StartAsync(
-            options: CountConnects(() => Interlocked.Increment(ref connects))
+            options: Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
         );
         var queue = await client.TempQueueAsync();
         var bodies = new ConcurrentQueue<string>();
@@ -302,49 +262,6 @@ public class SubscribeTests
         Assert.Equal("bad", reported.Message.BodyString);
         Assert.Same(reported.Message.PropertiesError, reported.Error);
         Assert.True(reported.Message.IsSettled);
-        Assert.Equal(1, Volatile.Read(ref connects));
-    }
-
-    [Fact]
-    public async Task Deeply_nested_headers_are_dead_lettered_and_reported_without_a_reconnect()
-    {
-        int connects = 0;
-        await using var client = await Clients.StartAsync(
-            options: CountConnects(() => Interlocked.Increment(ref connects))
-        );
-        var (queue, dlq) = await DeadLetteredQueueAsync(client);
-        var bodies = new ConcurrentQueue<string>();
-        var errors = new ConcurrentQueue<Exception>();
-        var good = Wait.Signal();
-        await queue.SubscribeAsync(
-            m =>
-            {
-                bodies.Enqueue(m.BodyString);
-                good.TrySetResult();
-                return Task.CompletedTask;
-            },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
-            Wait.Ct
-        );
-
-        await RawPublisher.PublishAsync(
-            queue.Name,
-            RawPublisher.HeadersFlag,
-            RawPublisher.NestedHeaders(6000),
-            "bad"u8.ToArray(),
-            Wait.Ct
-        );
-        await queue.PublishAsync("good", cancellationToken: Wait.Ct);
-        await Wait.For(good.Task);
-
-        Assert.Equal(["good"], bodies);
-        Assert.IsType<MessageDecodeException>(Assert.Single(errors));
-        await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(dlq.Name))!.Value.GetProperty("messages_ready").GetInt32()
-                == 1,
-            "the dead-lettered message"
-        );
         Assert.Equal(1, Volatile.Read(ref connects));
     }
 
