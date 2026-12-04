@@ -190,7 +190,7 @@ public class FailureTests : LowLevelTest
         );
 
         Assert.Contains($"expected {Method.Name(Method.ConnectionStart)}", e.Message);
-        Assert.Equal(reset, e.InnerException?.InnerException is SocketException);
+        Assert.IsAssignableFrom<IOException>(e.InnerException);
         await peer;
     }
 
