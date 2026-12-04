@@ -1,0 +1,163 @@
+using System;
+using System.Globalization;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
+namespace CloudAMQP.Amqp;
+
+/// <summary>
+/// Settings for an AMQP connection. Create from a URI with <see cref="Parse"/>, then change
+/// properties with a <c>with</c> expression.
+/// </summary>
+public sealed record ConnectionOptions
+{
+    /// <summary>Broker host name.</summary>
+    public string Host { get; init; } = "localhost";
+
+    /// <summary>Broker port. The default is 5672, or 5671 with TLS.</summary>
+    public int Port { get; init; } = 5672;
+
+    /// <summary>Use TLS. Set by the <c>amqps</c> scheme.</summary>
+    public bool Tls { get; init; }
+
+    /// <summary>User name for PLAIN authentication.</summary>
+    public string User { get; init; } = "guest";
+
+    /// <summary>Password for PLAIN authentication.</summary>
+    public string Password { get; init; } = "guest";
+
+    /// <summary>Virtual host.</summary>
+    public string VirtualHost { get; init; } = "/";
+
+    /// <summary>Heartbeat interval in seconds. Null uses the broker's value, 0 turns heartbeats off.</summary>
+    public int? Heartbeat { get; init; }
+
+    /// <summary>Maximum frame size in bytes. The broker can lower it. Minimum 4096.</summary>
+    public int FrameMax { get; init; } = 131_072;
+
+    /// <summary>Maximum number of channels. The broker can lower it.</summary>
+    public int ChannelMax { get; init; } = 2048;
+
+    /// <summary>Connection name shown in the broker management UI. Defaults to the process name.</summary>
+    public string? ConnectionName { get; init; }
+
+    /// <summary>Verify the broker's TLS certificate and host name.</summary>
+    public bool VerifyPeer { get; init; } = true;
+
+    /// <summary>Client certificates for TLS authentication.</summary>
+    public X509CertificateCollection? ClientCertificates { get; init; }
+
+    /// <summary>Custom certificate validation. Overrides <see cref="VerifyPeer"/>.</summary>
+    public RemoteCertificateValidationCallback? CertificateValidation { get; init; }
+
+    /// <summary>Time limit for TCP connect, TLS and the AMQP handshake.</summary>
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>TCP keepalive idle time, probe interval and probe count. Null turns keepalive off.</summary>
+    public (int Idle, int Interval, int Count)? Keepalive { get; init; } = (60, 10, 3);
+
+    /// <summary>
+    /// Bytes of written but unsent frames before publishers wait. Limits memory when the
+    /// broker or the network is slower than the application.
+    /// </summary>
+    public int MaxPendingWriteBytes { get; init; } = 4 * 1024 * 1024;
+
+    /// <summary>Parses an <c>amqp://</c> or <c>amqps://</c> URI.</summary>
+    /// <remarks>
+    /// Query parameters: <c>heartbeat</c>, <c>frame_max</c>, <c>channel_max</c>, <c>connection_name</c>
+    /// (or <c>name</c>), <c>verify_peer</c>, <c>connect_timeout</c> (seconds) and <c>keepalive</c>
+    /// (<c>idle:interval:count</c>).
+    /// </remarks>
+    public static ConnectionOptions Parse(string uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out Uri? parsed))
+            throw new ArgumentException($"Invalid AMQP URI: {Redact(uri)}", nameof(uri));
+        bool tls = parsed.Scheme switch
+        {
+            "amqp" => false,
+            "amqps" => true,
+            _ => throw new ArgumentException($"Unsupported URI scheme '{parsed.Scheme}', use amqp or amqps",
+                nameof(uri)),
+        };
+        var options = new ConnectionOptions
+        {
+            Tls = tls,
+            Host = string.IsNullOrEmpty(parsed.Host) ? "localhost" : parsed.IdnHost,
+            Port = parsed.IsDefaultPort || parsed.Port < 0 ? (tls ? 5671 : 5672) : parsed.Port,
+        };
+        options = WithUserInfo(options, parsed.UserInfo);
+        string path = parsed.AbsolutePath;
+        if (path.Length > 1) options = options with { VirtualHost = Uri.UnescapeDataString(path[1..]) };
+        return WithQuery(options, parsed.Query);
+    }
+
+    private static ConnectionOptions WithUserInfo(ConnectionOptions options, string userInfo)
+    {
+        if (string.IsNullOrEmpty(userInfo)) return options;
+        int colon = userInfo.IndexOf(':', StringComparison.Ordinal);
+        string user = colon < 0 ? userInfo : userInfo[..colon];
+        string password = colon < 0 ? options.Password : userInfo[(colon + 1)..];
+        return options with { User = Uri.UnescapeDataString(user), Password = Uri.UnescapeDataString(password) };
+    }
+
+    private static ConnectionOptions WithQuery(ConnectionOptions options, string query)
+    {
+        if (string.IsNullOrEmpty(query) || query == "?") return options;
+        foreach (string pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=', StringComparison.Ordinal);
+            string key = Uri.UnescapeDataString(eq < 0 ? pair : pair[..eq]);
+            string value = eq < 0 ? "" : Uri.UnescapeDataString(pair[(eq + 1)..]);
+            options = key switch
+            {
+                "heartbeat" => options with { Heartbeat = ParseInt(key, value) },
+                "frame_max" => options with { FrameMax = ParseInt(key, value) },
+                "channel_max" => options with { ChannelMax = ParseInt(key, value) },
+                "connection_name" or "name" => options with { ConnectionName = value },
+                "verify_peer" => options with { VerifyPeer = value is not ("false" or "none" or "0") },
+                "connect_timeout" => options with
+                {
+                    ConnectTimeout = TimeSpan.FromSeconds(double.Parse(value, CultureInfo.InvariantCulture)),
+                },
+                "keepalive" => options with { Keepalive = ParseKeepalive(value) },
+                _ => options,
+            };
+        }
+        return options;
+    }
+
+    private static int ParseInt(string key, string value) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int result)
+            ? result
+            : throw new ArgumentException($"Invalid value '{value}' for URI parameter {key}");
+
+    private static (int, int, int)? ParseKeepalive(string value)
+    {
+        if (value is "" or "0" or "false") return null;
+        string[] parts = value.Split(':');
+        if (parts.Length != 3)
+            throw new ArgumentException($"Invalid keepalive '{value}', expected idle:interval:count");
+        return (ParseInt("keepalive", parts[0]), ParseInt("keepalive", parts[1]), ParseInt("keepalive", parts[2]));
+    }
+
+    internal void Validate()
+    {
+        if (FrameMax < 4096) throw new ArgumentOutOfRangeException(nameof(FrameMax), FrameMax, "Minimum is 4096");
+        if (ChannelMax is < 1 or > ushort.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(ChannelMax), ChannelMax, "Must be 1 to 65535");
+        if (Heartbeat is < 0 or > ushort.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(Heartbeat), Heartbeat, "Must be 0 to 65535");
+    }
+
+    internal static string Redact(string uri)
+    {
+        int at = uri.IndexOf('@', StringComparison.Ordinal);
+        int scheme = uri.IndexOf("://", StringComparison.Ordinal);
+        return at > 0 && scheme > 0 && at > scheme ? string.Concat(uri.AsSpan(0, scheme + 3), "***", uri.AsSpan(at)) : uri;
+    }
+
+    /// <summary>Hides the password.</summary>
+    public override string ToString() =>
+        $"{(Tls ? "amqps" : "amqp")}://{User}@{Host}:{Port}/{Uri.EscapeDataString(VirtualHost)}";
+}

@@ -1,0 +1,150 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Threading.Tasks.Sources;
+
+namespace CloudAMQP.Amqp;
+
+/// <summary>
+/// Tracks publisher confirms on one channel. Sequence numbers are assigned under the connection
+/// write lock, so they match the order the broker sees the publishes.
+/// </summary>
+internal sealed class ConfirmTracker
+{
+    private readonly object _lock = new();
+    private readonly Dictionary<ulong, ConfirmWaiter?> _pending = [];
+    private readonly List<Barrier> _barriers = [];
+    private readonly List<ulong> _nacked = [];
+    private readonly ConcurrentQueue<ConfirmWaiter> _pool = new();
+    private ulong _nextSeq = 1;
+    private ulong _lowestUnconfirmed = 1;
+    private ulong _lastBarrierUpTo;
+    private Exception? _closed;
+
+    private readonly record struct Barrier(ulong From, ulong UpTo, ConfirmWaiter Waiter);
+
+    /// <summary>Number of publishes not yet confirmed.</summary>
+    public int Outstanding
+    {
+        get
+        {
+            lock (_lock) return _pending.Count;
+        }
+    }
+
+    /// <summary>Assigns the next sequence number. Call under the connection write lock, right before writing the frames.</summary>
+    public ulong Register(ConfirmWaiter? waiter)
+    {
+        lock (_lock)
+        {
+            if (_closed is not null) throw AmqpConnection.Closed(_closed);
+            ulong seq = _nextSeq++;
+            _pending[seq] = waiter;
+            return seq;
+        }
+    }
+
+    public ConfirmWaiter RentWaiter() => _pool.TryDequeue(out ConfirmWaiter? waiter) ? waiter : new ConfirmWaiter(this);
+
+    internal void ReturnWaiter(ConfirmWaiter waiter)
+    {
+        if (_pool.Count < 1024) _pool.Enqueue(waiter);
+    }
+
+    /// <summary>Handles basic.ack or basic.nack from the broker.</summary>
+    public void Settle(ulong tag, bool multiple, bool ack)
+    {
+        lock (_lock)
+        {
+            if (multiple)
+            {
+                for (ulong seq = _lowestUnconfirmed; seq <= tag; seq++) SettleOne(seq, ack);
+            }
+            else
+            {
+                SettleOne(tag, ack);
+            }
+            while (_lowestUnconfirmed < _nextSeq && !_pending.ContainsKey(_lowestUnconfirmed)) _lowestUnconfirmed++;
+            CompleteBarriers();
+        }
+    }
+
+    private void SettleOne(ulong seq, bool ack)
+    {
+        if (!_pending.Remove(seq, out ConfirmWaiter? waiter)) return;
+        if (waiter is not null) waiter.SetResult(ack);
+        else if (!ack) _nacked.Add(seq);
+    }
+
+    /// <summary>Waits until every publish so far is confirmed. False if any publish without its own waiter was nacked.</summary>
+    public ValueTask<bool> WaitForAllAsync()
+    {
+        lock (_lock)
+        {
+            if (_closed is not null) throw AmqpConnection.Closed(_closed);
+            ulong upTo = _nextSeq - 1;
+            var barrier = new Barrier(_lastBarrierUpTo, upTo, RentWaiter());
+            _lastBarrierUpTo = upTo;
+            _barriers.Add(barrier);
+            CompleteBarriers();
+            return barrier.Waiter.Task;
+        }
+    }
+
+    private void CompleteBarriers()
+    {
+        for (int i = _barriers.Count - 1; i >= 0; i--)
+        {
+            Barrier barrier = _barriers[i];
+            if (barrier.UpTo >= _lowestUnconfirmed) continue;
+            _barriers.RemoveAt(i);
+            barrier.Waiter.SetResult(!_nacked.Exists(seq => seq > barrier.From && seq <= barrier.UpTo));
+        }
+        if (_barriers.Count == 0) _nacked.RemoveAll(seq => seq <= _lastBarrierUpTo);
+    }
+
+    /// <summary>Fails every waiter. Later registrations throw.</summary>
+    public void Close(Exception reason)
+    {
+        lock (_lock)
+        {
+            if (_closed is not null) return;
+            _closed = reason;
+            foreach (ConfirmWaiter? waiter in _pending.Values) waiter?.SetException(AmqpConnection.Closed(reason));
+            foreach (Barrier barrier in _barriers) barrier.Waiter.SetException(AmqpConnection.Closed(reason));
+            _pending.Clear();
+            _barriers.Clear();
+        }
+    }
+}
+
+/// <summary>A reusable awaitable for one confirm. Returned to the pool after its result is read.</summary>
+internal sealed class ConfirmWaiter(ConfirmTracker owner) : IValueTaskSource<bool>
+{
+    private ManualResetValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = true };
+
+    public ValueTask<bool> Task => new(this, _core.Version);
+
+    public void SetResult(bool ack) => _core.SetResult(ack);
+
+    public void SetException(Exception error) => _core.SetException(error);
+
+    public bool GetResult(short token)
+    {
+        try
+        {
+            return _core.GetResult(token);
+        }
+        finally
+        {
+            _core.Reset();
+            owner.ReturnWaiter(this);
+        }
+    }
+
+    public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+    public void OnCompleted(Action<object?> continuation, object? state, short token,
+        ValueTaskSourceOnCompletedFlags flags) => _core.OnCompleted(continuation, state, token, flags);
+}

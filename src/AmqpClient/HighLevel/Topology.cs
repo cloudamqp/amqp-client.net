@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace CloudAMQP.Amqp;
+
+/// <summary>
+/// Remembers what the client declared, so it can be declared again after a reconnect: exchanges,
+/// then queues, then bindings, then subscriptions.
+/// </summary>
+internal sealed class Topology(AmqpClient client)
+{
+    private readonly object _lock = new();
+    private readonly Dictionary<string, AmqpExchange> _exchanges = new(StringComparer.Ordinal);
+    private readonly List<AmqpQueue> _queues = [];
+    private readonly List<Binding> _bindings = [];
+    private readonly List<Subscription> _subscriptions = [];
+
+    /// <summary>A queue or exchange binding. The destination is a queue object when known, so renames follow.</summary>
+    internal sealed record Binding(
+        bool ToExchange, AmqpQueue? Queue, string Destination, string Source, string Key,
+        IReadOnlyDictionary<string, object?>? Arguments)
+    {
+        public string DestinationName => Queue?.Name ?? Destination;
+    }
+
+    public AmqpExchange? FindExchange(string name)
+    {
+        lock (_lock) return _exchanges.GetValueOrDefault(name);
+    }
+
+    public AmqpQueue? FindQueue(string name)
+    {
+        lock (_lock) return name.Length == 0 ? null : _queues.Find(q => q.RequestedName == name);
+    }
+
+    public void Add(AmqpExchange exchange)
+    {
+        lock (_lock) _exchanges[exchange.Name] = exchange;
+    }
+
+    public void Add(AmqpQueue queue)
+    {
+        lock (_lock)
+        {
+            if (!_queues.Contains(queue)) _queues.Add(queue);
+        }
+    }
+
+    public void Add(Binding binding)
+    {
+        lock (_lock)
+        {
+            if (!_bindings.Contains(binding)) _bindings.Add(binding);
+        }
+    }
+
+    public void Add(Subscription subscription)
+    {
+        lock (_lock) _subscriptions.Add(subscription);
+    }
+
+    public void Remove(Binding binding)
+    {
+        lock (_lock) _bindings.Remove(binding);
+    }
+
+    public void Remove(Subscription subscription)
+    {
+        lock (_lock) _subscriptions.Remove(subscription);
+    }
+
+    public void RemoveExchange(string name)
+    {
+        lock (_lock)
+        {
+            _exchanges.Remove(name);
+            _bindings.RemoveAll(b => b.Source == name || (b.ToExchange && b.Destination == name));
+        }
+    }
+
+    public void RemoveQueue(string name)
+    {
+        lock (_lock)
+        {
+            _queues.RemoveAll(q => q.Name == name);
+            _bindings.RemoveAll(b => !b.ToExchange && b.DestinationName == name);
+        }
+    }
+
+    public Subscription[] Subscriptions()
+    {
+        lock (_lock) return [.. _subscriptions];
+    }
+
+    /// <summary>Declares everything again on a new connection. A failing item is logged and skipped.</summary>
+    public async Task RestoreAsync(AmqpClient.Session session, CancellationToken cancellationToken)
+    {
+        AmqpExchange[] exchanges;
+        AmqpQueue[] queues;
+        Binding[] bindings;
+        Subscription[] subscriptions;
+        lock (_lock)
+        {
+            exchanges = [.. _exchanges.Values];
+            queues = [.. _queues];
+            bindings = [.. _bindings];
+            subscriptions = [.. _subscriptions];
+        }
+        if (exchanges.Length + queues.Length + bindings.Length + subscriptions.Length == 0) return;
+        session.Ops = await session.Connection.OpenChannelAsync(cancellationToken).ConfigureAwait(false);
+
+        foreach (AmqpExchange x in exchanges)
+            await TryAsync(session, $"exchange {x.Name}", ch => x.DeclareAsync(ch, cancellationToken)).ConfigureAwait(false);
+        foreach (AmqpQueue q in queues)
+            await TryAsync(session, $"queue {q.Name}", ch => q.DeclareAsync(ch, cancellationToken)).ConfigureAwait(false);
+        foreach (Binding b in bindings)
+            await TryAsync(session, $"binding {b.Source} -> {b.DestinationName}", ch => BindAsync(ch, b, cancellationToken))
+                .ConfigureAwait(false);
+        foreach (Subscription s in subscriptions.Where(s => !s.IsStopped))
+            await TryAsync(session, $"subscription on {s.Queue.Name}", _ => s.ResumeAsync(session.Connection, cancellationToken))
+                .ConfigureAwait(false);
+    }
+
+    internal static Task BindAsync(AmqpChannel channel, Binding b, CancellationToken cancellationToken) =>
+        b.ToExchange
+            ? channel.ExchangeBindAsync(b.Destination, b.Source, b.Key, b.Arguments, cancellationToken)
+            : channel.QueueBindAsync(b.DestinationName, b.Source, b.Key, b.Arguments, cancellationToken);
+
+    private async Task TryAsync(AmqpClient.Session session, string what, Func<AmqpChannel, Task> action)
+    {
+        try
+        {
+            await action(session.Ops!).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException e)
+        {
+            Log.RestoreFailed(client.Logger, e, what);
+            session.Ops = await session.Connection.OpenChannelAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+}

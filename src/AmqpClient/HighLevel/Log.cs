@@ -1,0 +1,34 @@
+using System;
+using Microsoft.Extensions.Logging;
+
+namespace CloudAMQP.Amqp;
+
+internal static partial class Log
+{
+    [LoggerMessage(1, LogLevel.Information, "AMQP client connected to {Broker}")]
+    public static partial void Connected(ILogger logger, ConnectionOptions broker);
+
+    [LoggerMessage(2, LogLevel.Warning, "AMQP connection lost: {Reason}")]
+    public static partial void ConnectionLost(ILogger logger, string reason);
+
+    [LoggerMessage(3, LogLevel.Warning, "AMQP reconnect attempt {Attempt} failed: {Reason}")]
+    public static partial void ReconnectFailed(ILogger logger, int attempt, string reason);
+
+    [LoggerMessage(4, LogLevel.Error, "AMQP client gave up after {Attempts} reconnect attempts")]
+    public static partial void GaveUp(ILogger logger, Exception error, int attempts);
+
+    [LoggerMessage(5, LogLevel.Error, "OnConnected callback failed")]
+    public static partial void OnConnectedFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(6, LogLevel.Error, "Could not restore {Item} after reconnect")]
+    public static partial void RestoreFailed(ILogger logger, Exception error, string item);
+
+    [LoggerMessage(7, LogLevel.Warning, "Subscription on {Queue} cancelled by the broker: {Reason}")]
+    public static partial void SubscriptionCancelled(ILogger logger, string queue, string reason);
+
+    [LoggerMessage(8, LogLevel.Error, "Handler for queue {Queue} failed on message {DeliveryTag}")]
+    public static partial void HandlerFailed(ILogger logger, Exception error, string queue, ulong deliveryTag);
+
+    [LoggerMessage(9, LogLevel.Debug, "Could not settle message on {Queue}: {Reason}")]
+    public static partial void SettleFailed(ILogger logger, string queue, string reason);
+}
