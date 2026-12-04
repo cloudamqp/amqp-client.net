@@ -190,6 +190,45 @@ public class CodecTests
     }
 
     [Fact]
+    public async Task Encryption_then_gzip_is_refused_on_publish()
+    {
+        await using var names = new Names();
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", Clients.Key(1)))
+            .AddTransform(new GzipTransform { CompressAll = true });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = codecs }
+        );
+        var queue = await client.QueueAsync(names.Queue("aes-gzip"), cancellationToken: Wait.Ct);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            queue.PublishAsync(Secret, cancellationToken: Wait.Ct)
+        );
+
+        Assert.Contains(nameof(GzipTransform), error.Message, StringComparison.Ordinal);
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task Encryption_round_trips_an_empty_property_and_a_newline_through_the_broker()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var queue = await client.QueueAsync(names.Queue("aes-props"), cancellationToken: Wait.Ct);
+        var props = new Properties { ContentType = "", MessageId = "a\nb" };
+
+        await queue.PublishAsync(Secret, props, Wait.Ct);
+
+        Message message = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+        Assert.Equal(Secret, message.BodyString);
+        Assert.Equal("", message.Properties.ContentType);
+        Assert.Null(message.Properties.ContentEncoding);
+        Assert.Equal("a\nb", message.Properties.MessageId);
+    }
+
+    [Fact]
     public async Task Json_with_encryption_round_trips_objects()
     {
         await using var names = new Names();
