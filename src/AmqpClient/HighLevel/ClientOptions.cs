@@ -29,7 +29,8 @@ public sealed record ClientOptions
 
     /// <summary>
     /// First reconnect delay. Doubles per failed attempt, with jitter, up to
-    /// <see cref="MaxReconnectDelay"/>.
+    /// <see cref="MaxReconnectDelay"/>. Also the delay before a subscription starts again after
+    /// its channel closed.
     /// </summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 

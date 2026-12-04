@@ -408,6 +408,126 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_subscription_keeps_receiving_after_the_broker_closes_its_channel()
+    {
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.TempQueueAsync();
+        var channels = new ConcurrentQueue<AmqpChannel>();
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                channels.Enqueue(m.Channel);
+                if (channels.Count == 1)
+                    await CloseByBrokerAsync(m.Channel);
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(() => channels.Count == 2, "the redelivery on a new channel");
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to get the ack"
+        );
+        Assert.True(channels.First().IsClosed);
+        Assert.False(channels.Last().IsClosed);
+        Assert.True(client.IsConnected);
+        Assert.False(subscription.IsStopped);
+        Assert.NotNull(subscription.ConsumerTag);
+        await Wait.For(subscription.CancelAsync());
+        Assert.Equal(0, await CountAsync(queue, "consumers"));
+        Assert.True(channels.Last().IsClosed);
+    }
+
+    [Fact]
+    public async Task A_subscription_stops_when_its_queue_is_gone_after_a_channel_close()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.QueueAsync(names.Queue("gone"), cancellationToken: Wait.Ct);
+        int handled = 0;
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                Interlocked.Increment(ref handled);
+                await CloseByBrokerAsync(m.Channel);
+                await Mgmt.DeleteQueueAsync(queue.Name);
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            Wait.For(subscription.Completion)
+        );
+        Assert.Equal(404, error.ReplyCode);
+        Assert.True(subscription.IsStopped);
+        Assert.Null(subscription.ConsumerTag);
+        Assert.True(client.IsConnected);
+        Assert.Equal(1, handled);
+    }
+
+    [Fact]
+    public async Task A_subscription_resumes_once_when_the_connection_drops_after_a_channel_close()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("close-cut"), cancellationToken: Wait.Ct);
+        int handled = 0;
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                if (Interlocked.Increment(ref handled) > 1)
+                    return;
+                await CloseByBrokerAsync(m.Channel);
+                await CutAsync(proxy, client);
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await direct.PublishAsync("one", "", queue.Name, cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to get the ack"
+        );
+        Assert.Equal(2, handled);
+        Assert.False(subscription.IsStopped);
+        Assert.Equal(1, await CountAsync(queue, "consumers"));
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_keeps_yielding_after_the_broker_closes_its_channel()
+    {
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.TempQueueAsync();
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        timeout.CancelAfter(Wait.Timeout);
+        var channels = new List<AmqpChannel>();
+        await foreach (Message message in queue.ConsumeAsync(cancellationToken: timeout.Token))
+        {
+            channels.Add(message.Channel);
+            if (channels.Count == 2)
+            {
+                await message.AckAsync(Wait.Ct);
+                break;
+            }
+            await CloseByBrokerAsync(message.Channel);
+        }
+
+        Assert.NotSame(channels[0], channels[1]);
+        Assert.Equal(0, await CountAsync(queue, "consumers"));
+    }
+
+    [Fact]
     public async Task Rpc_calls_and_servers_work_after_a_reconnect()
     {
         await using var names = new Names();
@@ -437,6 +557,22 @@ public class RecoveryTests
             ).Parse<int>()
         );
     }
+
+    /// <summary>
+    /// Makes the broker close <paramref name="channel"/> with a 404, as a stand-in for any channel
+    /// error such as a consumer timeout.
+    /// </summary>
+    private static Task<ChannelClosedException> CloseByBrokerAsync(AmqpChannel channel) =>
+        Assert.ThrowsAsync<ChannelClosedException>(() =>
+            channel.QueueDeclareAsync(
+                Broker.Name("missing"),
+                passive: true,
+                cancellationToken: Wait.Ct
+            )
+        );
+
+    private static async Task<int> CountAsync(AmqpQueue queue, string property) =>
+        (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty(property).GetInt32();
 
     private static string? Source(JsonElement binding) => binding.GetProperty("source").GetString();
 

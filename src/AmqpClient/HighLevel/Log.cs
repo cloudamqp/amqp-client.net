@@ -43,4 +43,22 @@ internal static partial class Log
 
     [LoggerMessage(10, LogLevel.Error, "OnError callback for queue {Queue} failed")]
     public static partial void OnErrorFailed(ILogger logger, Exception error, string queue);
+
+    [LoggerMessage(
+        11,
+        LogLevel.Warning,
+        "Subscription on {Queue} lost its channel, consuming again on a new one: {Reason}"
+    )]
+    public static partial void SubscriptionChannelClosed(
+        ILogger logger,
+        string queue,
+        string reason
+    );
+
+    [LoggerMessage(12, LogLevel.Error, "Could not resume the subscription on {Queue}, it stopped")]
+    public static partial void SubscriptionResumeFailed(
+        ILogger logger,
+        Exception error,
+        string queue
+    );
 }

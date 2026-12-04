@@ -101,6 +101,8 @@ var client = new AmqpClient("amqp://localhost", new ClientOptions
 
 When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name.
 
+If the broker closes only the channel of a subscription (for example on a consumer timeout), the client starts the subscription again on a new channel after `ClientOptions.ReconnectDelay`. If that fails with a channel error (for example because the queue is gone), the subscription stops and `Subscription.Completion` fails with the error.
+
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
 
 An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
