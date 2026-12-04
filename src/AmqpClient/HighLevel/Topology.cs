@@ -19,6 +19,11 @@ internal sealed class Topology(AmqpClient client)
     private readonly List<Binding> _bindings = [];
     private readonly List<Subscription> _subscriptions = [];
 
+    // Queues with a subscription that is starting, one entry for each, and those of them that lost
+    // their last subscription in the meantime
+    private readonly List<AmqpQueue> _starting = [];
+    private readonly HashSet<AmqpQueue> _orphaned = [];
+
     /// <summary>
     /// A queue or exchange binding. The destination is a queue object when known, so renames
     /// follow.
@@ -132,10 +137,38 @@ internal sealed class Topology(AmqpClient client)
         }
     }
 
+    /// <summary>
+    /// Announces a subscription on the queue. Until <see cref="Add(Subscription)"/> or
+    /// <see cref="NotStarted"/> it counts as a subscription when another one is removed.
+    /// </summary>
+    public void Starting(AmqpQueue queue)
+    {
+        lock (_lock)
+            _starting.Add(queue);
+    }
+
     public void Add(Subscription subscription)
     {
         lock (_lock)
+        {
+            _starting.Remove(subscription.Queue);
+            _orphaned.Remove(subscription.Queue);
             _subscriptions.Add(subscription);
+        }
+    }
+
+    /// <summary>
+    /// Takes back <see cref="Starting"/> for a subscription that failed to start, and removes the
+    /// queue if its last subscription was removed in the meantime.
+    /// </summary>
+    public void NotStarted(AmqpQueue queue)
+    {
+        lock (_lock)
+        {
+            _starting.Remove(queue);
+            if (!_starting.Contains(queue) && _orphaned.Remove(queue) && _queues.Remove(queue))
+                _bindings.RemoveAll(b => b.Queue == queue);
+        }
     }
 
     public void Remove(Binding binding)
@@ -146,7 +179,8 @@ internal sealed class Topology(AmqpClient client)
 
     /// <summary>
     /// Removes the subscription. The broker deletes an auto-delete queue when its last consumer
-    /// goes, so such a queue and its bindings are removed with its last subscription.
+    /// goes, so such a queue and its bindings are removed with its last subscription, unless
+    /// another subscription on the queue is starting.
     /// </summary>
     public void Remove(Subscription subscription)
     {
@@ -154,11 +188,14 @@ internal sealed class Topology(AmqpClient client)
         {
             AmqpQueue queue = subscription.Queue;
             if (
-                _subscriptions.Remove(subscription)
-                && queue.AutoDelete
-                && !_subscriptions.Exists(s => s.Queue == queue)
-                && _queues.Remove(queue)
+                !_subscriptions.Remove(subscription)
+                || !queue.AutoDelete
+                || _subscriptions.Exists(s => s.Queue == queue)
             )
+                return;
+            if (_starting.Contains(queue))
+                _orphaned.Add(queue);
+            else if (_queues.Remove(queue))
                 _bindings.RemoveAll(b => b.Queue == queue);
         }
     }

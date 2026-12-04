@@ -345,6 +345,65 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_subscription_started_during_the_cancel_of_the_last_one_keeps_its_queue()
+    {
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var first = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+        var received = Wait.Signal();
+
+        proxy.Freeze();
+        Task<Subscription> starting = queue.SubscribeAsync(
+            _ =>
+            {
+                received.TrySetResult();
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
+        // CancelAsync stops first and then sends the cancel, here after the consume of the second
+        first.Stop(null);
+        proxy.Unfreeze();
+        var second = await Wait.For(starting);
+        await first.CancelAsync();
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await queue.PublishAsync("after", cancellationToken: Wait.Ct);
+
+        await Wait.For(received.Task);
+        Assert.False(second.IsStopped);
+    }
+
+    [Fact]
+    public async Task A_subscription_that_loses_the_race_with_the_last_cancel_forgets_the_queue()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy);
+        await using var __ = client;
+        var options = new QueueOptions { AutoDelete = true };
+        var queue = await client.QueueAsync(names.Queue("auto-delete"), options, Wait.Ct);
+        var first = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+
+        proxy.Freeze();
+        Task<Subscription> starting = queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+        Task cancel = first.CancelAsync();
+        proxy.Unfreeze();
+        await Wait.For(cancel);
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(starting));
+
+        Assert.Equal(404, error.ReplyCode);
+        Assert.NotSame(queue, await client.QueueAsync(queue.Name, options, Wait.Ct));
+        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
     public async Task A_subscription_that_fails_to_resume_does_not_leak_a_channel()
     {
         await using var names = new Names();

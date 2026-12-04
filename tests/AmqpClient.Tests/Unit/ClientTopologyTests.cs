@@ -65,6 +65,59 @@ public class ClientTopologyTests
     }
 
     [Fact]
+    public async Task A_starting_subscription_keeps_an_auto_delete_queue_until_it_is_removed()
+    {
+        await using var client = new AmqpClient("amqp://localhost");
+        var topology = new Topology(client);
+        var queue = new AmqpQueue(client, "q", new QueueOptions { AutoDelete = true });
+        topology.AddOrGet(queue);
+        Subscription first = Subscribe(topology, queue);
+
+        topology.Starting(queue);
+        topology.Remove(first);
+        Assert.Same(queue, topology.FindQueue("q"));
+
+        Subscription second = Subscribe(topology, queue);
+        Assert.Same(queue, topology.FindQueue("q"));
+
+        topology.Remove(second);
+        Assert.Null(topology.FindQueue("q"));
+    }
+
+    [Fact]
+    public async Task A_subscription_that_fails_to_start_takes_an_orphaned_queue_with_it()
+    {
+        await using var client = new AmqpClient("amqp://localhost");
+        var topology = new Topology(client);
+        var queue = new AmqpQueue(client, "q", new QueueOptions { AutoDelete = true });
+        topology.AddOrGet(queue);
+        Subscription first = Subscribe(topology, queue);
+
+        topology.Starting(queue);
+        topology.Starting(queue);
+        topology.Remove(first);
+        topology.NotStarted(queue);
+        Assert.Same(queue, topology.FindQueue("q"));
+
+        topology.NotStarted(queue);
+        Assert.Null(topology.FindQueue("q"));
+    }
+
+    [Fact]
+    public async Task A_subscription_that_fails_to_start_keeps_a_queue_that_had_none()
+    {
+        await using var client = new AmqpClient("amqp://localhost");
+        var topology = new Topology(client);
+        var queue = new AmqpQueue(client, "q", new QueueOptions { AutoDelete = true });
+        topology.AddOrGet(queue);
+
+        topology.Starting(queue);
+        topology.NotStarted(queue);
+
+        Assert.Same(queue, topology.FindQueue("q"));
+    }
+
+    [Fact]
     public async Task Removing_the_last_subscription_keeps_a_queue_that_is_not_auto_delete()
     {
         await using var client = new AmqpClient("amqp://localhost");

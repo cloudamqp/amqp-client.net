@@ -244,8 +244,19 @@ public sealed partial class AmqpClient
         if (options.Workers < 1)
             throw new ArgumentOutOfRangeException(nameof(options), "Workers must be at least 1");
         var subscription = new Subscription(this, queue, handler, options);
-        Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
-        await subscription.ResumeAsync(session.Connection, cancellationToken).ConfigureAwait(false);
+        Topology.Starting(queue);
+        try
+        {
+            Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
+            await subscription
+                .ResumeAsync(session.Connection, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            Topology.NotStarted(queue);
+            throw;
+        }
         Topology.Add(subscription);
         subscription.StartWorkers();
         return subscription;
