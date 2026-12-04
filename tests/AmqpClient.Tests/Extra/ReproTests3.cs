@@ -1,5 +1,6 @@
 #pragma warning disable xUnit1051 // Reproduction tests: delays and helper calls use their own time limits
 using CloudAMQP.Amqp.Tests.HighLevel;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Extra;
@@ -9,14 +10,32 @@ public class ReproTests3
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task Unit_a_nack_is_not_lost_when_an_earlier_wait_was_abandoned()
+    public async Task A_nack_is_not_lost_when_an_earlier_wait_was_abandoned()
     {
-        var t = new ConfirmTracker();
-        t.Register(null);
-        Task<bool> abandoned = t.WaitForAllAsync().AsTask(); // a caller that timed out and went away
-        t.Settle(1, multiple: false, ack: false);
-        Assert.False(await t.WaitForAllAsync());
-        Assert.False(await abandoned);
+        await using var proxy = new TcpProxy();
+        await using AmqpConnection conn = await AmqpConnection.ConnectAsync(proxy.Uri(), Ct);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        QueueDeclareResult q = await ch.QueueDeclareAsync(
+            "",
+            durable: false,
+            exclusive: true,
+            arguments: new Dictionary<string, object?>
+            {
+                ["x-max-length"] = 1,
+                ["x-overflow"] = "reject-publish",
+            },
+            cancellationToken: Ct
+        );
+        await ch.ConfirmSelectAsync(Ct);
+        proxy.Freeze();
+        await ch.BasicPublishAsync("fits"u8.ToArray(), "", q.QueueName, cancellationToken: Ct);
+        await ch.BasicPublishAsync("nacked"u8.ToArray(), "", q.QueueName, cancellationToken: Ct);
+        // A caller that timed out and went away before the nack arrived
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ch.WaitForConfirmsAsync(new CancellationToken(canceled: true))
+        );
+        proxy.Unfreeze();
+        Assert.False(await ch.WaitForConfirmsAsync(Ct));
     }
 
     [Theory]

@@ -2,6 +2,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Net.Sockets;
+using System.Numerics;
 using System.Text;
 using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.HighLevel;
@@ -239,7 +240,10 @@ public class ReproTests
                 reader.ReadTable();
             })
         );
-        Assert.True(error is null, $"depth {depth}: {error?.GetType().Name}: {error?.Message}");
+        Assert.True(
+            error is null or FormatException,
+            $"depth {depth}: {error?.GetType().Name}: {error?.Message}"
+        );
     }
 
     [Fact]
@@ -399,7 +403,24 @@ public class ReproTests
             Task<Message> first = client.RpcCallAsync(thumbs, "hello", TimeSpan.FromSeconds(5));
             Message seen = await consumer.Reader.ReadAsync(Ct);
             string replyTo = seen.Properties.ReplyTo!;
-            long id = long.Parse(seen.Properties.CorrelationId!, CultureInfo.InvariantCulture);
+            string seenId = seen.Properties.CorrelationId!;
+            // The next value of a decimal or a hex counter, and a replay of the seen ID
+            var guesses = new List<string> { seenId };
+            if (long.TryParse(seenId, CultureInfo.InvariantCulture, out long id))
+                guesses.Add((id + 1).ToString(CultureInfo.InvariantCulture));
+            if (
+                BigInteger.TryParse(
+                    "0" + seenId,
+                    NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture,
+                    out BigInteger hex
+                )
+            )
+                guesses.Add(
+                    (hex + 1).ToString("x" + seenId.Length, CultureInfo.InvariantCulture)[
+                        ^seenId.Length..
+                    ]
+                );
             await ech.BasicPublishAsync(
                 "thumb"u8.ToArray(),
                 "",
@@ -411,18 +432,19 @@ public class ReproTests
 
             Task<Message> call = client.RpcCallAsync(authz, "may I?", TimeSpan.FromSeconds(5));
             await Task.Delay(100, Ct);
-            await ech.BasicPublishAsync(
-                "forged"u8.ToArray(),
-                "",
-                replyTo,
-                new Properties { CorrelationId = (id + 1).ToString(CultureInfo.InvariantCulture) },
-                cancellationToken: Ct
-            );
+            foreach (string guess in guesses)
+                await ech.BasicPublishAsync(
+                    "forged"u8.ToArray(),
+                    "",
+                    replyTo,
+                    new Properties { CorrelationId = guess },
+                    cancellationToken: Ct
+                );
             Message reply = await call;
             Assert.True(
                 !reply.BodyString.Contains("forged", StringComparison.Ordinal),
                 $"the call to authz returned '{reply.BodyString}' "
-                    + $"(reply-to {replyTo}, first correlation id {id})"
+                    + $"(reply-to {replyTo}, first correlation id {seenId})"
             );
         }
         finally

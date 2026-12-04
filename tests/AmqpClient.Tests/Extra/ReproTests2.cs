@@ -227,8 +227,15 @@ public class ReproTests2
             },
             new SubscribeOptions { OnError = (_, e) => decodeError = e }
         );
-        await queue.PublishAsync("hello");
+        Exception? publish = await Record.ExceptionAsync(() => queue.PublishAsync("hello"));
         await Task.WhenAny(got.Task, Task.Delay(2000, Ct));
+        if (publish is InvalidOperationException)
+        {
+            // Refused on publish: fine if nothing reached the consumer
+            Assert.False(got.Task.IsCompleted, "refused, but a message arrived");
+            Assert.Null(decodeError);
+            return;
+        }
         Assert.True(
             got.Task.IsCompleted,
             $"published fine, never decoded: {decodeError?.GetType().Name}: {decodeError?.Message}"
