@@ -15,9 +15,17 @@ internal static class FieldTable
     public static int Size(IReadOnlyDictionary<string, object?>? table)
     {
         int size = 4;
-        if (table is null) return size;
-        foreach (var (key, value) in table)
-            size += WireWriter.ShortStringSize(key, "field table key") + ValueSize(value);
+        if (table is Dictionary<string, object?> dictionary)
+        {
+            // The struct enumerator avoids boxing an enumerator on every publish with headers.
+            foreach (var (key, value) in dictionary)
+                size += WireWriter.ShortStringSize(key, "field table key") + ValueSize(value);
+        }
+        else if (table is not null)
+        {
+            foreach (var (key, value) in table)
+                size += WireWriter.ShortStringSize(key, "field table key") + ValueSize(value);
+        }
         return size;
     }
 
@@ -25,7 +33,15 @@ internal static class FieldTable
     public static int Write(Span<byte> buffer, IReadOnlyDictionary<string, object?>? table)
     {
         var writer = new WireWriter(buffer[4..]);
-        if (table is not null)
+        if (table is Dictionary<string, object?> dictionary)
+        {
+            foreach (var (key, value) in dictionary)
+            {
+                writer.WriteShortString(key);
+                WriteValue(ref writer, value);
+            }
+        }
+        else if (table is not null)
         {
             foreach (var (key, value) in table)
             {

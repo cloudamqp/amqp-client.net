@@ -1,6 +1,6 @@
 <Solution>
   <Folder Name="/benchmarks/">
-    <Project Path="benchmarks/AmqpClient.Benchmarks/AmqpClient.Benchmarks.csproj" />
+    <Project Path="benchmarks/AmqpClient.Benchmarks/CloudAMQP.AmqpClient.Benchmarks.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/AmqpClient/AmqpClient.csproj" />
