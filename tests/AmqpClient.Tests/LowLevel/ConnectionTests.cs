@@ -226,4 +226,22 @@ public class ConnectionTests : LowLevelTest
         Assert.Equal(403, closed.ReplyCode);
         Assert.True(conn.IsClosed);
     }
+
+    [Fact]
+    public async Task Concurrent_UpdateSecretAsync_calls_all_finish()
+    {
+        AmqpConnection conn = await ConnectAsync();
+
+        Task[] calls = Enumerable
+            .Range(0, 4)
+            .Select(_ => conn.UpdateSecretAsync("guest", "refresh", Ct))
+            .ToArray();
+
+        // A call fails only when the broker refused an update and closed the connection
+        foreach (Task call in calls)
+        {
+            Exception? error = await Record.ExceptionAsync(() => call.WaitAsync(Timeout, Ct));
+            Assert.True(error is null or ConnectionClosedException, error?.ToString());
+        }
+    }
 }

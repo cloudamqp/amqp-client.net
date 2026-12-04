@@ -248,4 +248,30 @@ public class FailureTests : LowLevelTest
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(6), $"Took {sw.Elapsed}");
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publishing));
     }
+
+    [Fact]
+    public async Task Cancelling_the_confirm_wait_throws_and_keeps_the_channel()
+    {
+        await using var proxy = new TcpProxy();
+        AmqpConnection conn = await ConnectAsync(ConnectionOptions.Parse(proxy.Uri()));
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(ch);
+        await ch.ConfirmSelectAsync(Ct);
+        proxy.Freeze();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cts.CancelAfter(300);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ch.BasicPublishConfirmAsync("x"u8.ToArray(), "", queue, cancellationToken: cts.Token)
+                .AsTask()
+        );
+
+        proxy.Unfreeze();
+        Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        await ch.BasicPublishConfirmAsync("y"u8.ToArray(), "", queue, cancellationToken: Ct);
+        Assert.Equal(
+            2u,
+            (await ch.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct)).MessageCount
+        );
+    }
 }

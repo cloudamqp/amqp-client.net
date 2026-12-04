@@ -274,6 +274,23 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(secret);
         ArgumentNullException.ThrowIfNull(reason);
+        await _updateSecretLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await UpdateSecretCoreAsync(secret, reason, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _updateSecretLock.Release();
+        }
+    }
+
+    private async Task UpdateSecretCoreAsync(
+        string secret,
+        string reason,
+        CancellationToken cancellationToken
+    )
+    {
         _updateSecretOk = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -297,6 +314,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     }
 
     private TaskCompletionSource? _updateSecretOk;
+
+    // One update-secret at a time: the broker's reply carries nothing to match it to a request
+    private readonly SemaphoreSlim _updateSecretLock = new(1, 1);
 
     /// <summary>
     /// Closes the connection gracefully. Waits for the broker's close-ok, at most 5 seconds.

@@ -48,6 +48,9 @@ public sealed partial class AmqpChannel
     /// Publishes a message and waits for the broker to confirm it. Turns on confirm mode if needed.
     /// Concurrent calls on the same channel are fine and are confirmed independently.
     /// </summary>
+    /// <remarks>
+    /// Cancelling while waiting for the confirm stops only the wait. The broker keeps the message.
+    /// </remarks>
     /// <exception cref="PublishNackedException">The broker nacked the message.</exception>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask BasicPublishConfirmAsync(
@@ -72,7 +75,12 @@ public sealed partial class AmqpChannel
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (!await waiter.Task.ConfigureAwait(false))
+        ValueTask<bool> confirm = waiter.Task;
+        // AsTask allocates, so only pay for it when the caller can cancel
+        bool ack = cancellationToken.CanBeCanceled
+            ? await confirm.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false)
+            : await confirm.ConfigureAwait(false);
+        if (!ack)
             throw new PublishNackedException(
                 $"The broker nacked the message to exchange '{exchange}', "
                     + $"routing key '{routingKey}'"
