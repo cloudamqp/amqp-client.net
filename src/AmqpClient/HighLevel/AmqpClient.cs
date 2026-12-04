@@ -47,6 +47,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         connectionOptions.Validate();
         _connectionOptions = connectionOptions;
         _options = options ?? new ClientOptions();
+        _options.Validate();
         _logger = _options.Logger ?? NullLogger.Instance;
         Codecs = _options.Codecs ?? new MessageCodecs();
         Topology = new Topology(this);
@@ -234,14 +235,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
             {
                 return null;
             }
+#pragma warning disable CA1031 // An exception that escapes would end the supervisor
             catch (Exception e)
-                when (e
-                        is AmqpException
-                            or System.Net.Sockets.SocketException
-                            or System.IO.IOException
-                            or TimeoutException
-                            or System.Security.Authentication.AuthenticationException
-                )
+#pragma warning restore CA1031
             {
                 failures++;
                 Log.ReconnectFailed(_logger, failures, e.Message);

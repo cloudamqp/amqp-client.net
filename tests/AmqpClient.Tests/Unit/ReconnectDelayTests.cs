@@ -5,6 +5,19 @@ namespace CloudAMQP.Amqp.Tests.Unit;
 public class ReconnectDelayTests
 {
     [Fact]
+    public void Negative_delays_are_rejected()
+    {
+        TimeSpan negative = TimeSpan.FromSeconds(-1);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new AmqpClient("amqp://localhost", new ClientOptions { ReconnectDelay = negative })
+        );
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new AmqpClient("amqp://localhost", new ClientOptions { MaxReconnectDelay = negative })
+        );
+    }
+
+    [Fact]
     public async Task The_delay_doubles_per_failure_with_jitter()
     {
         await using var client = new AmqpClient("amqp://localhost");

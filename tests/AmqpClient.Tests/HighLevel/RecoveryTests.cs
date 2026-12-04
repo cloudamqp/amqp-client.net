@@ -418,6 +418,28 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task The_client_keeps_reconnecting_after_an_unexpected_exception()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var arguments = new ConcurrentDictionary<string, object?>();
+        await client.QueueAsync(
+            names.Queue("unexpected"),
+            new QueueOptions { Arguments = arguments },
+            Wait.Ct
+        );
+
+        arguments["x-unsupported"] = new object();
+        proxy.Cut();
+        await Wait.UntilAsync(() => proxy.Accepted >= 3, "a second reconnect attempt");
+        arguments.Clear();
+
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+    }
+
+    [Fact]
     public async Task The_client_gives_up_after_MaxRetries_and_calls_OnFailed()
     {
         await using var proxy = new TcpProxy();

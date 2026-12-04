@@ -45,6 +45,22 @@ public sealed record ClientOptions
     /// Serializers and transforms (compression, encryption). Default: JSON and text.
     /// </summary>
     public MessageCodecs? Codecs { get; init; }
+
+    internal void Validate()
+    {
+        if (ReconnectDelay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                nameof(ReconnectDelay),
+                ReconnectDelay,
+                "Must not be negative"
+            );
+        if (MaxReconnectDelay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxReconnectDelay),
+                MaxReconnectDelay,
+                "Must not be negative"
+            );
+    }
 }
 
 /// <summary>Options for <see cref="AmqpClient.SubscribeAsync"/>.</summary>
