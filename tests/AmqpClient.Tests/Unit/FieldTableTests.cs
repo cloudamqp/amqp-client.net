@@ -1,4 +1,5 @@
 using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -56,10 +57,15 @@ public class FieldTableTests
     [InlineData("2147483648")]
     [InlineData("-2147483649")]
     [InlineData("79228162514264337593543950335")]
+    [InlineData("0.3333333333333333333333333333")]
     public void Decimal_that_does_not_fit_32_bits_throws(string text)
     {
         decimal value = decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Throws<ArgumentOutOfRangeException>(() => Hex(value));
+        var table = new Dictionary<string, object?> { ["k"] = value };
+        Assert.Throws<ArgumentOutOfRangeException>(() => FieldTable.Size(table));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FieldTable.Write(new byte[64], table));
+        var nested = new Dictionary<string, object?> { ["k"] = new object?[] { table } };
+        Assert.Throws<ArgumentOutOfRangeException>(() => FieldTable.Size(nested));
     }
 
     [Fact]
@@ -85,6 +91,15 @@ public class FieldTableTests
         Assert.Equal(offset.AddMilliseconds(-456), RoundTrip(offset));
         var utc = new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         Assert.Equal(new DateTimeOffset(utc), RoundTrip(utc));
+    }
+
+    [Theory]
+    [InlineData("000001948F9A2C00", 253_402_300_799)]
+    [InlineData("8000000000000000", -62_135_596_800)]
+    public void Timestamp_outside_the_DateTimeOffset_range_is_clamped(string wire, long expected)
+    {
+        byte[] content = [1, (byte)'k', (byte)'T', .. Convert.FromHexString(wire)];
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(expected), FieldTable.Read(content)["k"]);
     }
 
     [Fact]
@@ -121,6 +136,36 @@ public class FieldTableTests
         Assert.Equal(1, Assert.IsType<Dictionary<string, object?>>(list[4])["a"]);
         Assert.Equal(new object?[] { 1, 2 }, decoded["ints"]);
         Assert.Empty(Assert.IsType<object?[]>(decoded["empty"]));
+    }
+
+    [Fact]
+    public void Arrays_nested_32_levels_deep_decode()
+    {
+        object? value = FieldTable.Read(RawPublisher.NestedHeaders(32).AsSpan(4))["a"];
+        for (int level = 1; level < 32; level++)
+            value = Assert.Single(Assert.IsType<object?[]>(value));
+        Assert.Empty(Assert.IsType<object?[]>(value));
+    }
+
+    [Theory]
+    [InlineData(33)]
+    [InlineData(6000)]
+    public void Arrays_nested_more_than_32_levels_deep_throw_format_exception(int depth)
+    {
+        byte[] table = RawPublisher.NestedHeaders(depth);
+        Assert.Throws<FormatException>(() => FieldTable.Read(table.AsSpan(4)));
+    }
+
+    [Fact]
+    public void Tables_nested_more_than_32_levels_deep_throw_format_exception()
+    {
+        var table = new Dictionary<string, object?>();
+        for (int level = 1; level < 32; level++)
+            table = new Dictionary<string, object?> { ["t"] = table };
+        Assert.NotNull(RoundTrip(table));
+        Assert.Throws<FormatException>(() =>
+            RoundTrip(new Dictionary<string, object?> { ["t"] = table })
+        );
     }
 
     [Fact]

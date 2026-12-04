@@ -159,6 +159,41 @@ public class AesGcmEncryptionTests
     }
 
     [Fact]
+    public async Task A_missing_value_and_an_empty_value_are_the_same_value()
+    {
+        var aes = new AesGcmEncryption("k1", KeyA);
+        var (body, p) = await EncryptAsync(aes);
+        p.ContentEncoding = "";
+        Assert.Equal(Plaintext, (await aes.DecodeAsync(body, Context(p), Ct)).ToArray());
+    }
+
+    [Fact]
+    public async Task A_newline_in_an_authenticated_property_round_trips()
+    {
+        var aes = new AesGcmEncryption("k1", KeyA);
+        var (body, p) = await EncryptAsync(
+            aes,
+            new Properties { ContentType = "a", ContentEncoding = "b\nc" }
+        );
+        Assert.Equal(Plaintext, (await aes.DecodeAsync(body, Context(p), Ct)).ToArray());
+    }
+
+    [Fact]
+    public async Task Moving_text_between_authenticated_properties_fails_decryption()
+    {
+        var aes = new AesGcmEncryption("k1", KeyA);
+        var (body, p) = await EncryptAsync(
+            aes,
+            new Properties { ContentType = "a", ContentEncoding = "b\nc" }
+        );
+        p.ContentType = "a\nb";
+        p.ContentEncoding = "c";
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(body, Context(p), Ct).AsTask()
+        );
+    }
+
+    [Fact]
     public async Task Exchange_and_routing_key_are_not_authenticated()
     {
         var aes = new AesGcmEncryption("k1", KeyA);
@@ -246,6 +281,47 @@ public class AesGcmEncryptionTests
         Assert.Equal(body, message.Body.ToArray());
     }
 
+    [Fact]
+    public async Task Encrypt_then_gzip_pipeline_is_refused_on_encode()
+    {
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", KeyA))
+            .AddTransform(new GzipTransform { CompressAll = true });
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            codecs.EncodeAsync(Plaintext, Context(new Properties()), Ct).AsTask()
+        );
+        Assert.Contains(nameof(GzipTransform), error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Two_encryptions_with_different_key_ids_are_refused_on_encode()
+    {
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", KeyA))
+            .AddTransform(new AesGcmEncryption("k2", KeyB));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            codecs.EncodeAsync(Plaintext, Context(new Properties()), Ct).AsTask()
+        );
+    }
+
+    [Theory]
+    [InlineData(AesGcmEncryption.AlgorithmHeader)]
+    [InlineData(AesGcmEncryption.KeyIdHeader)]
+    public async Task A_transform_that_removes_an_encryption_header_is_refused_on_encode(
+        string header
+    )
+    {
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", KeyA))
+            .AddTransform(new HeaderRemovingTransform(header));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            codecs.EncodeAsync(Plaintext, Context(new Properties()), Ct).AsTask()
+        );
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(16)]
@@ -274,15 +350,22 @@ public class AesGcmEncryptionTests
         Assert.Equal(copy, (await ring.GetKeyAsync("k", Ct)).ToArray());
     }
 
-    [Fact]
-    public async Task Encryption_refuses_an_authenticated_property_with_a_newline()
+    private sealed class HeaderRemovingTransform(string header) : IMessageTransform
     {
-        // The associated data joins fields with newlines, so a newline would make it ambiguous
-        var aes = new AesGcmEncryption("k1", KeyA);
-        var p = new Properties { ContentType = "a\nb" };
+        public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            context.Properties.Headers!.Remove(header);
+            return ValueTask.FromResult(body);
+        }
 
-        await Assert.ThrowsAsync<ArgumentException>(async () =>
-            await aes.EncodeAsync(Plaintext, Context(p), Ct)
-        );
+        public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(body);
     }
 }

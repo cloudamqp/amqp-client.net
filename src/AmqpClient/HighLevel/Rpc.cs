@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Concurrent;
-using System.Globalization;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,7 +16,6 @@ internal sealed class RpcClient
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Message>> _pending = new(
         StringComparer.Ordinal
     );
-    private long _nextId;
 
     private RpcClient(AmqpChannel channel) => Channel = channel;
 
@@ -71,7 +70,7 @@ internal sealed class RpcClient
         CancellationToken cancellationToken
     )
     {
-        string id = Interlocked.Increment(ref _nextId).ToString(CultureInfo.InvariantCulture);
+        string id = RandomNumberGenerator.GetHexString(32, lowercase: true);
         var call = new TaskCompletionSource<Message>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -102,6 +101,7 @@ public sealed partial class AmqpClient
     /// </summary>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
     /// seconds).</exception>
+    /// <exception cref="MessageDecodeException">The reply could not be decoded.</exception>
     public async Task<Message> RpcCallAsync<T>(
         string queue,
         T request,
@@ -135,9 +135,9 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Serves RPC requests on <paramref name="queue"/>, which is declared first. The handler's
-    /// return value is sent to the caller with the request's content type. If the handler throws,
-    /// the request is rejected without requeue and the caller times out:
-    /// <see cref="SubscribeOptions.RequeueOnReject"/> is not used.
+    /// return value is sent to the caller. Its content type is chosen as for a published message,
+    /// not copied from the request. If the handler throws, the request is rejected without requeue
+    /// and the caller times out: <see cref="SubscribeOptions.RequeueOnReject"/> is not used.
     /// </summary>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,
@@ -162,7 +162,6 @@ public sealed partial class AmqpClient
                     var props = new Properties
                     {
                         CorrelationId = message.Properties.CorrelationId,
-                        ContentType = message.Properties.ContentType,
                         DeliveryMode = 1,
                     };
                     await PublishAndForgetAsync(response, "", replyTo, props, StoppingToken)

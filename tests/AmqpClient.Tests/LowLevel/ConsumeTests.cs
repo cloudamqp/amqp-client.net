@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -226,6 +228,114 @@ public class ConsumeTests : LowLevelTest
         Assert.Equal(queue, msg.RoutingKey);
         Assert.Equal("", msg.Exchange);
         await msg.AckAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Timestamp_in_milliseconds_from_another_publisher_is_clamped()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        byte[] milliseconds = new byte[8];
+        BinaryPrimitives.WriteInt64BigEndian(milliseconds, 1_700_000_000_000);
+
+        await RawPublisher.PublishAsync(
+            queue,
+            RawPublisher.TimestampFlag,
+            milliseconds,
+            "x"u8.ToArray(),
+            Ct
+        );
+        Message msg = (await ch.BasicGetAsync(queue, noAck: true, Ct))!;
+
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(253_402_300_799), msg.Properties.Timestamp);
+        Assert.Null(msg.PropertiesError);
+        Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
+    }
+
+    [Fact]
+    public async Task Undecodable_properties_arrive_as_PropertiesError_and_keep_the_connection()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        for (int i = 0; i < 2; i++)
+            await RawPublisher.PublishAsync(
+                queue,
+                RawPublisher.HeadersFlag | RawPublisher.DeliveryModeFlag,
+                [.. RawPublisher.UndecodableHeaders, 2],
+                "bad"u8.ToArray(),
+                Ct
+            );
+        await PublishConfirmedAsync(
+            ch,
+            "",
+            queue,
+            "good"u8.ToArray(),
+            new Properties { MessageId = "m-1" }
+        );
+
+        Message got = (await ch.BasicGetAsync(queue, cancellationToken: Ct))!;
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        Message delivered = await consumer.Reader.ReadAsync(Ct);
+        Message good = await consumer.Reader.ReadAsync(Ct);
+
+        foreach (Message bad in (Message[])[got, delivered])
+        {
+            Assert.IsType<FormatException>(bad.PropertiesError?.InnerException);
+            Assert.Equal(new Properties { DeliveryMode = 2 }, bad.Properties);
+            Assert.Equal("bad", bad.BodyString);
+            await bad.RejectAsync(cancellationToken: Ct);
+        }
+        Assert.Null(good.PropertiesError);
+        Assert.Equal("m-1", good.Properties.MessageId);
+        await good.AckAsync(Ct);
+        Assert.Equal(0u, await MessageCountAsync(ch, queue));
+        Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
+    }
+
+    [Fact]
+    public async Task Properties_cut_off_outside_the_headers_arrive_empty_with_PropertiesError()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        byte[] deliver =
+        [
+            .. (byte[])[0, 60, 0, 60],
+            .. RawPublisher.ShortString(consumer.Tag),
+            .. new byte[9],
+            .. RawPublisher.ShortString(""),
+            .. RawPublisher.ShortString(queue),
+        ];
+        // Delivery mode 2, then a message ID that says 9 bytes and has 1
+        byte[] header = [0, 60, 0, 0, .. new byte[8], 0x10, 0x80, 2, 9, (byte)'m'];
+
+        // No broker sends this, so the frames go straight to the channel
+        ch.HandleMethod(deliver);
+        ch.HandleHeader(header);
+
+        Assert.True(consumer.Reader.TryRead(out Message? msg));
+        Assert.IsAssignableFrom<ArgumentException>(msg.PropertiesError?.InnerException);
+        Assert.Equal(new Properties(), msg.Properties);
+    }
+
+    [Fact]
+    public async Task Deeply_nested_headers_from_another_publisher_arrive_as_PropertiesError()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+
+        await RawPublisher.PublishAsync(
+            queue,
+            RawPublisher.HeadersFlag,
+            RawPublisher.NestedHeaders(6000),
+            "x"u8.ToArray(),
+            Ct
+        );
+        Message msg = (await ch.BasicGetAsync(queue, noAck: true, Ct))!;
+
+        Assert.IsType<FormatException>(msg.PropertiesError?.InnerException);
+        Assert.Equal("x", msg.BodyString);
+        Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
     }
 
     [Fact]

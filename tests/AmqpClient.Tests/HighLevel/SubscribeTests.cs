@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -266,6 +267,55 @@ public class SubscribeTests
     }
 
     [Fact]
+    public async Task Undecodable_properties_are_rejected_and_reported_without_a_reconnect()
+    {
+        int connects = 0;
+        await using var client = await Clients.StartAsync(
+            options: Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
+        );
+        var queue = await client.TempQueueAsync();
+        var bodies = new ConcurrentQueue<string>();
+        var errors = new ConcurrentQueue<(Message Message, Exception Error)>();
+        var good = Wait.Signal();
+        await queue.SubscribeAsync(
+            m =>
+            {
+                bodies.Enqueue(m.BodyString);
+                good.TrySetResult();
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m, e)) },
+            Wait.Ct
+        );
+
+        await RawPublisher.PublishAsync(
+            queue.Name,
+            RawPublisher.HeadersFlag,
+            RawPublisher.UndecodableHeaders,
+            "bad"u8.ToArray(),
+            Wait.Ct
+        );
+        await queue.PublishAsync("good", cancellationToken: Wait.Ct);
+        await Wait.For(good.Task);
+
+        Assert.Equal(["good"], bodies);
+        var reported = Assert.Single(errors);
+        Assert.Equal("bad", reported.Message.BodyString);
+        Assert.Same(reported.Message.PropertiesError, reported.Error);
+        Assert.True(reported.Message.IsSettled);
+        Assert.Equal(1, Volatile.Read(ref connects));
+    }
+
+    [Fact]
     public async Task CancelAsync_waits_for_the_running_handler_and_requeues_the_rest()
     {
         await using var client = await Clients.StartAsync();
@@ -287,10 +337,7 @@ public class SubscribeTests
             await queue.PublishAsync(i, cancellationToken: Wait.Ct);
         await Wait.For(running.Task);
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue.Name))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 5,
+            async () => await Mgmt.UnackedAsync(queue.Name) == 5,
             "five unacked messages"
         );
 
@@ -304,6 +351,62 @@ public class SubscribeTests
         Assert.Equal(1, Volatile.Read(ref calls));
         Assert.Equal(4u, await queue.PurgeAsync(Wait.Ct));
         await Wait.For(subscription.Completion);
+    }
+
+    [Fact]
+    public async Task CancelAsync_from_inside_the_handler_does_not_deadlock()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        int calls = 0;
+        var subscribed = Wait.Signal<Subscription>();
+        var cancelled = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                Interlocked.Increment(ref calls);
+                await (await subscribed.Task).CancelAsync();
+                cancelled.TrySetResult();
+            },
+            cancellationToken: Wait.Ct
+        );
+        subscribed.SetResult(subscription);
+        for (int i = 0; i < 2; i++)
+            await queue.PublishAsync(i, cancellationToken: Wait.Ct);
+
+        await Wait.For(cancelled.Task);
+        await Wait.For(subscription.Completion);
+
+        Assert.Equal(1, Volatile.Read(ref calls));
+        Assert.Equal(1u, await queue.PurgeAsync(Wait.Ct));
+    }
+
+    [Fact]
+    public async Task DisposeAsync_from_handlers_on_two_workers_does_not_deadlock()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        int running = 0;
+        var subscribed = Wait.Signal<Subscription>();
+        var both = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                if (Interlocked.Increment(ref running) == 2)
+                    both.TrySetResult();
+                await both.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                await (await subscribed.Task).DisposeAsync();
+            },
+            new SubscribeOptions { Workers = 2 },
+            Wait.Ct
+        );
+        subscribed.SetResult(subscription);
+        for (int i = 0; i < 2; i++)
+            await queue.PublishAsync(i, cancellationToken: Wait.Ct);
+
+        await Wait.For(subscription.Completion);
+
+        Assert.Equal(0u, await queue.PurgeAsync(Wait.Ct));
     }
 
     [Fact]

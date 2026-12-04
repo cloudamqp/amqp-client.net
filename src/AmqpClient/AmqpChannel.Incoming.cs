@@ -30,6 +30,7 @@ public sealed partial class AmqpChannel
     private ushort _contentReplyCode;
     private string _contentReplyText = "";
     private Properties? _contentProperties;
+    private MessageDecodeException? _contentPropertiesError;
     private byte[] _contentBody = [];
     private int _contentReceived;
 
@@ -247,7 +248,24 @@ public sealed partial class AmqpChannel
         ulong bodySize = r.ReadUInt64();
         if (bodySize > (ulong)Array.MaxLength)
             throw new AmqpProtocolException($"Body size {bodySize} on channel {Id} is too large");
-        _contentProperties = Properties.Decode(ref r);
+        Exception? error;
+        try
+        {
+            _contentProperties = Properties.Decode(ref r, out error);
+        }
+#pragma warning disable CA1031 // The frame is intact, so bad properties cost only this message
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            _contentProperties = new Properties();
+            error = e;
+        }
+        _contentPropertiesError = error is null
+            ? null
+            : new MessageDecodeException(
+                $"Could not decode the message properties on channel {Id}: {error.Message}",
+                error
+            );
         _contentBody = bodySize == 0 ? [] : GC.AllocateUninitializedArray<byte>((int)bodySize);
         _contentReceived = 0;
         if (bodySize == 0)
@@ -308,6 +326,7 @@ public sealed partial class AmqpChannel
             {
                 ConsumerTag = tag,
                 NoAck = consumer.NoAck,
+                PropertiesError = _contentPropertiesError,
             }
         );
     }
@@ -325,6 +344,7 @@ public sealed partial class AmqpChannel
         )
         {
             MessageCount = _contentMessageCount,
+            PropertiesError = _contentPropertiesError,
         };
         PendingRpc? pending = Volatile.Read(ref _rpc);
         if (pending is null || !pending.Matches(Method.BasicGetOk))
@@ -344,7 +364,10 @@ public sealed partial class AmqpChannel
             _contentRoutingKey,
             properties,
             body
-        );
+        )
+        {
+            PropertiesError = _contentPropertiesError,
+        };
         ThreadPool.QueueUserWorkItem(static s => s.handler(s.returned), (handler, returned), false);
     }
 

@@ -11,6 +11,9 @@ namespace CloudAMQP.Amqp.Protocol;
 /// </summary>
 internal static class FieldTable
 {
+    /// <summary>How many tables and arrays deep a value in a decoded table can be nested.</summary>
+    private const int MaxDepth = 32;
+
     /// <summary>Encoded size of the table, including the 4-byte length prefix.</summary>
     public static int Size(IReadOnlyDictionary<string, object?>? table)
     {
@@ -55,15 +58,18 @@ internal static class FieldTable
         return 4 + writer.Position;
     }
 
-    /// <summary>Reads table content, without the length prefix.</summary>
-    public static Dictionary<string, object?> Read(ReadOnlySpan<byte> content)
+    /// <summary>
+    /// Reads table content, without the length prefix. <paramref name="depth"/> is the number of
+    /// tables and arrays around this table.
+    /// </summary>
+    public static Dictionary<string, object?> Read(ReadOnlySpan<byte> content, int depth = 0)
     {
         var table = new Dictionary<string, object?>();
         var reader = new WireReader(content);
         while (reader.Remaining > 0)
         {
             string key = reader.ReadShortString();
-            table[key] = ReadValue(ref reader);
+            table[key] = ReadValue(ref reader, depth);
         }
         return table;
     }
@@ -78,7 +84,7 @@ internal static class FieldTable
             short or ushort => 2,
             int or uint or float => 4,
             long or double or DateTimeOffset or DateTime => 8,
-            decimal => 5,
+            decimal m => DecimalSize(m, out _),
             byte[] b => 4 + b.Length,
             ReadOnlyMemory<byte> m => 4 + m.Length,
             IReadOnlyDictionary<string, object?> t => Size(t),
@@ -148,7 +154,9 @@ internal static class FieldTable
                 break;
             case decimal m:
                 writer.WriteUInt8((byte)'D');
-                WriteDecimal(ref writer, m);
+                DecimalSize(m, out int mantissa);
+                writer.WriteUInt8(m.Scale);
+                writer.WriteInt32(mantissa);
                 break;
             case DateTimeOffset t:
                 writer.WriteUInt8((byte)'T');
@@ -192,24 +200,26 @@ internal static class FieldTable
         writer.PatchUInt32(lengthPosition, (uint)(writer.Position - lengthPosition - 4));
     }
 
-    private static void WriteDecimal(ref WireWriter writer, decimal value)
+    /// <summary>
+    /// Encoded size of a decimal: a scale byte and a 32-bit mantissa. Throws if the value needs a
+    /// larger mantissa.
+    /// </summary>
+    private static int DecimalSize(decimal value, out int mantissa)
     {
         Span<int> bits = stackalloc int[4];
         decimal.GetBits(value, bits);
-        byte scale = (byte)((bits[3] >> 16) & 0xFF);
-        bool negative = bits[3] < 0;
-        long mantissa = negative ? -(long)(uint)bits[0] : (uint)bits[0];
-        if (bits[1] != 0 || bits[2] != 0 || mantissa is < int.MinValue or > int.MaxValue)
+        long unscaled = bits[3] < 0 ? -(long)(uint)bits[0] : (uint)bits[0];
+        if (bits[1] != 0 || bits[2] != 0 || unscaled is < int.MinValue or > int.MaxValue)
             throw new ArgumentOutOfRangeException(
                 nameof(value),
                 value,
                 "Decimal does not fit AMQP decimal"
             );
-        writer.WriteUInt8(scale);
-        writer.WriteInt32((int)mantissa);
+        mantissa = (int)unscaled;
+        return 5;
     }
 
-    private static object? ReadValue(ref WireReader reader)
+    private static object? ReadValue(ref WireReader reader, int depth)
     {
         byte type = reader.ReadUInt8();
         return type switch
@@ -226,9 +236,12 @@ internal static class FieldTable
             (byte)'f' => reader.ReadSingle(),
             (byte)'d' => reader.ReadDouble(),
             (byte)'D' => ReadDecimal(ref reader),
-            (byte)'T' => DateTimeOffset.FromUnixTimeSeconds(reader.ReadInt64()),
-            (byte)'F' => reader.ReadTable(),
-            (byte)'A' => ReadArray(ref reader),
+            (byte)'T' => reader.ReadTimestamp(),
+            (byte)'F' or (byte)'A' when depth == MaxDepth => throw new FormatException(
+                $"Field table values are nested more than {MaxDepth} levels deep"
+            ),
+            (byte)'F' => reader.ReadTable(depth + 1),
+            (byte)'A' => ReadArray(ref reader, depth + 1),
             (byte)'x' => reader.ReadLongBytes(),
             (byte)'V' => null,
             _ => throw new FormatException(
@@ -246,13 +259,13 @@ internal static class FieldTable
         return new decimal((int)(uint)Math.Abs((long)value), 0, 0, value < 0, scale);
     }
 
-    private static object?[] ReadArray(ref WireReader reader)
+    private static object?[] ReadArray(ref WireReader reader, int depth)
     {
         int length = checked((int)reader.ReadUInt32());
         var content = new WireReader(reader.ReadBytes(length));
         var values = new List<object?>();
         while (content.Remaining > 0)
-            values.Add(ReadValue(ref content));
+            values.Add(ReadValue(ref content, depth));
         return values.ToArray();
     }
 

@@ -45,13 +45,16 @@ public sealed class Subscription : IAsyncDisposable
         _current.Task.IsCompletedSuccessfully ? _current.Task.Result.Tag : null;
 
     /// <summary>
-    /// True after <see cref="CancelAsync"/>, or when the broker cancelled the consumer.
+    /// True after <see cref="CancelAsync"/> or <see cref="AmqpClient.StopAsync"/>, when the broker
+    /// cancelled the consumer, or when the client gave up reconnecting.
     /// </summary>
     public bool IsStopped => Volatile.Read(ref _stopped) == 1;
 
     /// <summary>
     /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/>
-    /// if the broker cancelled it, for example because the queue was deleted.
+    /// if the broker cancelled it, for example because the queue was deleted, with
+    /// <see cref="ChannelClosedException"/> if it could not start again after a reconnect, and with
+    /// <see cref="ConnectionClosedException"/> if the client gave up reconnecting.
     /// </summary>
     public Task Completion => _completion.Task;
 
@@ -142,6 +145,7 @@ public sealed class Subscription : IAsyncDisposable
 
     private async Task WorkerAsync()
     {
+        _client.Worker.Value = this;
         AmqpConsumer? consumer = null;
         while ((consumer = await NextConsumerAsync(consumer).ConfigureAwait(false)) is not null)
         {
@@ -294,27 +298,24 @@ public sealed class Subscription : IAsyncDisposable
     }
 
     /// <summary>
-    /// Cancels the consumer, waits for running handlers, then closes the channel.
+    /// Cancels the consumer, waits for running handlers, then closes the channel. Inside the
+    /// handler it returns without waiting: the subscription stops when the handler returns, and
+    /// the handler's message is still acked.
     /// </summary>
     public async Task CancelAsync()
     {
         Stop(null);
-        Task<AmqpConsumer> current;
-        lock (_lock)
-            current = _current.Task;
-        if (current.IsCompletedSuccessfully)
-        {
-            AmqpConsumer consumer = current.Result;
-            await consumer.DisposeAsync().ConfigureAwait(false);
-            await _workers.ConfigureAwait(false);
-            await consumer.Channel.DisposeAsync().ConfigureAwait(false);
-        }
-        await _workers.ConfigureAwait(false);
+        // WhenAny ignores the failure, which goes to Completion
+        if (_client.Worker.Value != this)
+            await Task.WhenAny(_completion.Task).ConfigureAwait(false);
     }
 
     /// <summary>Cancels the subscription.</summary>
     public ValueTask DisposeAsync() => new(CancelAsync());
 
+    /// <summary>
+    /// Requests the stop and returns. <see cref="Completion"/> completes when it is done.
+    /// </summary>
     internal void Stop(Exception? error)
     {
         if (Interlocked.Exchange(ref _stopped, 1) == 1)
@@ -328,10 +329,17 @@ public sealed class Subscription : IAsyncDisposable
     {
         try
         {
+            Task<AmqpConsumer> current;
+            lock (_lock)
+                current = _current.Task;
+            if (current.IsCompletedSuccessfully)
+            {
+                AmqpConsumer consumer = current.Result;
+                await consumer.DisposeAsync().ConfigureAwait(false);
+                await _workers.ConfigureAwait(false);
+                await consumer.Channel.DisposeAsync().ConfigureAwait(false);
+            }
             await _workers.ConfigureAwait(false);
-            // After a broker cancel or a failed resume, nothing else closes the channel.
-            if (error is not null && _current.Task.IsCompletedSuccessfully)
-                await _current.Task.Result.Channel.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
