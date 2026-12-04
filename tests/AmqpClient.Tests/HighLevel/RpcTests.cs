@@ -1,3 +1,4 @@
+using System.Globalization;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -165,6 +166,97 @@ public class RpcTests
         );
 
         Assert.Equal(5, reply.Parse<Response>()!.Doubled);
+    }
+
+    [Fact]
+    public async Task RpcCallAsync_gives_each_call_a_random_correlation_id()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        for (int i = 0; i < 2; i++)
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                client.RpcCallAsync(
+                    queue.Name,
+                    new Request(i),
+                    TimeSpan.FromMilliseconds(100),
+                    cancellationToken: Wait.Ct
+                )
+            );
+
+        string first = (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.CorrelationId!;
+        string second = (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.CorrelationId!;
+        Assert.Matches("^[0-9a-f]{32}$", first);
+        Assert.Matches("^[0-9a-f]{32}$", second);
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public async Task A_party_that_saw_an_earlier_request_cannot_forge_the_reply_to_a_later_call()
+    {
+        await using var names = new Names();
+        string seenQueue = names.Queue("rpc-seen");
+        string queue = names.Queue("rpc-forge");
+        var received = Wait.Signal();
+        await using var server = await Clients.StartAsync();
+        await server.RpcServerAsync<string, string>(
+            queue,
+            async _ =>
+            {
+                received.TrySetResult();
+                await Task.Delay(500, Wait.Ct);
+                return "real";
+            },
+            cancellationToken: Wait.Ct
+        );
+        await using var attacker = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        var channel = await attacker.OpenChannelAsync(Wait.Ct);
+        await channel.QueueDeclareAsync(seenQueue, cancellationToken: Wait.Ct);
+        var consumer = await channel.BasicConsumeAsync(
+            seenQueue,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Task<Message> seenCall = client.RpcCallAsync(
+            seenQueue,
+            "hello",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        Message seen = await consumer.Reader.ReadAsync(Wait.Ct);
+        string replyTo = seen.Properties.ReplyTo!;
+        string seenId = seen.Properties.CorrelationId!;
+        await channel.BasicPublishAsync(
+            "seen"u8.ToArray(),
+            "",
+            replyTo,
+            new Properties { CorrelationId = seenId },
+            cancellationToken: Wait.Ct
+        );
+        Assert.Equal("seen", (await seenCall).BodyString);
+
+        Task<Message> call = client.RpcCallAsync(
+            queue,
+            "may I?",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        await Wait.For(received.Task);
+        string[] guesses = long.TryParse(seenId, CultureInfo.InvariantCulture, out long counter)
+            ? [seenId, (counter + 1).ToString(CultureInfo.InvariantCulture)]
+            : [seenId];
+        foreach (string guess in guesses)
+            await channel.BasicPublishAsync(
+                "forged"u8.ToArray(),
+                "",
+                replyTo,
+                new Properties { CorrelationId = guess },
+                cancellationToken: Wait.Ct
+            );
+
+        Assert.Equal("real", (await call).BodyString);
     }
 
     [Fact]
