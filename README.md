@@ -78,7 +78,7 @@ When the loop stops, the client cancels the consumer. The broker requeues the un
 
 ### Stop
 
-`StopAsync` and `DisposeAsync` cancel the subscriptions first. Then they wait until the running handlers return and the client acks their messages. Then they close the connection. The wait has a time limit, `ClientOptions.StopTimeout`. The default is 30 seconds. After that time the client closes the connection, and the broker delivers the messages of the unfinished handlers again.
+`StopAsync` and `DisposeAsync` cancel the subscriptions first. Then they wait until the running handlers return and the client acks their messages. Then they close the connection. The wait has a time limit, `ClientOptions.StopTimeout`. The default is 30 seconds. After that time the client closes the connection, and the broker delivers the messages of the unfinished handlers again. From the first call to `StopAsync`, new subscriptions fail with `ConnectionClosedException`.
 
 `Subscription.CancelAsync` stops 1 subscription in the same way, without a time limit. A handler can call it to stop its own subscription, for example after 10 messages. The call then returns immediately, and the subscription stops when the handler returns.
 

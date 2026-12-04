@@ -224,6 +224,39 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task SubscribeAsync_during_StopAsync_fails_and_leaves_no_consumer()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("subscribe"), cancellationToken: Wait.Ct);
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task stop = client.StopAsync();
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct)
+        );
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("consumers").GetInt32() == 0,
+            "both consumers to be cancelled"
+        );
+        Assert.False(stop.IsCompleted);
+        release.SetResult();
+        await Wait.For(stop);
+    }
+
+    [Fact]
     public async Task Concurrent_StopAsync_calls_both_wait_for_the_stop()
     {
         await using var client = await Clients.StartAsync();
