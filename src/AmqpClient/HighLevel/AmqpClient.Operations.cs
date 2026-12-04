@@ -150,9 +150,8 @@ public sealed partial class AmqpClient
     /// Waits until every message published so far is confirmed. False if the broker nacked any.
     /// </summary>
     /// <remarks>
-    /// A nack is reported until a call has returned false for it. Calls that wait at the same time
-    /// all return false, and the calls after them return true. A canceled call returns nothing, so
-    /// the next call reports the nack.
+    /// A nack is reported by every call that covers it, until one of them has returned false. A
+    /// canceled call does not count, so the next call reports the nack.
     /// </remarks>
     /// <exception cref="ChannelClosedException">
     /// The publish channel closed before the broker confirmed every message. The exception comes

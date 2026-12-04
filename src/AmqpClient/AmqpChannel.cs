@@ -599,9 +599,8 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// Waits until every publish so far is confirmed. False if the broker nacked any of them.
     /// </summary>
     /// <remarks>
-    /// A nack is reported until a call has returned false for it. Calls that wait at the same time
-    /// all return false, and the calls after them return true. A canceled call returns nothing, so
-    /// the next call reports the nack.
+    /// A nack is reported by every call that covers it, until one of them has returned false. A
+    /// canceled call does not count, so the next call reports the nack.
     /// </remarks>
     public async Task<bool> WaitForConfirmsAsync(CancellationToken cancellationToken = default)
     {
