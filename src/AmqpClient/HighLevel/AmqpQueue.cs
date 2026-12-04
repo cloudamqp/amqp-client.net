@@ -41,6 +41,8 @@ public sealed class AmqpQueue
 
     internal string RequestedName { get; }
 
+    internal bool AutoDelete => _autoDelete;
+
     internal async Task DeclareAsync(AmqpChannel channel, CancellationToken cancellationToken)
     {
         QueueDeclareResult result = await channel

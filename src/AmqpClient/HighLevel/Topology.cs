@@ -124,10 +124,22 @@ internal sealed class Topology(AmqpClient client)
             _bindings.RemoveAll(binding.SameAs);
     }
 
+    /// <summary>
+    /// Removes the subscription. The broker deletes an auto-delete queue when its last consumer
+    /// goes, so such a queue and its bindings are removed with its last subscription.
+    /// </summary>
     public void Remove(Subscription subscription)
     {
         lock (_lock)
-            _subscriptions.Remove(subscription);
+        {
+            string name = subscription.Queue.Name;
+            if (
+                _subscriptions.Remove(subscription)
+                && !_subscriptions.Exists(s => s.Queue.Name == name)
+                && _queues.Exists(q => q.Name == name && q.AutoDelete)
+            )
+                RemoveQueue(name);
+        }
     }
 
     public void RemoveExchange(string name)

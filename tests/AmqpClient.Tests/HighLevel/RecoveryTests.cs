@@ -282,6 +282,90 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task Queues_the_broker_auto_deleted_are_not_declared_again_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var serverNamed = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var named = await client.QueueAsync(
+            names.Queue("auto-delete"),
+            new QueueOptions { AutoDelete = true },
+            Wait.Ct
+        );
+        foreach (AmqpQueue queue in new[] { serverNamed, named })
+        {
+            var subscription = await queue.SubscribeAsync(
+                _ => Task.CompletedTask,
+                cancellationToken: Wait.Ct
+            );
+            await subscription.CancelAsync();
+            await Wait.UntilAsync(
+                async () => await Mgmt.QueueAsync(queue.Name) is null,
+                "the broker to delete the queue"
+            );
+        }
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Null(await Mgmt.QueueAsync(serverNamed.Name));
+        Assert.Null(await Mgmt.QueueAsync(named.Name));
+    }
+
+    [Fact]
+    public async Task Bindings_of_a_queue_the_broker_auto_deleted_are_not_restored()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var options = new QueueOptions { AutoDelete = true };
+        var queue = await client.QueueAsync(names.Queue("auto-delete"), options, Wait.Ct);
+        await queue.BindAsync("amq.fanout", cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+        await subscription.CancelAsync();
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(queue.Name) is null,
+            "the broker to delete the queue"
+        );
+        await direct.QueueAsync(queue.Name, options, Wait.Ct);
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.fanout"
+        );
+    }
+
+    [Fact]
+    public async Task An_exclusive_queue_is_declared_again_after_its_subscription_is_cancelled()
+    {
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.TempQueueAsync();
+        var subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+        await subscription.CancelAsync();
+        string oldName = queue.Name;
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.NotEqual(oldName, queue.Name);
+        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
     public async Task A_publish_waits_for_the_reconnect_while_the_broker_is_unreachable()
     {
         await using var names = new Names();

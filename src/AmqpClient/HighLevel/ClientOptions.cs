@@ -92,6 +92,7 @@ public sealed record QueueOptions
 
     /// <summary>
     /// Deleted when its last consumer is cancelled. Default false, except for server-named queues.
+    /// The client stops restoring the queue and its bindings when its last subscription stops.
     /// </summary>
     public bool? AutoDelete { get; init; }
 
