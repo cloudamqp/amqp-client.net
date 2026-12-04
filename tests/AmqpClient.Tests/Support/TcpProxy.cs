@@ -23,6 +23,10 @@ public sealed class TcpProxy : IAsyncDisposable
 
     public TcpProxy()
     {
+        if (_broker.Tls)
+            throw new NotSupportedException(
+                "TcpProxy forwards plain TCP, set AMQP_URL to an amqp:// URI"
+            );
         _listener.Start();
         _acceptLoop = AcceptLoopAsync();
     }
@@ -30,8 +34,7 @@ public sealed class TcpProxy : IAsyncDisposable
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     /// <summary>
-    /// AMQP URI through the proxy, with the user, password and vhost of the broker URI. The proxy
-    /// forwards plain TCP, so it does not work with an amqps broker URI.
+    /// AMQP URI through the proxy, with the user, password and vhost of the broker URI.
     /// </summary>
     public string Uri(string query = "") =>
         $"amqp://{System.Uri.EscapeDataString(_broker.User)}"

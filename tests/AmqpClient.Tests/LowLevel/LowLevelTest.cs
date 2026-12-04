@@ -125,15 +125,8 @@ internal static class Management
 
     private static HttpClient CreateClient()
     {
-        string url = Environment.GetEnvironmentVariable("AMQP_MGMT_URL")
-            ?? "http://localhost:15672/";
-        var uri = new Uri(url);
-        var http = new HttpClient { BaseAddress = uri };
-        string credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes("guest:guest"));
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Basic",
-            credentials
-        );
+        var http = new HttpClient { BaseAddress = Broker.MgmtUri };
+        http.DefaultRequestHeaders.Authorization = Broker.MgmtAuthorization;
         return http;
     }
 
