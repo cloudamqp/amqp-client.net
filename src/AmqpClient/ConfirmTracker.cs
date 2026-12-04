@@ -50,8 +50,8 @@ internal sealed class ConfirmTracker
     }
 
     /// <summary>
-    /// Assigns the next sequence number. Call under the connection write lock, right before writing
-    /// the frames.
+    /// Assigns the next sequence number. Call under the connection write lock, right before
+    /// committing the frames.
     /// </summary>
     public ulong Register(ConfirmWaiter? waiter)
     {
