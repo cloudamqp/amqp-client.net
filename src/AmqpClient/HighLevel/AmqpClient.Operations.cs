@@ -468,15 +468,22 @@ public sealed partial class AmqpClient
         CancellationToken cancellationToken
     )
     {
-        await _opsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        while (true)
         {
+            // Taken before the lock: a caller that holds the lock must not wait for a reconnect
             AmqpChannel channel = await OpsChannelAsync(cancellationToken).ConfigureAwait(false);
-            await action(channel).ConfigureAwait(false);
-        }
-        finally
-        {
-            _opsLock.Release();
+            await _opsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (channel.IsClosed)
+                    continue;
+                await action(channel).ConfigureAwait(false);
+                return;
+            }
+            finally
+            {
+                _opsLock.Release();
+            }
         }
     }
 }
