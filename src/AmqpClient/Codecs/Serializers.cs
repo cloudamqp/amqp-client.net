@@ -42,7 +42,8 @@ public sealed class JsonMessageSerializer(JsonSerializerOptions? options = null)
                 $"No JSON type info for {typeof(T)}, because reflection-based serialization is "
                     + "off in this app (the default when trimmed or published as Native AOT). "
                     + "Add a JsonMessageSerializer with the options of a source-generated "
-                    + "JsonSerializerContext to ClientOptions.Codecs."
+                    + "JsonSerializerContext to ClientOptions.Codecs. For a message from the "
+                    + "low-level API, deserialize Message.Body with that context."
             );
         return (JsonTypeInfo<T>)(options ?? JsonSerializerOptions.Web).GetTypeInfo(typeof(T));
     }
