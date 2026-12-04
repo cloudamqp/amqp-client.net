@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using CloudAMQP.Amqp.Tests.Support;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -390,25 +391,32 @@ public class RecoveryTests
     }
 
     [Fact]
-    public async Task The_client_keeps_reconnecting_after_an_unexpected_exception()
+    public async Task An_unexpected_exception_in_a_reconnect_is_logged_and_retried()
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
-        var (client, connects) = await ProxiedClientAsync(proxy);
-        await using var _ = client;
-        var arguments = new ConcurrentDictionary<string, object?>();
-        await client.QueueAsync(
-            names.Queue("unexpected"),
-            new QueueOptions { Arguments = arguments },
-            Wait.Ct
+        await using var direct = await Clients.StartAsync();
+        var unexpected = new InvalidOperationException("Unexpected");
+        var logger = new RestoreFaultLogger(unexpected, faults: 2);
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { Logger = logger }
         );
+        await using var _ = client;
+        string name = names.Queue("unexpected");
+        await client.QueueAsync(name, cancellationToken: Wait.Ct);
+        await Mgmt.DeleteQueueAsync(name);
+        await direct.QueueAsync(name, new QueueOptions { Durable = false }, Wait.Ct);
 
-        arguments["x-unsupported"] = new object();
         proxy.Cut();
-        await Wait.UntilAsync(() => proxy.Accepted >= 3, "a second reconnect attempt");
-        arguments.Clear();
-
         await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Equal(
+            2,
+            logger.Entries.Count(e =>
+                e.Level == LogLevel.Error && e.Id == 11 && e.Error == unexpected
+            )
+        );
     }
 
     [Fact]
@@ -563,4 +571,36 @@ public class RecoveryTests
 
     private static string? Key(JsonElement binding) =>
         binding.GetProperty("routing_key").GetString();
+
+    /// <summary>
+    /// Records what the client logs, and throws <paramref name="fault"/> from the first
+    /// <paramref name="faults"/> entries for a failed restore.
+    /// </summary>
+    private sealed class RestoreFaultLogger(Exception fault, int faults) : ILogger
+    {
+        private int _restoreFailures;
+
+        public ConcurrentQueue<(LogLevel Level, int Id, Exception? Error)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            Entries.Enqueue((logLevel, eventId.Id, exception));
+            if (
+                eventId.Name == "RestoreFailed"
+                && Interlocked.Increment(ref _restoreFailures) <= faults
+            )
+                throw fault;
+        }
+    }
 }

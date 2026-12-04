@@ -241,7 +241,17 @@ public sealed partial class AmqpClient : IAsyncDisposable
 #pragma warning restore CA1031
             {
                 failures++;
-                Log.ReconnectFailed(_logger, failures, e.Message);
+                if (
+                    e
+                    is AmqpException
+                        or System.Net.Sockets.SocketException
+                        or System.IO.IOException
+                        or TimeoutException
+                        or System.Security.Authentication.AuthenticationException
+                )
+                    Log.ReconnectFailed(_logger, failures, e.Message);
+                else
+                    Log.ReconnectFailedUnexpectedly(_logger, e, failures);
                 if (_options.MaxRetries is { } max && failures >= max)
                 {
                     Log.GaveUp(_logger, e, failures);
