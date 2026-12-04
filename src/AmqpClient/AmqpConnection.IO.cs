@@ -391,8 +391,8 @@ public sealed partial class AmqpConnection
         catch (IOException e)
         {
             throw new ConnectionClosedException(
-                "Broker closed the connection during the handshake "
-                    + $"(expected {Method.Name(expected)}). "
+                $"Handshake with {_options.Host} failed (expected {Method.Name(expected)}): "
+                    + $"{e.Message.TrimEnd('.')}. "
                     + "Wrong vhost, bad credentials, TLS mismatch or frame_max too low?",
                 e
             );
@@ -450,7 +450,7 @@ public sealed partial class AmqpConnection
             }
             _reader.AdvanceTo(buffer.Start, buffer.End);
             if (result.IsCompleted)
-                throw new EndOfStreamException();
+                throw new EndOfStreamException("Connection closed by the peer");
         }
     }
 
