@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using CloudAMQP.Amqp.Protocol;
@@ -79,6 +80,110 @@ public class MalformedInputTests
         await Assert
             .ThrowsAsync<AmqpProtocolException>(() => AmqpConnection.ConnectAsync(options, ct))
             .WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Peer_closing_after_the_protocol_header_fails_with_ConnectionClosedException(
+        bool reset
+    )
+    {
+        var ct = TestContext.Current.CancellationToken;
+        (int port, Task peer) = DroppingPeer(reset, stream =>
+            stream.ReadExactlyAsync(new byte[8], ct).AsTask()
+        );
+
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync($"amqp://127.0.0.1:{port}/", ct)
+        );
+
+        Assert.Contains($"expected {Method.Name(Method.ConnectionStart)}", e.Message);
+        Assert.Equal(reset, e.InnerException?.InnerException is SocketException);
+        Assert.Contains(e.InnerException!.Message.TrimEnd('.'), e.Message);
+        await peer;
+    }
+
+    [Fact]
+    public async Task Reset_while_the_client_writes_start_ok_fails_with_ConnectionClosedException()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var start = new ArrayBufferWriter<byte>();
+        var w = new WireWriter(FrameWriter.BeginMethod(start, 0, Method.ConnectionStart, 24));
+        w.WriteUInt8(0);
+        w.WriteUInt8(9);
+        w.WriteTable(new Dictionary<string, object?>());
+        w.WriteLongString("PLAIN");
+        w.WriteLongString("en_US");
+        FrameWriter.Finish(start, 24);
+        (int port, Task peer) = DroppingPeer(reset: true, async stream =>
+        {
+            await stream.ReadExactlyAsync(new byte[8], ct);
+            await stream.WriteAsync(start.WrittenMemory, ct);
+            await stream.ReadExactlyAsync(new byte[1], ct);
+        });
+        // A start-ok larger than the socket buffers: the client is still writing when the RST comes
+        ConnectionOptions options = ConnectionOptions.Parse($"amqp://127.0.0.1:{port}/") with
+        {
+            Password = new string('x', 16 * 1024 * 1024),
+        };
+
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync(options, ct)
+        );
+
+        Assert.Contains($"expected {Method.Name(Method.ConnectionTune)}", e.Message);
+        Assert.IsType<SocketException>(e.InnerException?.InnerException);
+        await peer;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Peer_closing_in_the_TLS_handshake_fails_with_ConnectionClosedException(
+        bool reset
+    )
+    {
+        var ct = TestContext.Current.CancellationToken;
+        (int port, Task peer) = DroppingPeer(reset, async stream =>
+        {
+            byte[] recordHeader = new byte[5];
+            await stream.ReadExactlyAsync(recordHeader, ct);
+            await stream.ReadExactlyAsync(new byte[recordHeader[3] << 8 | recordHeader[4]], ct);
+        });
+
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync($"amqps://127.0.0.1:{port}/", ct)
+        );
+
+        Assert.Contains("TLS handshake", e.Message);
+        Assert.Equal(reset, e.InnerException?.InnerException is SocketException);
+        await peer;
+    }
+
+    /// <summary>
+    /// A peer that accepts 1 connection, runs <paramref name="serve"/> and closes the socket: with
+    /// an RST and no FIN if <paramref name="reset"/> is true, else with a FIN.
+    /// </summary>
+    private static (int Port, Task Served) DroppingPeer(bool reset, Func<NetworkStream, Task> serve)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        Task served = Task.Run(
+            async () =>
+            {
+                using (listener)
+                using (TcpClient client = await listener.AcceptTcpClientAsync(ct))
+                {
+                    await serve(client.GetStream());
+                    if (reset)
+                        client.Client.Close(0);
+                }
+            },
+            ct
+        );
+        return (((IPEndPoint)listener.LocalEndpoint).Port, served);
     }
 
     [Fact]
