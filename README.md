@@ -195,7 +195,7 @@ dotnet test --project tests/AmqpClient.Tests # needs a broker on localhost:5672
 dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
 ```
 
-To use a different broker for the tests, set `AMQP_URL`.
+To use a different broker for the tests, set `AMQP_URL` and `AMQP_MGMT_URL` (the management API, `http://localhost:15672/` by default).
 
 ## License
 
