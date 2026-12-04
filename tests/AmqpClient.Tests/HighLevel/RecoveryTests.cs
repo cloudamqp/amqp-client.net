@@ -844,10 +844,11 @@ public class RecoveryTests
         Task? waiting = null;
         Task? stop = null;
         // The failed declare is the last step of the reconnect, and nothing after it is cancellable
-        var logger = new RestoreFailedHook(() =>
+        var logger = new LogHook("RestoreFailed", () =>
         {
             stop = client!.StopAsync();
-            // The stop fails the waiting operation after it has looked for a connection to close
+            // The stop fails the waiting operation after it has looked for a connection to
+            // close
             ((IAsyncResult)waiting!).AsyncWaitHandle.WaitOne(Wait.Timeout);
         });
         client = await Clients.StartAsync(
@@ -1018,6 +1019,36 @@ public class RecoveryTests
         Assert.Null(subscription.ConsumerTag);
         Assert.True(client.IsConnected);
         Assert.Equal(1, handled);
+    }
+
+    [Fact]
+    public async Task A_subscription_stops_when_its_resume_fails_with_an_unexpected_exception()
+    {
+        await using var names = new Names();
+        var unexpected = new InvalidOperationException("Unexpected");
+        await using var client = await Clients.StartAsync(
+            options: Clients.Fast(
+                new ClientOptions
+                {
+                    Logger = new LogHook("SubscriptionChannelClosed", () => throw unexpected),
+                }
+            )
+        );
+        var queue = await client.QueueAsync(names.Queue("fault"), cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            m => CloseByBrokerAsync(m.Channel),
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        Assert.Same(
+            unexpected,
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Wait.For(subscription.Completion)
+            )
+        );
+        Assert.True(client.IsConnected);
     }
 
     [Fact]
@@ -1265,7 +1296,7 @@ public class RecoveryTests
         );
     }
 
-    private sealed class RestoreFailedHook(Action hook) : ILogger
+    private sealed class LogHook(string eventName, Action hook) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
@@ -1280,7 +1311,7 @@ public class RecoveryTests
             Func<TState, Exception?, string> formatter
         )
         {
-            if (eventId.Name == "RestoreFailed")
+            if (eventId.Name == eventName)
                 hook();
         }
     }

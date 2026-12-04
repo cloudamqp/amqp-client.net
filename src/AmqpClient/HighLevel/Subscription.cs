@@ -155,9 +155,9 @@ public sealed class Subscription : IAsyncDisposable
 
     private async Task ResumeOnNewChannelAsync(AmqpChannel closed)
     {
-        Log.SubscriptionChannelClosed(_client.Logger, Queue.Name, closed.CloseReason!.Message);
         try
         {
+            Log.SubscriptionChannelClosed(_client.Logger, Queue.Name, closed.CloseReason!.Message);
             await Task.Delay(_client.ReconnectDelay, _stop.Token).ConfigureAwait(false);
             await ResumeAsync(closed.Connection, _stop.Token).ConfigureAwait(false);
         }
@@ -165,13 +165,15 @@ public sealed class Subscription : IAsyncDisposable
         {
             // The subscription stopped meanwhile.
         }
-        catch (AmqpException e)
+#pragma warning disable CA1031 // Nothing awaits this task, and the worker waits for its consumer
+        catch (Exception e)
+#pragma warning restore CA1031
         {
             // After a connection loss, the reconnect starts the subscription again.
             if (closed.Connection.IsClosed)
                 return;
-            Log.SubscriptionResumeFailed(_client.Logger, e, Queue.Name);
             Stop(e);
+            Log.SubscriptionResumeFailed(_client.Logger, e, Queue.Name);
         }
     }
 
