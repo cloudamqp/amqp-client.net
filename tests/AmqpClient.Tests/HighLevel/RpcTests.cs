@@ -73,6 +73,40 @@ public class RpcTests
     }
 
     [Fact]
+    public async Task StopAsync_lets_a_running_server_handler_reply()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-stop");
+        await using var server = await Clients.StartAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            async r =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                return new Response(r!.Value * 2, "");
+            },
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+        Task<Message> call = client.RpcCallAsync(
+            queue,
+            new Request(21),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        await Wait.For(running.Task);
+
+        Task stop = server.StopAsync();
+        release.SetResult();
+        await Wait.For(stop);
+
+        Assert.Equal(42, (await Wait.For(call)).Parse<Response>()!.Doubled);
+    }
+
+    [Fact]
     public async Task RpcCallAsync_throws_TimeoutException_when_nobody_replies()
     {
         await using var client = await Clients.StartAsync();

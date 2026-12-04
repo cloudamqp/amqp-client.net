@@ -46,4 +46,11 @@ internal static partial class Log
 
     [LoggerMessage(11, LogLevel.Error, "OnFailed callback failed")]
     public static partial void OnFailedFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(
+        12,
+        LogLevel.Warning,
+        "Handlers still running after {Timeout}; closing the connection under them"
+    )]
+    public static partial void StopTimedOut(ILogger logger, TimeSpan timeout);
 }

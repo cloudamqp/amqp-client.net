@@ -39,6 +39,16 @@ public sealed record ClientOptions
     public TimeSpan MaxReconnectDelay { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// How long <see cref="AmqpClient.StopAsync"/> and <see cref="AmqpClient.DisposeAsync"/> wait
+    /// for running subscription handlers before they close the connection. After that the
+    /// connection closes anyway: the handlers still running can't ack, and the broker delivers
+    /// their messages again. <see cref="TimeSpan.Zero"/> does not wait, and
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits without a limit. Default 30
+    /// seconds.
+    /// </summary>
+    public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Serializers and transforms (compression, encryption). Default: JSON and text.
     /// </summary>
     public MessageCodecs? Codecs { get; init; }

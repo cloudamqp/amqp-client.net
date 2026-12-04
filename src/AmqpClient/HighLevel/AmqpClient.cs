@@ -100,11 +100,29 @@ public sealed partial class AmqpClient : IAsyncDisposable
         }
     }
 
-    /// <summary>Closes the connection and stops reconnecting. Pending operations fail.</summary>
+    /// <summary>
+    /// Cancels the subscriptions and waits up to <see cref="ClientOptions.StopTimeout"/> for their
+    /// running handlers, so that the handlers can ack. Then closes the connection and stops
+    /// reconnecting. Pending operations fail.
+    /// </summary>
+    /// <remarks>
+    /// Called from a subscription handler, it does not wait for the handlers of that subscription.
+    /// Ack the message first, or the broker delivers it again.
+    /// </remarks>
     public async Task StopAsync()
     {
         if (Interlocked.Exchange(ref _stopRequested, 1) == 1)
             return;
+        try
+        {
+            await Task.WhenAll(Array.ConvertAll(Topology.Subscriptions(), s => s.CancelAsync()))
+                .WaitAsync(_options.StopTimeout)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Log.StopTimedOut(_logger, _options.StopTimeout);
+        }
         await _stopping.CancelAsync().ConfigureAwait(false);
         // Inside OnConnected, start or the supervisor waits on this call, so waiting back deadlocks
         bool inCallback = InOnConnected.Value;
@@ -128,7 +146,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     private static readonly AsyncLocal<bool> InOnConnected = new();
 
-    /// <summary>Stops the client.</summary>
+    /// <summary>Stops the client like <see cref="StopAsync"/>.</summary>
     public async ValueTask DisposeAsync()
     {
         await StopAsync().ConfigureAwait(false);

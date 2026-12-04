@@ -5,6 +5,15 @@ namespace CloudAMQP.Amqp.Tests.HighLevel;
 
 public class LifecycleTests
 {
+    private static Task UnackedIsZeroAsync(string queue) =>
+        Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(queue))!
+                    .Value.GetProperty("messages_unacknowledged")
+                    .GetInt32() == 0,
+            "the broker to settle or requeue the message"
+        );
+
     [Fact]
     public async Task StartAsync_throws_when_the_first_connect_fails_and_can_be_retried()
     {
@@ -128,6 +137,93 @@ public class LifecycleTests
 
         await Wait.For(subscription.Completion);
         Assert.True(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task StopAsync_lets_a_running_handler_ack_its_message()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("stop"), cancellationToken: Wait.Ct);
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task stop = client.StopAsync();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(stop.IsCompleted);
+        release.SetResult();
+        await Wait.For(stop);
+
+        Assert.True(subscription.Completion.IsCompletedSuccessfully);
+        await using var check = await Clients.StartAsync();
+        await UnackedIsZeroAsync(queue.Name);
+        Assert.Null(await check.GetAsync(queue.Name, noAck: true, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task StopAsync_closes_the_connection_when_StopTimeout_expires()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { StopTimeout = TimeSpan.FromMilliseconds(100) }
+        );
+        var queue = await client.QueueAsync(
+            names.Queue("stop-timeout"),
+            cancellationToken: Wait.Ct
+        );
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        await Wait.For(client.StopAsync());
+
+        Assert.False(client.IsConnected);
+        Assert.False(subscription.Completion.IsCompleted);
+        release.SetResult();
+        await Wait.For(subscription.Completion);
+        await using var check = await Clients.StartAsync();
+        await UnackedIsZeroAsync(queue.Name);
+        var again = await check.GetAsync(queue.Name, noAck: true, Wait.Ct);
+        Assert.True(again!.Redelivered);
+    }
+
+    [Fact]
+    public async Task StopAsync_inside_a_handler_completes()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        var stopped = Wait.Signal();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                await client.StopAsync();
+                stopped.TrySetResult();
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("stop", cancellationToken: Wait.Ct);
+
+        await Wait.For(stopped.Task);
+        Assert.False(client.IsConnected);
     }
 
     [Fact]
