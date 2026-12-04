@@ -40,6 +40,7 @@ internal static class RawPublisher
     /// <summary>
     /// Publishes one message to <paramref name="queue"/> through the default exchange, on its own
     /// connection. Returns when the broker has closed that connection, so the message is routed.
+    /// Uses the host, port, user and vhost of the broker URI, without TLS.
     /// </summary>
     public static async Task PublishAsync(
         string queue,
@@ -49,9 +50,10 @@ internal static class RawPublisher
         CancellationToken ct
     )
     {
-        var uri = new Uri(Broker.Uri);
+        ConnectionOptions broker = ConnectionOptions.Parse(Broker.Uri);
+        byte[] response = Encoding.UTF8.GetBytes($"\0{broker.User}\0{broker.Password}");
         using var tcp = new TcpClient();
-        await tcp.ConnectAsync(uri.Host, uri.Port, ct);
+        await tcp.ConnectAsync(broker.Host, broker.Port, ct);
         NetworkStream stream = tcp.GetStream();
         await stream.WriteAsync((byte[])[.. "AMQP"u8, 0, 0, 9, 1], ct);
         await ReadFrameAsync(stream, ct); // start
@@ -61,14 +63,21 @@ internal static class RawPublisher
             .. U16(11),
             .. U32(0),
             .. ShortString("PLAIN"),
-            .. U32(12),
-            .. "\0guest\0guest"u8,
+            .. U32((uint)response.Length),
+            .. response,
             .. ShortString("en_US"),
         ];
         await stream.WriteAsync(Frame(1, 0, startOk), ct);
         await ReadFrameAsync(stream, ct); // tune
         byte[] tuneOk = [.. U16(10), .. U16(31), .. U16(256), .. U32(131072), .. U16(0)];
-        byte[] open = [.. U16(10), .. U16(40), .. ShortString("/"), .. ShortString(""), 0];
+        byte[] open =
+        [
+            .. U16(10),
+            .. U16(40),
+            .. ShortString(broker.VirtualHost),
+            .. ShortString(""),
+            0,
+        ];
         await stream.WriteAsync(Frame(1, 0, tuneOk), ct);
         await stream.WriteAsync(Frame(1, 0, open), ct);
         await ReadFrameAsync(stream, ct); // open-ok
