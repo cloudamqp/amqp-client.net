@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -18,7 +19,8 @@ public class PropertiesTests
     internal static Properties Decode(byte[] bytes)
     {
         var reader = new WireReader(bytes);
-        var properties = Properties.Decode(ref reader);
+        var properties = Properties.Decode(ref reader, out Exception? headersError);
+        Assert.Null(headersError);
         Assert.Equal(0, reader.Remaining);
         return properties;
     }
@@ -167,6 +169,47 @@ public class PropertiesTests
         BinaryPrimitives.WriteUInt16BigEndian(bytes, 0x0040);
         BinaryPrimitives.WriteInt64BigEndian(bytes.AsSpan(2), wire);
         Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(expected), Decode(bytes).Timestamp);
+    }
+
+    [Fact]
+    public void Undecodable_headers_are_skipped_and_the_other_properties_decode()
+    {
+        byte[][] tables =
+        [
+            RawPublisher.UndecodableHeaders,
+            RawPublisher.NestedHeaders(33),
+            [0, 0, 0, 3, 1, (byte)'k', (byte)'?'],
+        ];
+        foreach (byte[] table in tables)
+        {
+            // Content type, headers, delivery mode and message ID
+            byte[] bytes = [0xB0, 0x80, 1, (byte)'t', .. table, 2, 1, (byte)'m'];
+            var reader = new WireReader(bytes);
+
+            Properties decoded = Properties.Decode(ref reader, out Exception? headersError);
+
+            Assert.IsType<FormatException>(headersError);
+            Assert.Equal(0, reader.Remaining);
+            Assert.Equal(
+                new Properties
+                {
+                    ContentType = "t",
+                    DeliveryMode = 2,
+                    MessageId = "m",
+                },
+                decoded
+            );
+        }
+    }
+
+    [Fact]
+    public void Headers_table_longer_than_the_frame_throws()
+    {
+        Assert.ThrowsAny<ArgumentException>(() =>
+        {
+            var reader = new WireReader([0x20, 0x00, 0, 0, 0, 100, 1, (byte)'k']);
+            Properties.Decode(ref reader, out _);
+        });
     }
 
     [Fact]

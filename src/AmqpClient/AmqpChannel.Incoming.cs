@@ -248,21 +248,24 @@ public sealed partial class AmqpChannel
         ulong bodySize = r.ReadUInt64();
         if (bodySize > (ulong)Array.MaxLength)
             throw new AmqpProtocolException($"Body size {bodySize} on channel {Id} is too large");
-        _contentPropertiesError = null;
+        Exception? error;
         try
         {
-            _contentProperties = Properties.Decode(ref r);
+            _contentProperties = Properties.Decode(ref r, out error);
         }
 #pragma warning disable CA1031 // The frame is intact, so bad properties cost only this message
         catch (Exception e)
 #pragma warning restore CA1031
         {
             _contentProperties = new Properties();
-            _contentPropertiesError = new MessageDecodeException(
-                $"Could not decode the message properties on channel {Id}: {e.Message}",
-                e
-            );
+            error = e;
         }
+        _contentPropertiesError = error is null
+            ? null
+            : new MessageDecodeException(
+                $"Could not decode the message properties on channel {Id}: {error.Message}",
+                error
+            );
         _contentBody = bodySize == 0 ? [] : GC.AllocateUninitializedArray<byte>((int)bodySize);
         _contentReceived = 0;
         if (bodySize == 0)

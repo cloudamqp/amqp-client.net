@@ -47,7 +47,7 @@ public class Micro
     public Properties DecodeProperties()
     {
         var reader = new WireReader(_encodedProperties);
-        return Properties.Decode(ref reader);
+        return Properties.Decode(ref reader, out _);
     }
 
     [Benchmark]

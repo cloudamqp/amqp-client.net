@@ -14,8 +14,9 @@ public sealed record Properties
     public string? ContentEncoding { get; set; }
 
     /// <summary>
-    /// Application headers. The client does not decode received headers with tables and arrays
-    /// nested more than 32 levels deep; see <see cref="Message.PropertiesError"/>.
+    /// Application headers. Null on a received message if the client could not decode them, for
+    /// example because tables and arrays are nested more than 32 levels deep; see
+    /// <see cref="Message.PropertiesError"/>.
     /// </summary>
     public IDictionary<string, object?>? Headers { get; set; }
 
@@ -165,8 +166,13 @@ public sealed record Properties
             writer.WriteShortString(AppId);
     }
 
-    internal static Properties Decode(ref WireReader reader)
+    /// <summary>
+    /// Decodes flags and property values. A headers table that cannot be decoded is skipped:
+    /// <see cref="Headers"/> stays null and <paramref name="headersError"/> has the reason.
+    /// </summary>
+    internal static Properties Decode(ref WireReader reader, out Exception? headersError)
     {
+        headersError = null;
         ushort flags = reader.ReadUInt16();
         if (flags == 0)
             return new Properties();
@@ -176,7 +182,19 @@ public sealed record Properties
         if ((flags & ContentEncodingFlag) != 0)
             p.ContentEncoding = reader.ReadShortString();
         if ((flags & HeadersFlag) != 0)
-            p.Headers = reader.ReadTable();
+        {
+            ReadOnlySpan<byte> table = reader.ReadBytes(checked((int)reader.ReadUInt32()));
+            try
+            {
+                p.Headers = FieldTable.Read(table);
+            }
+#pragma warning disable CA1031 // The table length is known, so the other properties still decode
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                headersError = e;
+            }
+        }
         if ((flags & DeliveryModeFlag) != 0)
             p.DeliveryMode = reader.ReadUInt8();
         if ((flags & PriorityFlag) != 0)

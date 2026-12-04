@@ -251,8 +251,8 @@ public class PublishTests : LowLevelTest
             "amq.direct",
             Broker.Name("nowhere"),
             mandatory: true,
-            RawPublisher.HeadersFlag,
-            RawPublisher.UndecodableHeaders,
+            RawPublisher.HeadersFlag | RawPublisher.DeliveryModeFlag,
+            [.. RawPublisher.UndecodableHeaders, 2],
             "lost"u8.ToArray()
         );
 
@@ -261,7 +261,7 @@ public class PublishTests : LowLevelTest
         ReturnedMessage r = await Within(returned.Task);
         Assert.Equal(312, r.ReplyCode);
         Assert.IsType<FormatException>(r.PropertiesError?.InnerException);
-        Assert.Equal(new Properties(), r.Properties);
+        Assert.Equal(new Properties { DeliveryMode = 2 }, r.Properties);
         Assert.Equal("lost", r.BodyString);
         Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
     }

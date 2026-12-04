@@ -10,6 +10,8 @@ namespace CloudAMQP.Amqp.Tests.Support;
 internal static class RawPublisher
 {
     public const ushort HeadersFlag = 0x2000;
+    public const ushort DeliveryModeFlag = 0x1000;
+    public const ushort CorrelationIdFlag = 0x0400;
     public const ushort TimestampFlag = 0x0040;
 
     /// <summary>
@@ -153,6 +155,6 @@ internal static class RawPublisher
     private static byte[] U32(uint value) =>
         [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
 
-    private static byte[] ShortString(string value) =>
+    public static byte[] ShortString(string value) =>
         [(byte)Encoding.UTF8.GetByteCount(value), .. Encoding.UTF8.GetBytes(value)];
 }

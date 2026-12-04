@@ -260,8 +260,8 @@ public class ConsumeTests : LowLevelTest
         for (int i = 0; i < 2; i++)
             await RawPublisher.PublishAsync(
                 queue,
-                RawPublisher.HeadersFlag,
-                RawPublisher.UndecodableHeaders,
+                RawPublisher.HeadersFlag | RawPublisher.DeliveryModeFlag,
+                [.. RawPublisher.UndecodableHeaders, 2],
                 "bad"u8.ToArray(),
                 Ct
             );
@@ -281,7 +281,7 @@ public class ConsumeTests : LowLevelTest
         foreach (Message bad in (Message[])[got, delivered])
         {
             Assert.IsType<FormatException>(bad.PropertiesError?.InnerException);
-            Assert.Equal(new Properties(), bad.Properties);
+            Assert.Equal(new Properties { DeliveryMode = 2 }, bad.Properties);
             Assert.Equal("bad", bad.BodyString);
             await bad.RejectAsync(cancellationToken: Ct);
         }
@@ -290,6 +290,32 @@ public class ConsumeTests : LowLevelTest
         await good.AckAsync(Ct);
         Assert.Equal(0u, await MessageCountAsync(ch, queue));
         Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
+    }
+
+    [Fact]
+    public async Task Properties_cut_off_outside_the_headers_arrive_empty_with_PropertiesError()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        byte[] deliver =
+        [
+            .. (byte[])[0, 60, 0, 60],
+            .. RawPublisher.ShortString(consumer.Tag),
+            .. new byte[9],
+            .. RawPublisher.ShortString(""),
+            .. RawPublisher.ShortString(queue),
+        ];
+        // Delivery mode 2, then a message ID that says 9 bytes and has 1
+        byte[] header = [0, 60, 0, 0, .. new byte[8], 0x10, 0x80, 2, 9, (byte)'m'];
+
+        // No broker sends this, so the frames go straight to the channel
+        ch.HandleMethod(deliver);
+        ch.HandleHeader(header);
+
+        Assert.True(consumer.Reader.TryRead(out Message? msg));
+        Assert.IsAssignableFrom<ArgumentException>(msg.PropertiesError?.InnerException);
+        Assert.Equal(new Properties(), msg.Properties);
     }
 
     [Fact]

@@ -50,10 +50,11 @@ public sealed class Message
     public Properties Properties { get; }
 
     /// <summary>
-    /// Set if the client could not decode the properties, for example because the headers are
-    /// nested too deep. <see cref="Properties"/> is then empty and the body is as the broker sent
-    /// it. <see cref="AmqpClient"/> rejects such a message without requeue and does not give it to
-    /// the handler.
+    /// Set if the client could not decode the headers, for example because they are nested too
+    /// deep. <see cref="Properties"/> then has null headers and every other property as sent. If
+    /// the properties are broken outside the headers table, <see cref="Properties"/> is empty. The
+    /// body is as the broker sent it. <see cref="AmqpClient"/> rejects such a message without
+    /// requeue and does not give it to the handler.
     /// </summary>
     public MessageDecodeException? PropertiesError { get; internal init; }
 
@@ -156,7 +157,9 @@ public sealed class ReturnedMessage
     public Properties Properties { get; }
 
     /// <summary>
-    /// Set if the client could not decode the properties. <see cref="Properties"/> is then empty.
+    /// Set if the client could not decode the headers. <see cref="Properties"/> then has null
+    /// headers and every other property as sent, or is empty if the properties are broken outside
+    /// the headers table.
     /// </summary>
     public MessageDecodeException? PropertiesError { get; internal init; }
 

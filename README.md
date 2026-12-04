@@ -149,7 +149,7 @@ await foreach (Message m in consumer.ReadAllAsync())
 
 `AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer.
 
-If the client cannot decode the properties of a message, for example because its headers are nested more than 32 levels deep, the message arrives with empty `Properties` and with `PropertiesError` set. The body is unchanged and the connection stays open. Check `PropertiesError` before you use the properties. `AmqpClient` rejects such a message without requeue and calls `SubscribeOptions.OnError`.
+If the client cannot decode the headers of a message, for example because they are nested more than 32 levels deep, the message arrives with `PropertiesError` set and with `Properties.Headers` null. The other properties and the body are unchanged, and the connection stays open. If the properties are broken outside the headers table, `Properties` is empty. Check `PropertiesError` before you use the properties. `AmqpClient` rejects such a message without requeue and calls `SubscribeOptions.OnError`. If the message is an RPC reply, `RpcCallAsync` throws the error.
 
 Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
 
