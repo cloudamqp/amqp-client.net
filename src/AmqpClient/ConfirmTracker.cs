@@ -21,8 +21,23 @@ internal sealed class ConfirmTracker
     private ulong _lowestUnconfirmed = 1;
     private ulong _lastBarrierUpTo;
     private Exception? _closed;
+    private bool _lostOnClose;
 
     private readonly record struct Barrier(ulong From, ulong UpTo, ConfirmWaiter Waiter);
+
+    /// <summary>
+    /// The close reason if the channel closed with unconfirmed publishes that have no waiter.
+    /// </summary>
+    public Exception? LostError
+    {
+        get
+        {
+            lock (_lock)
+                return _closed is not null && _lostOnClose
+                    ? AmqpChannel.ClosedError(_closed)
+                    : null;
+        }
+    }
 
     /// <summary>Number of publishes not yet confirmed.</summary>
     public int Outstanding
@@ -132,6 +147,8 @@ internal sealed class ConfirmTracker
             if (_closed is not null)
                 return;
             _closed = reason;
+            // A publish with a waiter gets the close as its own exception
+            _lostOnClose = _pending.ContainsValue(null);
             foreach (ConfirmWaiter? waiter in _pending.Values)
                 waiter?.SetException(AmqpChannel.ClosedError(reason));
             foreach (Barrier barrier in _barriers)

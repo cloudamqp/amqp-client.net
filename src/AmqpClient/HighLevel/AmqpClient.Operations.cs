@@ -139,6 +139,9 @@ public sealed partial class AmqpClient
             )
             .ConfigureAwait(false);
         AmqpChannel channel = await PublishChannelAsync(cancellationToken).ConfigureAwait(false);
+        AmqpChannel? previous = Interlocked.Exchange(ref _forgetChannel, channel);
+        if (previous != channel)
+            KeepLostError(previous);
         await channel
             .BasicPublishAsync(bytes, exchange, routingKey, props, false, cancellationToken)
             .ConfigureAwait(false);
@@ -147,11 +150,44 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Waits until every message published so far is confirmed. False if the broker nacked any.
     /// </summary>
+    /// <exception cref="ChannelClosedException">
+    /// The publish channel closed before the broker confirmed every message. The exception comes
+    /// once. The next call waits on the new channel.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The connection closed before the broker confirmed every message.
+    /// </exception>
     public async Task<bool> WaitForConfirmsAsync(CancellationToken cancellationToken = default)
     {
+        if (Volatile.Read(ref _forgetChannel) is { IsClosed: true } forget)
+        {
+            Interlocked.CompareExchange(ref _forgetChannel, null, forget);
+            KeepLostError(forget);
+        }
+        if (Interlocked.Exchange(ref _forgetLost, null) is { } lost)
+            throw lost;
         AmqpChannel channel = await PublishChannelAsync(cancellationToken).ConfigureAwait(false);
-        return await channel.WaitForConfirmsAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await channel.WaitForConfirmsAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (AmqpException) when (channel.IsClosed)
+        {
+            // This call reports the loss, so the next call must not report it again
+            Interlocked.CompareExchange(ref _forgetChannel, null, channel);
+            throw;
+        }
     }
+
+    private void KeepLostError(AmqpChannel? channel)
+    {
+        if (channel?.LostConfirmsError is { } error)
+            Interlocked.CompareExchange(ref _forgetLost, error, null);
+    }
+
+    // The channel the last PublishAndForgetAsync used, and an unreported loss on an older one
+    private AmqpChannel? _forgetChannel;
+    private Exception? _forgetLost;
 
     private async ValueTask<(ReadOnlyMemory<byte>, Properties)> EncodeAsync<T>(
         T body,

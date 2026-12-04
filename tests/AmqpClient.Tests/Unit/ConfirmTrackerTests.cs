@@ -209,4 +209,17 @@ public class ConfirmTrackerTests
         tracker.Settle(1, multiple: false, ack: true);
         Assert.True(await reused.Task);
     }
+
+    [Fact]
+    public void LostError_counts_only_publishes_without_a_waiter()
+    {
+        var (withWaiter, _) = WithWaiters(1);
+        withWaiter.Close(new ConnectionClosedException("gone"));
+        Assert.Null(withWaiter.LostError);
+
+        var forget = new ConfirmTracker();
+        forget.Register(null);
+        forget.Close(new ConnectionClosedException("gone"));
+        Assert.IsType<ConnectionClosedException>(forget.LostError);
+    }
 }

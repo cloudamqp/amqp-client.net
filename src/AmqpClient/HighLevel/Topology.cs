@@ -32,6 +32,34 @@ internal sealed class Topology(AmqpClient client)
     )
     {
         public string DestinationName => Queue?.Name ?? Destination;
+
+        /// <summary>
+        /// True if the broker sees the same binding: compares the current destination name and the
+        /// argument values, not object references.
+        /// </summary>
+        public bool SameAs(Binding other) =>
+            ToExchange == other.ToExchange
+            && DestinationName == other.DestinationName
+            && Source == other.Source
+            && Key == other.Key
+            && SameArguments(Arguments, other.Arguments);
+
+        private static bool SameArguments(
+            IReadOnlyDictionary<string, object?>? a,
+            IReadOnlyDictionary<string, object?>? b
+        )
+        {
+            if ((a?.Count ?? 0) != (b?.Count ?? 0))
+                return false;
+            if (a is null || b is null)
+                return true;
+            foreach (KeyValuePair<string, object?> pair in a)
+            {
+                if (!b.TryGetValue(pair.Key, out object? value) || !Equals(pair.Value, value))
+                    return false;
+            }
+            return true;
+        }
     }
 
     public AmqpExchange? FindExchange(string name)
@@ -65,7 +93,7 @@ internal sealed class Topology(AmqpClient client)
     {
         lock (_lock)
         {
-            if (!_bindings.Contains(binding))
+            if (!_bindings.Exists(binding.SameAs))
                 _bindings.Add(binding);
         }
     }
@@ -79,7 +107,7 @@ internal sealed class Topology(AmqpClient client)
     public void Remove(Binding binding)
     {
         lock (_lock)
-            _bindings.Remove(binding);
+            _bindings.RemoveAll(binding.SameAs);
     }
 
     public void Remove(Subscription subscription)

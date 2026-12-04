@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -52,7 +53,9 @@ public sealed class GzipTransform : IMessageTransform
         ArgumentNullException.ThrowIfNull(context);
         if (context.Properties.ContentEncoding != "gzip")
             return ValueTask.FromResult(body);
-        using var input = new MemoryStream(body.ToArray(), writable: false);
+        using var input = MemoryMarshal.TryGetArray(body, out ArraySegment<byte> segment)
+            ? new MemoryStream(segment.Array!, segment.Offset, segment.Count, writable: false)
+            : new MemoryStream(body.ToArray(), writable: false);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
         var output = new MemoryStream(
             (int)Math.Min(Math.Min(body.Length * 4L, MaxDecompressedBytes), Array.MaxLength)

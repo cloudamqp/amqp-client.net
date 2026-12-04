@@ -178,6 +178,36 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task An_unbind_with_equal_arguments_is_not_restored_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(names.Queue("headers"), cancellationToken: Wait.Ct);
+        await queue.BindAsync(
+            "amq.headers",
+            "",
+            new Dictionary<string, object?> { ["x-match"] = "all", ["kind"] = "a" },
+            Wait.Ct
+        );
+        await client.UnbindAsync(
+            queue.Name,
+            "amq.headers",
+            "",
+            new Dictionary<string, object?> { ["x-match"] = "all", ["kind"] = "a" },
+            Wait.Ct
+        );
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.headers"
+        );
+    }
+
+    [Fact]
     public async Task A_server_named_queue_gets_a_new_name_and_stays_bound_and_consumed()
     {
         await using var names = new Names();

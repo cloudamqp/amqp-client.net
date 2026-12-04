@@ -53,6 +53,8 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// <summary>Number of publishes waiting for a broker confirm.</summary>
     public int UnconfirmedCount => _confirms?.Outstanding ?? 0;
 
+    internal Exception? LostConfirmsError => _confirms?.LostError;
+
     /// <summary>
     /// Raised for mandatory messages the broker could not route. Runs on the thread pool.
     /// </summary>

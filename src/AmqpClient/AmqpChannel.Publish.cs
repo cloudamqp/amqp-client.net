@@ -25,6 +25,9 @@ public sealed partial class AmqpChannel
     /// reused right away. On a confirm channel, use <see cref="BasicPublishConfirmAsync"/> or
     /// <see cref="WaitForConfirmsAsync"/> to know the broker has it.
     /// </summary>
+    /// <remarks>
+    /// A cancel can come after the frames are buffered. Then the broker still gets the message.
+    /// </remarks>
     public ValueTask BasicPublishAsync(
         ReadOnlyMemory<byte> body,
         string exchange,
@@ -48,7 +51,8 @@ public sealed partial class AmqpChannel
     /// Concurrent calls on the same channel are fine and are confirmed independently.
     /// </summary>
     /// <remarks>
-    /// Cancelling while waiting for the confirm stops only the wait. The broker keeps the message.
+    /// A cancel can come after the frames are buffered, or while the client waits for the confirm.
+    /// Then the cancel stops only the wait, and the broker still gets the message.
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker nacked the message.</exception>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]

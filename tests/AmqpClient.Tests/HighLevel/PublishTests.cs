@@ -181,4 +181,27 @@ public class PublishTests
         Assert.Equal("next", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
         Assert.True(client.IsConnected);
     }
+
+    [Fact]
+    public async Task WaitForConfirmsAsync_throws_when_unconfirmed_messages_are_lost()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+
+        await client.PublishAndForgetAsync(
+            "lost",
+            names.Exchange("missing"),
+            "k",
+            cancellationToken: Wait.Ct
+        );
+
+        await Task.Delay(300, Wait.Ct); // Let the broker's 404 close the channel first
+        var queue = await client.TempQueueAsync();
+        await queue.PublishAndForgetAsync("next", cancellationToken: Wait.Ct);
+
+        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            client.WaitForConfirmsAsync(Wait.Ct)
+        );
+        Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
+    }
 }
