@@ -12,6 +12,10 @@ internal static class Broker
     public static System.Uri MgmtUri =>
         new(Environment.GetEnvironmentVariable("AMQP_MGMT_URL") ?? "http://localhost:15672/");
 
+    /// <summary>The vhost in <see cref="Uri"/>, escaped for a management API path.</summary>
+    public static string MgmtVhost =>
+        System.Uri.EscapeDataString(ConnectionOptions.Parse(Uri).VirtualHost);
+
     /// <summary>Basic authentication for the management API, as the user in <see cref="Uri"/>.</summary>
     public static AuthenticationHeaderValue MgmtAuthorization
     {

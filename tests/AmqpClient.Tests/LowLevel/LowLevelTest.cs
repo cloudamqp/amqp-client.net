@@ -166,7 +166,7 @@ internal static class Management
     public static async Task<JsonElement> GetQueueAsync(string queue, CancellationToken ct)
     {
         using JsonDocument doc = await GetAsync(
-            $"api/queues/%2F/{Uri.EscapeDataString(queue)}",
+            $"api/queues/{Broker.MgmtVhost}/{Uri.EscapeDataString(queue)}",
             ct
         );
         return doc.RootElement.Clone();

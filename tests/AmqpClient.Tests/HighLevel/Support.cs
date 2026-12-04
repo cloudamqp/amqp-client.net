@@ -113,7 +113,7 @@ internal static class Mgmt
     }
 
     private static string Path(string kind, string name) =>
-        $"{kind}/%2F/{Uri.EscapeDataString(name)}";
+        $"{kind}/{Broker.MgmtVhost}/{Uri.EscapeDataString(name)}";
 
     public static Task<JsonElement?> QueueAsync(string name) => GetAsync(Path("queues", name));
 
