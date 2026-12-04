@@ -190,7 +190,7 @@ public class FailureTests : LowLevelTest
         );
 
         Assert.Contains($"expected {Method.Name(Method.ConnectionStart)}", e.Message);
-        Assert.IsAssignableFrom<IOException>(e.InnerException);
+        Assert.Equal(reset, e.InnerException?.InnerException is SocketException);
         await peer;
     }
 
@@ -222,7 +222,7 @@ public class FailureTests : LowLevelTest
         );
 
         Assert.Contains($"expected {Method.Name(Method.ConnectionTune)}", e.Message);
-        Assert.IsType<IOException>(e.InnerException);
+        Assert.IsType<SocketException>(e.InnerException?.InnerException);
         await peer;
     }
 
@@ -245,13 +245,13 @@ public class FailureTests : LowLevelTest
         );
 
         Assert.Contains("TLS handshake", e.Message);
-        Assert.IsType<IOException>(e.InnerException);
+        Assert.Equal(reset, e.InnerException?.InnerException is SocketException);
         await peer;
     }
 
     /// <summary>
     /// A peer that accepts 1 connection, runs <paramref name="serve"/> and closes the socket: with
-    /// an RST if <paramref name="reset"/> is true, else with a FIN.
+    /// an RST and no FIN if <paramref name="reset"/> is true, else with a FIN.
     /// </summary>
     private (int Port, Task Served) DroppingPeer(bool reset, Func<NetworkStream, Task> serve)
     {
@@ -265,7 +265,7 @@ public class FailureTests : LowLevelTest
                 {
                     await serve(client.GetStream());
                     if (reset)
-                        client.LingerState = new LingerOption(true, 0);
+                        client.Client.Close(0);
                 }
             },
             Ct
