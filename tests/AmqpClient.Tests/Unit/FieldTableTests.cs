@@ -1,5 +1,4 @@
 using CloudAMQP.Amqp.Protocol;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -93,8 +92,19 @@ public class FieldTableTests
     {
         var table = new Dictionary<string, object?>
         {
-            ["inner"] = new Dictionary<string, object?> { ["x"] = 1, ["deeper"] = new Dictionary<string, object?> { ["y"] = "z" } },
-            ["list"] = new object?[] { 1, "two", null, new object?[] { 3L, true }, new Dictionary<string, object?> { ["a"] = 1 } },
+            ["inner"] = new Dictionary<string, object?>
+            {
+                ["x"] = 1,
+                ["deeper"] = new Dictionary<string, object?> { ["y"] = "z" },
+            },
+            ["list"] = new object?[]
+            {
+                1,
+                "two",
+                null,
+                new object?[] { 3L, true },
+                new Dictionary<string, object?> { ["a"] = 1 },
+            },
             ["ints"] = new List<int> { 1, 2 },
             ["empty"] = Array.Empty<object?>(),
         };
@@ -146,9 +156,18 @@ public class FieldTableTests
         Assert.Equal("00000008016B44" + "01" + "FFFFFFF1", Hex(-1.5m));
         Assert.Equal("00000003016B56", Hex(null));
         Assert.Equal("00000009016B7800000002" + "0102", Hex(new byte[] { 1, 2 }));
-        Assert.Equal("0000000B016B54" + "0000000065920080", Hex(DateTimeOffset.FromUnixTimeSeconds(1704067200)));
-        Assert.Equal("00000012016B41" + "0000000B" + "4900000001" + "530000000178", Hex(new object?[] { 1, "x" }));
-        Assert.Equal("0000000B016B46" + "00000004" + "01617401", Hex(new Dictionary<string, object?> { ["a"] = true }));
+        Assert.Equal(
+            "0000000B016B54" + "0000000065920080",
+            Hex(DateTimeOffset.FromUnixTimeSeconds(1704067200))
+        );
+        Assert.Equal(
+            "00000012016B41" + "0000000B" + "4900000001" + "530000000178",
+            Hex(new object?[] { 1, "x" })
+        );
+        Assert.Equal(
+            "0000000B016B46" + "00000004" + "01617401",
+            Hex(new Dictionary<string, object?> { ["a"] = true })
+        );
     }
 
     [Fact]
@@ -167,7 +186,12 @@ public class FieldTableTests
             ["s"] = "ünïcödé",
             ["n"] = 1.25m,
             ["t"] = DateTime.UtcNow,
-            ["a"] = new object?[] { 1, new byte[10], new Dictionary<string, object?> { ["x"] = 2.0 } },
+            ["a"] = new object?[]
+            {
+                1,
+                new byte[10],
+                new Dictionary<string, object?> { ["x"] = 2.0 },
+            },
             ["m"] = new ReadOnlyMemory<byte>(new byte[7]),
             ["ключ"] = (ushort)3,
         };

@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-
 using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
@@ -18,8 +17,12 @@ internal delegate void ArgsWriter<TState>(ref WireWriter writer, in TState state
 public sealed partial class AmqpChannel : IAsyncDisposable
 {
     private readonly SemaphoreSlim _rpcLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, AmqpConsumer> _consumers = new(StringComparer.Ordinal);
-    private readonly TaskCompletionSource _closeOk = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ConcurrentDictionary<string, AmqpConsumer> _consumers = new(
+        StringComparer.Ordinal
+    );
+    private readonly TaskCompletionSource _closeOk = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private PendingRpc? _rpc;
     private ConfirmTracker? _confirms;
     private Exception? _closeReason;
@@ -36,7 +39,9 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// <summary>The connection this channel belongs to.</summary>
     public AmqpConnection Connection { get; }
 
-    /// <summary>True once the channel is closed, by the client, the broker or a connection error.</summary>
+    /// <summary>
+    /// True once the channel is closed, by the client, the broker or a connection error.
+    /// </summary>
     public bool IsClosed => Volatile.Read(ref _closeReason) is not null;
 
     /// <summary>Why the channel closed, or null while open.</summary>
@@ -48,29 +53,47 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// <summary>Number of publishes waiting for a broker confirm.</summary>
     public int UnconfirmedCount => _confirms?.Outstanding ?? 0;
 
-    /// <summary>Raised for mandatory messages the broker could not route. Runs on the thread pool.</summary>
+    /// <summary>
+    /// Raised for mandatory messages the broker could not route. Runs on the thread pool.
+    /// </summary>
     public event Action<ReturnedMessage>? MessageReturned;
 
-    /// <summary>Raised once when the channel closes, with the reason. Runs on the thread pool.</summary>
+    /// <summary>
+    /// Raised once when the channel closes, with the reason. Runs on the thread pool.
+    /// </summary>
     public event Action<AmqpChannel, Exception>? Closed;
 
     internal Task OpenAsync(CancellationToken cancellationToken) =>
-        CallAsync(Method.ChannelOpen, 1, 0, static (ref WireWriter w, in int _) => w.WriteUInt8(0),
-            Method.ChannelOpenOk, cancellationToken);
+        CallAsync(
+            Method.ChannelOpen,
+            1,
+            0,
+            static (ref WireWriter w, in int _) => w.WriteUInt8(0),
+            Method.ChannelOpenOk,
+            cancellationToken
+        );
 
     /// <summary>Closes the channel. Unacked messages go back to their queues.</summary>
     public async Task CloseAsync(string reason = "", ushort code = 200)
     {
-        if (IsClosed) return;
+        if (IsClosed)
+            return;
         int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
         try
         {
-            await SendAsync(Method.ChannelClose, size, (reason, code), static (ref WireWriter w, in (string reason, ushort code) s) =>
-            {
-                w.WriteUInt16(s.code);
-                w.WriteShortString(s.reason);
-                w.WriteUInt32(0);
-            }, CancellationToken.None).ConfigureAwait(false);
+            await SendAsync(
+                    Method.ChannelClose,
+                    size,
+                    (reason, code),
+                    static (ref WireWriter w, in (string reason, ushort code) s) =>
+                    {
+                        w.WriteUInt16(s.code);
+                        w.WriteShortString(s.reason);
+                        w.WriteUInt32(0);
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
             await _closeOk.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         }
         finally
@@ -95,51 +118,108 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     // ---- Exchanges ----
 
-    /// <summary>Declares an exchange. Types: direct, fanout, topic, headers, or a plugin type.</summary>
+    /// <summary>
+    /// Declares an exchange. Types: direct, fanout, topic, headers, or a plugin type.
+    /// </summary>
     public Task ExchangeDeclareAsync(
-        string name, string type, bool durable = true, bool autoDelete = false, bool @internal = false,
-        bool passive = false, IReadOnlyDictionary<string, object?>? arguments = null,
-        CancellationToken cancellationToken = default)
+        string name,
+        string type,
+        bool durable = true,
+        bool autoDelete = false,
+        bool @internal = false,
+        bool passive = false,
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    )
     {
-        int size = 2 + Ss(name, nameof(name)) + Ss(type, nameof(type)) + 1 + FieldTable.Size(arguments);
+        int size =
+            2 + Ss(name, nameof(name)) + Ss(type, nameof(type)) + 1 + FieldTable.Size(arguments);
         byte bits = Bits(passive, durable, autoDelete, @internal);
-        return CallAsync(Method.ExchangeDeclare, size, (name, type, bits, arguments),
-            static (ref WireWriter w, in (string name, string type, byte bits, IReadOnlyDictionary<string, object?>? args) s) =>
+        return CallAsync(
+            Method.ExchangeDeclare,
+            size,
+            (name, type, bits, arguments),
+            static (
+                ref WireWriter w,
+                in (
+                    string name,
+                    string type,
+                    byte bits,
+                    IReadOnlyDictionary<string, object?>? args
+                ) s
+            ) =>
             {
                 w.WriteUInt16(0);
                 w.WriteShortString(s.name);
                 w.WriteShortString(s.type);
                 w.WriteUInt8(s.bits);
                 w.WriteTable(s.args);
-            }, Method.ExchangeDeclareOk, cancellationToken);
+            },
+            Method.ExchangeDeclareOk,
+            cancellationToken
+        );
     }
 
     /// <summary>Deletes an exchange.</summary>
-    public Task ExchangeDeleteAsync(string name, bool ifUnused = false, CancellationToken cancellationToken = default)
+    public Task ExchangeDeleteAsync(
+        string name,
+        bool ifUnused = false,
+        CancellationToken cancellationToken = default
+    )
     {
         int size = 2 + Ss(name, nameof(name)) + 1;
-        return CallAsync(Method.ExchangeDelete, size, (name, ifUnused),
+        return CallAsync(
+            Method.ExchangeDelete,
+            size,
+            (name, ifUnused),
             static (ref WireWriter w, in (string name, bool ifUnused) s) =>
             {
                 w.WriteUInt16(0);
                 w.WriteShortString(s.name);
                 w.WriteUInt8(Bits(s.ifUnused));
-            }, Method.ExchangeDeleteOk, cancellationToken);
+            },
+            Method.ExchangeDeleteOk,
+            cancellationToken
+        );
     }
 
-    /// <summary>Binds exchange <paramref name="destination"/> to exchange <paramref name="source"/>.</summary>
+    /// <summary>
+    /// Binds exchange <paramref name="destination"/> to exchange <paramref name="source"/>.
+    /// </summary>
     public Task ExchangeBindAsync(
-        string destination, string source, string bindingKey = "",
-        IReadOnlyDictionary<string, object?>? arguments = null, CancellationToken cancellationToken = default) =>
-        BindCallAsync(Method.ExchangeBind, Method.ExchangeBindOk, destination, source, bindingKey, arguments,
-            cancellationToken);
+        string destination,
+        string source,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        BindCallAsync(
+            Method.ExchangeBind,
+            Method.ExchangeBindOk,
+            destination,
+            source,
+            bindingKey,
+            arguments,
+            cancellationToken
+        );
 
     /// <summary>Removes an exchange-to-exchange binding.</summary>
     public Task ExchangeUnbindAsync(
-        string destination, string source, string bindingKey = "",
-        IReadOnlyDictionary<string, object?>? arguments = null, CancellationToken cancellationToken = default) =>
-        BindCallAsync(Method.ExchangeUnbind, Method.ExchangeUnbindOk, destination, source, bindingKey, arguments,
-            cancellationToken);
+        string destination,
+        string source,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        BindCallAsync(
+            Method.ExchangeUnbind,
+            Method.ExchangeUnbindOk,
+            destination,
+            source,
+            bindingKey,
+            arguments,
+            cancellationToken
+        );
 
     // ---- Queues ----
 
@@ -147,217 +227,451 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// Declares a queue. An empty name makes the broker assign one; read it from the result.
     /// </summary>
     public async Task<QueueDeclareResult> QueueDeclareAsync(
-        string name = "", bool durable = true, bool exclusive = false, bool autoDelete = false,
-        bool passive = false, IReadOnlyDictionary<string, object?>? arguments = null,
-        CancellationToken cancellationToken = default)
+        string name = "",
+        bool durable = true,
+        bool exclusive = false,
+        bool autoDelete = false,
+        bool passive = false,
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    )
     {
         ArgumentNullException.ThrowIfNull(name);
         int size = 2 + Ss(name, nameof(name)) + 1 + FieldTable.Size(arguments);
         byte bits = Bits(passive, durable, exclusive, autoDelete);
-        object? result = await CallAsync(Method.QueueDeclare, size, (name, bits, arguments),
-            static (ref WireWriter w, in (string name, byte bits, IReadOnlyDictionary<string, object?>? args) s) =>
-            {
-                w.WriteUInt16(0);
-                w.WriteShortString(s.name);
-                w.WriteUInt8(s.bits);
-                w.WriteTable(s.args);
-            }, Method.QueueDeclareOk, 0, null, cancellationToken).ConfigureAwait(false);
+        object? result = await CallAsync(
+                Method.QueueDeclare,
+                size,
+                (name, bits, arguments),
+                static (
+                    ref WireWriter w,
+                    in (string name, byte bits, IReadOnlyDictionary<string, object?>? args) s
+                ) =>
+                {
+                    w.WriteUInt16(0);
+                    w.WriteShortString(s.name);
+                    w.WriteUInt8(s.bits);
+                    w.WriteTable(s.args);
+                },
+                Method.QueueDeclareOk,
+                0,
+                null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         return (QueueDeclareResult)result!;
     }
 
     /// <summary>Binds a queue to an exchange.</summary>
     public Task QueueBindAsync(
-        string queue, string exchange, string bindingKey = "",
-        IReadOnlyDictionary<string, object?>? arguments = null, CancellationToken cancellationToken = default) =>
-        BindCallAsync(Method.QueueBind, Method.QueueBindOk, queue, exchange, bindingKey, arguments,
-            cancellationToken);
+        string queue,
+        string exchange,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        BindCallAsync(
+            Method.QueueBind,
+            Method.QueueBindOk,
+            queue,
+            exchange,
+            bindingKey,
+            arguments,
+            cancellationToken
+        );
 
     /// <summary>Removes a queue binding.</summary>
     public Task QueueUnbindAsync(
-        string queue, string exchange, string bindingKey = "",
-        IReadOnlyDictionary<string, object?>? arguments = null, CancellationToken cancellationToken = default)
+        string queue,
+        string exchange,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    )
     {
         // queue.unbind has no no-wait bit, unlike the other bind methods.
-        int size = 2 + Ss(queue, nameof(queue)) + Ss(exchange, nameof(exchange)) +
-                   Ss(bindingKey, nameof(bindingKey)) + FieldTable.Size(arguments);
-        return CallAsync(Method.QueueUnbind, size, (queue, exchange, bindingKey, arguments),
-            static (ref WireWriter w, in (string q, string x, string key, IReadOnlyDictionary<string, object?>? args) s) =>
+        int size =
+            2
+            + Ss(queue, nameof(queue))
+            + Ss(exchange, nameof(exchange))
+            + Ss(bindingKey, nameof(bindingKey))
+            + FieldTable.Size(arguments);
+        return CallAsync(
+            Method.QueueUnbind,
+            size,
+            (queue, exchange, bindingKey, arguments),
+            static (
+                ref WireWriter w,
+                in (string q, string x, string key, IReadOnlyDictionary<string, object?>? args) s
+            ) =>
             {
                 w.WriteUInt16(0);
                 w.WriteShortString(s.q);
                 w.WriteShortString(s.x);
                 w.WriteShortString(s.key);
                 w.WriteTable(s.args);
-            }, Method.QueueUnbindOk, cancellationToken);
+            },
+            Method.QueueUnbindOk,
+            cancellationToken
+        );
     }
 
     /// <summary>Removes all ready messages from a queue. Returns how many were removed.</summary>
-    public async Task<uint> QueuePurgeAsync(string queue, CancellationToken cancellationToken = default)
+    public async Task<uint> QueuePurgeAsync(
+        string queue,
+        CancellationToken cancellationToken = default
+    )
     {
         int size = 2 + Ss(queue, nameof(queue)) + 1;
-        object? result = await CallAsync(Method.QueuePurge, size, queue, static (ref WireWriter w, in string q) =>
-        {
-            w.WriteUInt16(0);
-            w.WriteShortString(q);
-            w.WriteUInt8(0);
-        }, Method.QueuePurgeOk, 0, null, cancellationToken).ConfigureAwait(false);
+        object? result = await CallAsync(
+                Method.QueuePurge,
+                size,
+                queue,
+                static (ref WireWriter w, in string q) =>
+                {
+                    w.WriteUInt16(0);
+                    w.WriteShortString(q);
+                    w.WriteUInt8(0);
+                },
+                Method.QueuePurgeOk,
+                0,
+                null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         return (uint)result!;
     }
 
     /// <summary>Deletes a queue. Returns the number of messages it held.</summary>
     public async Task<uint> QueueDeleteAsync(
-        string queue, bool ifUnused = false, bool ifEmpty = false, CancellationToken cancellationToken = default)
+        string queue,
+        bool ifUnused = false,
+        bool ifEmpty = false,
+        CancellationToken cancellationToken = default
+    )
     {
         int size = 2 + Ss(queue, nameof(queue)) + 1;
-        object? result = await CallAsync(Method.QueueDelete, size, (queue, Bits(ifUnused, ifEmpty)),
-            static (ref WireWriter w, in (string q, byte bits) s) =>
-            {
-                w.WriteUInt16(0);
-                w.WriteShortString(s.q);
-                w.WriteUInt8(s.bits);
-            }, Method.QueueDeleteOk, 0, null, cancellationToken).ConfigureAwait(false);
+        object? result = await CallAsync(
+                Method.QueueDelete,
+                size,
+                (queue, Bits(ifUnused, ifEmpty)),
+                static (ref WireWriter w, in (string q, byte bits) s) =>
+                {
+                    w.WriteUInt16(0);
+                    w.WriteShortString(s.q);
+                    w.WriteUInt8(s.bits);
+                },
+                Method.QueueDeleteOk,
+                0,
+                null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         return (uint)result!;
     }
 
     // ---- Basic ----
 
-    /// <summary>Limits unacked messages per consumer (or per channel with <paramref name="global"/>).</summary>
+    /// <summary>
+    /// Limits unacked messages per consumer (or per channel with <paramref name="global"/>).
+    /// </summary>
     public Task BasicQosAsync(
-        ushort prefetchCount, uint prefetchSize = 0, bool global = false, CancellationToken cancellationToken = default) =>
-        CallAsync(Method.BasicQos, 7, (prefetchCount, prefetchSize, global),
+        ushort prefetchCount,
+        uint prefetchSize = 0,
+        bool global = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        CallAsync(
+            Method.BasicQos,
+            7,
+            (prefetchCount, prefetchSize, global),
             static (ref WireWriter w, in (ushort count, uint size, bool global) s) =>
             {
                 w.WriteUInt32(s.size);
                 w.WriteUInt16(s.count);
                 w.WriteUInt8(Bits(s.global));
-            }, Method.BasicQosOk, cancellationToken);
+            },
+            Method.BasicQosOk,
+            cancellationToken
+        );
 
     /// <summary>
     /// Starts a consumer. Read deliveries from the returned <see cref="AmqpConsumer"/>.
     /// The consumer is registered before any delivery can arrive.
     /// </summary>
     public async Task<AmqpConsumer> BasicConsumeAsync(
-        string queue, bool noAck = false, bool exclusive = false, string consumerTag = "",
-        IReadOnlyDictionary<string, object?>? arguments = null, CancellationToken cancellationToken = default)
+        string queue,
+        bool noAck = false,
+        bool exclusive = false,
+        string consumerTag = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    )
     {
         ArgumentNullException.ThrowIfNull(queue);
         ArgumentNullException.ThrowIfNull(consumerTag);
         var consumer = new AmqpConsumer(this, queue, noAck);
-        int size = 2 + Ss(queue, nameof(queue)) + Ss(consumerTag, nameof(consumerTag)) + 1 + FieldTable.Size(arguments);
+        int size =
+            2
+            + Ss(queue, nameof(queue))
+            + Ss(consumerTag, nameof(consumerTag))
+            + 1
+            + FieldTable.Size(arguments);
         byte bits = Bits(false, noAck, exclusive);
-        await CallAsync(Method.BasicConsume, size, (queue, consumerTag, bits, arguments),
-            static (ref WireWriter w, in (string q, string tag, byte bits, IReadOnlyDictionary<string, object?>? args) s) =>
-            {
-                w.WriteUInt16(0);
-                w.WriteShortString(s.q);
-                w.WriteShortString(s.tag);
-                w.WriteUInt8(s.bits);
-                w.WriteTable(s.args);
-            }, Method.BasicConsumeOk, 0, consumer, cancellationToken).ConfigureAwait(false);
+        await CallAsync(
+                Method.BasicConsume,
+                size,
+                (queue, consumerTag, bits, arguments),
+                static (
+                    ref WireWriter w,
+                    in (
+                        string q,
+                        string tag,
+                        byte bits,
+                        IReadOnlyDictionary<string, object?>? args
+                    ) s
+                ) =>
+                {
+                    w.WriteUInt16(0);
+                    w.WriteShortString(s.q);
+                    w.WriteShortString(s.tag);
+                    w.WriteUInt8(s.bits);
+                    w.WriteTable(s.args);
+                },
+                Method.BasicConsumeOk,
+                0,
+                consumer,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         return consumer;
     }
 
-    /// <summary>Cancels a consumer. Messages already delivered stay readable on the consumer.</summary>
+    /// <summary>
+    /// Cancels a consumer. Messages already delivered stay readable on the consumer.
+    /// </summary>
     public Task BasicCancelAsync(string consumerTag, CancellationToken cancellationToken = default)
     {
         int size = Ss(consumerTag, nameof(consumerTag)) + 1;
-        return CallAsync(Method.BasicCancel, size, consumerTag, static (ref WireWriter w, in string tag) =>
-        {
-            w.WriteShortString(tag);
-            w.WriteUInt8(0);
-        }, Method.BasicCancelOk, cancellationToken);
+        return CallAsync(
+            Method.BasicCancel,
+            size,
+            consumerTag,
+            static (ref WireWriter w, in string tag) =>
+            {
+                w.WriteShortString(tag);
+                w.WriteUInt8(0);
+            },
+            Method.BasicCancelOk,
+            cancellationToken
+        );
     }
 
     /// <summary>Fetches one message from a queue. Null if the queue is empty.</summary>
     public async Task<Message?> BasicGetAsync(
-        string queue, bool noAck = false, CancellationToken cancellationToken = default)
+        string queue,
+        bool noAck = false,
+        CancellationToken cancellationToken = default
+    )
     {
         int size = 2 + Ss(queue, nameof(queue)) + 1;
-        object? result = await CallAsync(Method.BasicGet, size, (queue, noAck),
-            static (ref WireWriter w, in (string q, bool noAck) s) =>
-            {
-                w.WriteUInt16(0);
-                w.WriteShortString(s.q);
-                w.WriteUInt8(Bits(s.noAck));
-            }, Method.BasicGetOk, Method.BasicGetEmpty, null, cancellationToken).ConfigureAwait(false);
-        if (result is Message message) message.NoAck = noAck;
+        object? result = await CallAsync(
+                Method.BasicGet,
+                size,
+                (queue, noAck),
+                static (ref WireWriter w, in (string q, bool noAck) s) =>
+                {
+                    w.WriteUInt16(0);
+                    w.WriteShortString(s.q);
+                    w.WriteUInt8(Bits(s.noAck));
+                },
+                Method.BasicGetOk,
+                Method.BasicGetEmpty,
+                null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (result is Message message)
+            message.NoAck = noAck;
         return (Message?)result;
     }
 
-    /// <summary>Acknowledges a delivery, or every delivery up to the tag with <paramref name="multiple"/>.</summary>
-    public ValueTask BasicAckAsync(ulong deliveryTag, bool multiple = false, CancellationToken cancellationToken = default) =>
-        SendAsync(Method.BasicAck, 9, (deliveryTag, multiple), static (ref WireWriter w, in (ulong tag, bool multiple) s) =>
-        {
-            w.WriteUInt64(s.tag);
-            w.WriteUInt8(Bits(s.multiple));
-        }, cancellationToken);
+    /// <summary>
+    /// Acknowledges a delivery, or every delivery up to the tag with <paramref name="multiple"/>.
+    /// </summary>
+    public ValueTask BasicAckAsync(
+        ulong deliveryTag,
+        bool multiple = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        SendAsync(
+            Method.BasicAck,
+            9,
+            (deliveryTag, multiple),
+            static (ref WireWriter w, in (ulong tag, bool multiple) s) =>
+            {
+                w.WriteUInt64(s.tag);
+                w.WriteUInt8(Bits(s.multiple));
+            },
+            cancellationToken
+        );
 
     /// <summary>Negatively acknowledges deliveries.</summary>
     public ValueTask BasicNackAsync(
-        ulong deliveryTag, bool multiple = false, bool requeue = false, CancellationToken cancellationToken = default) =>
-        SendAsync(Method.BasicNack, 9, (deliveryTag, Bits(multiple, requeue)),
+        ulong deliveryTag,
+        bool multiple = false,
+        bool requeue = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        SendAsync(
+            Method.BasicNack,
+            9,
+            (deliveryTag, Bits(multiple, requeue)),
             static (ref WireWriter w, in (ulong tag, byte bits) s) =>
             {
                 w.WriteUInt64(s.tag);
                 w.WriteUInt8(s.bits);
-            }, cancellationToken);
+            },
+            cancellationToken
+        );
 
     /// <summary>Rejects a delivery.</summary>
-    public ValueTask BasicRejectAsync(ulong deliveryTag, bool requeue = false, CancellationToken cancellationToken = default) =>
-        SendAsync(Method.BasicReject, 9, (deliveryTag, requeue), static (ref WireWriter w, in (ulong tag, bool requeue) s) =>
-        {
-            w.WriteUInt64(s.tag);
-            w.WriteUInt8(Bits(s.requeue));
-        }, cancellationToken);
+    public ValueTask BasicRejectAsync(
+        ulong deliveryTag,
+        bool requeue = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        SendAsync(
+            Method.BasicReject,
+            9,
+            (deliveryTag, requeue),
+            static (ref WireWriter w, in (ulong tag, bool requeue) s) =>
+            {
+                w.WriteUInt64(s.tag);
+                w.WriteUInt8(Bits(s.requeue));
+            },
+            cancellationToken
+        );
 
     /// <summary>Asks the broker to redeliver all unacked messages on this channel.</summary>
-    public Task BasicRecoverAsync(bool requeue = true, CancellationToken cancellationToken = default) =>
-        CallAsync(Method.BasicRecover, 1, requeue, static (ref WireWriter w, in bool requeue) => w.WriteUInt8(Bits(requeue)),
-            Method.BasicRecoverOk, cancellationToken);
+    public Task BasicRecoverAsync(
+        bool requeue = true,
+        CancellationToken cancellationToken = default
+    ) =>
+        CallAsync(
+            Method.BasicRecover,
+            1,
+            requeue,
+            static (ref WireWriter w, in bool requeue) => w.WriteUInt8(Bits(requeue)),
+            Method.BasicRecoverOk,
+            cancellationToken
+        );
 
     // ---- Confirm and Tx ----
 
     /// <summary>Turns on publisher confirms. Safe to call more than once.</summary>
     public async Task ConfirmSelectAsync(CancellationToken cancellationToken = default)
     {
-        if (_confirms is not null) return;
-        await CallAsync(Method.ConfirmSelect, 1, this, static (ref WireWriter w, in AmqpChannel ch) =>
-        {
-            w.WriteUInt8(0);
-            // Created in the same critical section as the select frame, so sequence numbers start right after it.
-            ch._confirms ??= new ConfirmTracker();
-        }, Method.ConfirmSelectOk, 0, null, cancellationToken).ConfigureAwait(false);
+        if (_confirms is not null)
+            return;
+        await CallAsync(
+                Method.ConfirmSelect,
+                1,
+                this,
+                static (ref WireWriter w, in AmqpChannel ch) =>
+                {
+                    w.WriteUInt8(0);
+                    // Created in the same critical section as the select frame, so sequence numbers
+                    // start right after it.
+                    ch._confirms ??= new ConfirmTracker();
+                },
+                Method.ConfirmSelectOk,
+                0,
+                null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
-    /// <summary>Waits until every publish so far is confirmed. False if the broker nacked any of them.</summary>
+    /// <summary>
+    /// Waits until every publish so far is confirmed. False if the broker nacked any of them.
+    /// </summary>
     public async Task<bool> WaitForConfirmsAsync(CancellationToken cancellationToken = default)
     {
-        ConfirmTracker confirms = _confirms ?? throw new InvalidOperationException("Call ConfirmSelectAsync first");
-        return await confirms.WaitForAllAsync().AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+        ConfirmTracker confirms = _confirms
+            ?? throw new InvalidOperationException("Call ConfirmSelectAsync first");
+        return await confirms
+            .WaitForAllAsync()
+            .AsTask()
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Starts a transaction mode on the channel.</summary>
     public Task TxSelectAsync(CancellationToken cancellationToken = default) =>
-        CallAsync(Method.TxSelect, 0, 0, static (ref WireWriter _, in int _) => { }, Method.TxSelectOk, cancellationToken);
+        CallAsync(
+            Method.TxSelect,
+            0,
+            0,
+            static (ref WireWriter _, in int _) => { },
+            Method.TxSelectOk,
+            cancellationToken
+        );
 
     /// <summary>Commits the current transaction.</summary>
     public Task TxCommitAsync(CancellationToken cancellationToken = default) =>
-        CallAsync(Method.TxCommit, 0, 0, static (ref WireWriter _, in int _) => { }, Method.TxCommitOk, cancellationToken);
+        CallAsync(
+            Method.TxCommit,
+            0,
+            0,
+            static (ref WireWriter _, in int _) => { },
+            Method.TxCommitOk,
+            cancellationToken
+        );
 
     /// <summary>Rolls back the current transaction.</summary>
     public Task TxRollbackAsync(CancellationToken cancellationToken = default) =>
-        CallAsync(Method.TxRollback, 0, 0, static (ref WireWriter _, in int _) => { }, Method.TxRollbackOk, cancellationToken);
+        CallAsync(
+            Method.TxRollback,
+            0,
+            0,
+            static (ref WireWriter _, in int _) => { },
+            Method.TxRollbackOk,
+            cancellationToken
+        );
 
     // ---- Helpers ----
 
     private Task<object?> BindCallAsync(
-        uint method, uint reply, string destination, string source, string key,
-        IReadOnlyDictionary<string, object?>? arguments, CancellationToken cancellationToken)
+        uint method,
+        uint reply,
+        string destination,
+        string source,
+        string key,
+        IReadOnlyDictionary<string, object?>? arguments,
+        CancellationToken cancellationToken
+    )
     {
-        int size = 2 + Ss(destination, nameof(destination)) + Ss(source, nameof(source)) + Ss(key, "bindingKey") + 1 +
-                   FieldTable.Size(arguments);
-        return CallAsync(method, size, (destination, source, key, arguments),
-            static (ref WireWriter w, in (string dest, string src, string key, IReadOnlyDictionary<string, object?>? args) s) =>
+        int size =
+            2
+            + Ss(destination, nameof(destination))
+            + Ss(source, nameof(source))
+            + Ss(key, "bindingKey")
+            + 1
+            + FieldTable.Size(arguments);
+        return CallAsync(
+            method,
+            size,
+            (destination, source, key, arguments),
+            static (
+                ref WireWriter w,
+                in (
+                    string dest,
+                    string src,
+                    string key,
+                    IReadOnlyDictionary<string, object?>? args
+                ) s
+            ) =>
             {
                 w.WriteUInt16(0);
                 w.WriteShortString(s.dest);
@@ -365,7 +679,10 @@ public sealed partial class AmqpChannel : IAsyncDisposable
                 w.WriteShortString(s.key);
                 w.WriteUInt8(0);
                 w.WriteTable(s.args);
-            }, reply, cancellationToken);
+            },
+            reply,
+            cancellationToken
+        );
     }
 
     private static int Ss(string value, string name)
@@ -374,22 +691,34 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         return WireWriter.ShortStringSize(value, name);
     }
 
-    internal static byte Bits(bool b0, bool b1 = false, bool b2 = false, bool b3 = false, bool b4 = false) =>
-        (byte)((b0 ? 1 : 0) | (b1 ? 2 : 0) | (b2 ? 4 : 0) | (b3 ? 8 : 0) | (b4 ? 16 : 0));
+    internal static byte Bits(
+        bool b0,
+        bool b1 = false,
+        bool b2 = false,
+        bool b3 = false,
+        bool b4 = false
+    ) => (byte)((b0 ? 1 : 0) | (b1 ? 2 : 0) | (b2 ? 4 : 0) | (b3 ? 8 : 0) | (b4 ? 16 : 0));
 
     internal void ThrowIfClosed()
     {
         Exception? reason = Volatile.Read(ref _closeReason);
-        if (reason is not null) throw ClosedError(reason);
+        if (reason is not null)
+            throw ClosedError(reason);
     }
 
-    internal static Exception ClosedError(Exception reason) => reason switch
-    {
-        ChannelClosedException c when c.ReplyCode != 0 =>
-            new ChannelClosedException(c.ChannelId, c.ReplyCode, c.ReplyText, c.ClassId, c.MethodId),
-        ChannelClosedException c => new ChannelClosedException(c.Message, c),
-        _ => AmqpConnection.Closed(reason),
-    };
+    internal static Exception ClosedError(Exception reason) =>
+        reason switch
+        {
+            ChannelClosedException c when c.ReplyCode != 0 => new ChannelClosedException(
+                c.ChannelId,
+                c.ReplyCode,
+                c.ReplyText,
+                c.ClassId,
+                c.MethodId
+            ),
+            ChannelClosedException c => new ChannelClosedException(c.Message, c),
+            _ => AmqpConnection.Closed(reason),
+        };
 
     /// <inheritdoc/>
     public override string ToString() => $"AmqpChannel({Id})";

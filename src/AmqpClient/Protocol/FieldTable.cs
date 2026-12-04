@@ -29,7 +29,9 @@ internal static class FieldTable
         return size;
     }
 
-    /// <summary>Writes the table with its length prefix. Returns the number of bytes written.</summary>
+    /// <summary>
+    /// Writes the table with its length prefix. Returns the number of bytes written.
+    /// </summary>
     public static int Write(Span<byte> buffer, IReadOnlyDictionary<string, object?>? table)
     {
         var writer = new WireWriter(buffer[4..]);
@@ -66,27 +68,30 @@ internal static class FieldTable
         return table;
     }
 
-    private static int ValueSize(object? value) => 1 + value switch
-    {
-        null => 0,
-        string s => WireWriter.LongStringSize(s),
-        bool or sbyte or byte => 1,
-        short or ushort => 2,
-        int or uint or float => 4,
-        long or double or DateTimeOffset or DateTime => 8,
-        decimal => 5,
-        byte[] b => 4 + b.Length,
-        ReadOnlyMemory<byte> m => 4 + m.Length,
-        IReadOnlyDictionary<string, object?> t => Size(t),
-        IDictionary<string, object?> t => Size(AsReadOnly(t)),
-        IEnumerable e => ArraySize(e),
-        _ => throw Unsupported(value),
-    };
+    private static int ValueSize(object? value) =>
+        1
+        + value switch
+        {
+            null => 0,
+            string s => WireWriter.LongStringSize(s),
+            bool or sbyte or byte => 1,
+            short or ushort => 2,
+            int or uint or float => 4,
+            long or double or DateTimeOffset or DateTime => 8,
+            decimal => 5,
+            byte[] b => 4 + b.Length,
+            ReadOnlyMemory<byte> m => 4 + m.Length,
+            IReadOnlyDictionary<string, object?> t => Size(t),
+            IDictionary<string, object?> t => Size(AsReadOnly(t)),
+            IEnumerable e => ArraySize(e),
+            _ => throw Unsupported(value),
+        };
 
     private static int ArraySize(IEnumerable values)
     {
         int size = 4;
-        foreach (object? value in values) size += ValueSize(value);
+        foreach (object? value in values)
+            size += ValueSize(value);
         return size;
     }
 
@@ -94,33 +99,87 @@ internal static class FieldTable
     {
         switch (value)
         {
-            case null: writer.WriteUInt8((byte)'V'); break;
-            case string s: writer.WriteUInt8((byte)'S'); writer.WriteLongString(s); break;
-            case bool b: writer.WriteUInt8((byte)'t'); writer.WriteUInt8(b ? (byte)1 : (byte)0); break;
-            case sbyte sb: writer.WriteUInt8((byte)'b'); writer.WriteUInt8((byte)sb); break;
-            case byte ub: writer.WriteUInt8((byte)'B'); writer.WriteUInt8(ub); break;
-            case short s16: writer.WriteUInt8((byte)'s'); writer.WriteInt16(s16); break;
-            case ushort u16: writer.WriteUInt8((byte)'u'); writer.WriteUInt16(u16); break;
-            case int i32: writer.WriteUInt8((byte)'I'); writer.WriteInt32(i32); break;
-            case uint u32: writer.WriteUInt8((byte)'i'); writer.WriteUInt32(u32); break;
-            case long i64: writer.WriteUInt8((byte)'l'); writer.WriteInt64(i64); break;
-            case float f: writer.WriteUInt8((byte)'f'); writer.WriteSingle(f); break;
-            case double d: writer.WriteUInt8((byte)'d'); writer.WriteDouble(d); break;
-            case decimal m: writer.WriteUInt8((byte)'D'); WriteDecimal(ref writer, m); break;
+            case null:
+                writer.WriteUInt8((byte)'V');
+                break;
+            case string s:
+                writer.WriteUInt8((byte)'S');
+                writer.WriteLongString(s);
+                break;
+            case bool b:
+                writer.WriteUInt8((byte)'t');
+                writer.WriteUInt8(b ? (byte)1 : (byte)0);
+                break;
+            case sbyte sb:
+                writer.WriteUInt8((byte)'b');
+                writer.WriteUInt8((byte)sb);
+                break;
+            case byte ub:
+                writer.WriteUInt8((byte)'B');
+                writer.WriteUInt8(ub);
+                break;
+            case short s16:
+                writer.WriteUInt8((byte)'s');
+                writer.WriteInt16(s16);
+                break;
+            case ushort u16:
+                writer.WriteUInt8((byte)'u');
+                writer.WriteUInt16(u16);
+                break;
+            case int i32:
+                writer.WriteUInt8((byte)'I');
+                writer.WriteInt32(i32);
+                break;
+            case uint u32:
+                writer.WriteUInt8((byte)'i');
+                writer.WriteUInt32(u32);
+                break;
+            case long i64:
+                writer.WriteUInt8((byte)'l');
+                writer.WriteInt64(i64);
+                break;
+            case float f:
+                writer.WriteUInt8((byte)'f');
+                writer.WriteSingle(f);
+                break;
+            case double d:
+                writer.WriteUInt8((byte)'d');
+                writer.WriteDouble(d);
+                break;
+            case decimal m:
+                writer.WriteUInt8((byte)'D');
+                WriteDecimal(ref writer, m);
+                break;
             case DateTimeOffset t:
-                writer.WriteUInt8((byte)'T'); writer.WriteInt64(t.ToUnixTimeSeconds()); break;
+                writer.WriteUInt8((byte)'T');
+                writer.WriteInt64(t.ToUnixTimeSeconds());
+                break;
             case DateTime t:
                 writer.WriteUInt8((byte)'T');
                 writer.WriteInt64(new DateTimeOffset(t.ToUniversalTime()).ToUnixTimeSeconds());
                 break;
-            case byte[] bytes: writer.WriteUInt8((byte)'x'); writer.WriteLongString(bytes); break;
+            case byte[] bytes:
+                writer.WriteUInt8((byte)'x');
+                writer.WriteLongString(bytes);
+                break;
             case ReadOnlyMemory<byte> mem:
-                writer.WriteUInt8((byte)'x'); writer.WriteLongString(mem.Span); break;
-            case IReadOnlyDictionary<string, object?> t: writer.WriteUInt8((byte)'F'); writer.WriteTable(t); break;
+                writer.WriteUInt8((byte)'x');
+                writer.WriteLongString(mem.Span);
+                break;
+            case IReadOnlyDictionary<string, object?> t:
+                writer.WriteUInt8((byte)'F');
+                writer.WriteTable(t);
+                break;
             case IDictionary<string, object?> t:
-                writer.WriteUInt8((byte)'F'); writer.WriteTable(AsReadOnly(t)); break;
-            case IEnumerable e: writer.WriteUInt8((byte)'A'); WriteArray(ref writer, e); break;
-            default: throw Unsupported(value);
+                writer.WriteUInt8((byte)'F');
+                writer.WriteTable(AsReadOnly(t));
+                break;
+            case IEnumerable e:
+                writer.WriteUInt8((byte)'A');
+                WriteArray(ref writer, e);
+                break;
+            default:
+                throw Unsupported(value);
         }
     }
 
@@ -128,7 +187,8 @@ internal static class FieldTable
     {
         int lengthPosition = writer.Position;
         writer.WriteUInt32(0);
-        foreach (object? value in values) WriteValue(ref writer, value);
+        foreach (object? value in values)
+            WriteValue(ref writer, value);
         writer.PatchUInt32(lengthPosition, (uint)(writer.Position - lengthPosition - 4));
     }
 
@@ -140,7 +200,11 @@ internal static class FieldTable
         bool negative = bits[3] < 0;
         long mantissa = negative ? -(long)(uint)bits[0] : (uint)bits[0];
         if (bits[1] != 0 || bits[2] != 0 || mantissa is < int.MinValue or > int.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(value), value, "Decimal does not fit AMQP decimal");
+            throw new ArgumentOutOfRangeException(
+                nameof(value),
+                value,
+                "Decimal does not fit AMQP decimal"
+            );
         writer.WriteUInt8(scale);
         writer.WriteInt32((int)mantissa);
     }
@@ -167,14 +231,17 @@ internal static class FieldTable
             (byte)'A' => ReadArray(ref reader),
             (byte)'x' => reader.ReadLongBytes(),
             (byte)'V' => null,
-            _ => throw new FormatException($"Unknown field table type '{(char)type}' (0x{type:X2})"),
+            _ => throw new FormatException(
+                $"Unknown field table type '{(char)type}' (0x{type:X2})"
+            ),
         };
     }
 
     private static decimal ReadDecimal(ref WireReader reader)
     {
         byte scale = reader.ReadUInt8();
-        if (scale > 28) throw new FormatException($"Decimal scale {scale} is over 28");
+        if (scale > 28)
+            throw new FormatException($"Decimal scale {scale} is over 28");
         int value = reader.ReadInt32();
         return new decimal((int)(uint)Math.Abs((long)value), 0, 0, value < 0, scale);
     }
@@ -184,12 +251,14 @@ internal static class FieldTable
         int length = checked((int)reader.ReadUInt32());
         int end = reader.Position + length;
         var values = new List<object?>();
-        while (reader.Position < end) values.Add(ReadValue(ref reader));
+        while (reader.Position < end)
+            values.Add(ReadValue(ref reader));
         return values.ToArray();
     }
 
-    private static IReadOnlyDictionary<string, object?> AsReadOnly(IDictionary<string, object?> table) =>
-        table as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>(table);
+    private static IReadOnlyDictionary<string, object?> AsReadOnly(
+        IDictionary<string, object?> table
+    ) => table as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>(table);
 
     private static NotSupportedException Unsupported(object value) =>
         new($"Type {value.GetType()} is not supported in AMQP field tables");

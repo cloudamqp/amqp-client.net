@@ -2,7 +2,6 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-
 using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
@@ -10,18 +9,40 @@ namespace CloudAMQP.Amqp;
 public sealed partial class AmqpChannel
 {
     private readonly record struct PublishState(
-        AmqpChannel Channel, ReadOnlyMemory<byte> Body, string Exchange, string RoutingKey,
-        Properties? Properties, int PropsSize, int ArgsSize, bool Mandatory, ConfirmWaiter? Waiter);
+        AmqpChannel Channel,
+        ReadOnlyMemory<byte> Body,
+        string Exchange,
+        string RoutingKey,
+        Properties? Properties,
+        int PropsSize,
+        int ArgsSize,
+        bool Mandatory,
+        ConfirmWaiter? Waiter
+    );
 
     /// <summary>
-    /// Publishes a message. Returns when the frames are buffered for sending; the body can be reused
+    /// Publishes a message. Returns when the frames are buffered for sending; the body can be
+    /// reused
     /// right away. On a confirm channel, use <see cref="BasicPublishConfirmAsync"/> or
     /// <see cref="WaitForConfirmsAsync"/> to know the broker has it.
     /// </summary>
     public ValueTask BasicPublishAsync(
-        ReadOnlyMemory<byte> body, string exchange, string routingKey, Properties? properties = null,
-        bool mandatory = false, CancellationToken cancellationToken = default) =>
-        PublishCoreAsync(body, exchange, routingKey, properties, mandatory, null, cancellationToken);
+        ReadOnlyMemory<byte> body,
+        string exchange,
+        string routingKey,
+        Properties? properties = null,
+        bool mandatory = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        PublishCoreAsync(
+            body,
+            exchange,
+            routingKey,
+            properties,
+            mandatory,
+            null,
+            cancellationToken
+        );
 
     /// <summary>
     /// Publishes a message and waits for the broker to confirm it. Turns on confirm mode if needed.
@@ -30,15 +51,32 @@ public sealed partial class AmqpChannel
     /// <exception cref="PublishNackedException">The broker nacked the message.</exception>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask BasicPublishConfirmAsync(
-        ReadOnlyMemory<byte> body, string exchange, string routingKey, Properties? properties = null,
-        bool mandatory = false, CancellationToken cancellationToken = default)
+        ReadOnlyMemory<byte> body,
+        string exchange,
+        string routingKey,
+        Properties? properties = null,
+        bool mandatory = false,
+        CancellationToken cancellationToken = default
+    )
     {
-        ConfirmTracker confirms = _confirms ?? await EnableConfirmsAsync(cancellationToken).ConfigureAwait(false);
+        ConfirmTracker confirms = _confirms
+            ?? await EnableConfirmsAsync(cancellationToken).ConfigureAwait(false);
         ConfirmWaiter waiter = confirms.RentWaiter();
-        await PublishCoreAsync(body, exchange, routingKey, properties, mandatory, waiter, cancellationToken)
+        await PublishCoreAsync(
+                body,
+                exchange,
+                routingKey,
+                properties,
+                mandatory,
+                waiter,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (!await waiter.Task.ConfigureAwait(false))
-            throw new PublishNackedException($"The broker nacked the message to exchange '{exchange}', routing key '{routingKey}'");
+            throw new PublishNackedException(
+                $"The broker nacked the message to exchange '{exchange}', "
+                    + $"routing key '{routingKey}'"
+            );
     }
 
     private async ValueTask<ConfirmTracker> EnableConfirmsAsync(CancellationToken cancellationToken)
@@ -48,29 +86,65 @@ public sealed partial class AmqpChannel
     }
 
     private ValueTask PublishCoreAsync(
-        ReadOnlyMemory<byte> body, string exchange, string routingKey, Properties? properties,
-        bool mandatory, ConfirmWaiter? waiter, CancellationToken cancellationToken)
+        ReadOnlyMemory<byte> body,
+        string exchange,
+        string routingKey,
+        Properties? properties,
+        bool mandatory,
+        ConfirmWaiter? waiter,
+        CancellationToken cancellationToken
+    )
     {
-        // Validate and size everything before taking the write lock, so the write itself can't fail halfway.
+        // Validate and size everything before taking the write lock, so the write itself can't fail
+        // halfway.
         int argsSize = 2 + Ss(exchange, nameof(exchange)) + Ss(routingKey, nameof(routingKey)) + 1;
         int propsSize = properties?.EncodedSize() ?? 2;
         if (propsSize + 12 + FrameType.Overhead > Connection.FrameMax)
-            throw new ArgumentException($"Properties are {propsSize} bytes, more than frame_max {Connection.FrameMax}");
+            throw new ArgumentException(
+                $"Properties are {propsSize} bytes, more than frame_max {Connection.FrameMax}"
+            );
         ThrowIfClosed();
-        var state = new PublishState(this, body, exchange, routingKey, properties, propsSize, argsSize, mandatory, waiter);
-        return Connection.WriteAsync(state, static (output, s) =>
-        {
-            s.Channel.ThrowIfClosed();
-            s.Channel._confirms?.Register(s.Waiter);
-            var w = new WireWriter(FrameWriter.BeginMethod(output, s.Channel.Id, Method.BasicPublish, s.ArgsSize));
-            w.WriteUInt16(0);
-            w.WriteShortString(s.Exchange);
-            w.WriteShortString(s.RoutingKey);
-            w.WriteUInt8(Bits(s.Mandatory));
-            FrameWriter.Finish(output, s.ArgsSize);
-            FrameWriter.WriteHeader(output, s.Channel.Id, s.Body.Length, s.Properties, s.PropsSize);
-            FrameWriter.WriteBody(output, s.Channel.Id, s.Body.Span, s.Channel.Connection.FrameMax);
-        }, cancellationToken);
+        var state = new PublishState(
+            this,
+            body,
+            exchange,
+            routingKey,
+            properties,
+            propsSize,
+            argsSize,
+            mandatory,
+            waiter
+        );
+        return Connection.WriteAsync(
+            state,
+            static (output, s) =>
+            {
+                s.Channel.ThrowIfClosed();
+                s.Channel._confirms?.Register(s.Waiter);
+                var w = new WireWriter(
+                    FrameWriter.BeginMethod(output, s.Channel.Id, Method.BasicPublish, s.ArgsSize)
+                );
+                w.WriteUInt16(0);
+                w.WriteShortString(s.Exchange);
+                w.WriteShortString(s.RoutingKey);
+                w.WriteUInt8(Bits(s.Mandatory));
+                FrameWriter.Finish(output, s.ArgsSize);
+                FrameWriter.WriteHeader(
+                    output,
+                    s.Channel.Id,
+                    s.Body.Length,
+                    s.Properties,
+                    s.PropsSize
+                );
+                FrameWriter.WriteBody(
+                    output,
+                    s.Channel.Id,
+                    s.Body.Span,
+                    s.Channel.Connection.FrameMax
+                );
+            },
+            cancellationToken
+        );
     }
 
     // ---- Method sending ----
@@ -80,29 +154,48 @@ public sealed partial class AmqpChannel
         public readonly uint Expected = expected;
         public readonly uint Alternative = alternative;
         public readonly AmqpConsumer? Consumer = consumer;
-        public readonly TaskCompletionSource<object?> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<object?> Result = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         public volatile bool Sent;
 
-        public bool Matches(uint method) => method == Expected || (Alternative != 0 && method == Alternative);
+        public bool Matches(uint method) =>
+            method == Expected || (Alternative != 0 && method == Alternative);
     }
 
     internal ValueTask SendAsync<TState>(
-        uint method, int argsSize, TState state, ArgsWriter<TState> args, CancellationToken cancellationToken)
+        uint method,
+        int argsSize,
+        TState state,
+        ArgsWriter<TState> args,
+        CancellationToken cancellationToken
+    )
     {
         ThrowIfClosed();
-        return Connection.WriteAsync((this, method, argsSize, state, args), static (output, s) =>
-        {
-            if (s.method != Method.ChannelCloseOk) s.Item1.ThrowIfClosed();
-            var w = new WireWriter(FrameWriter.BeginMethod(output, s.Item1.Id, s.method, s.argsSize));
-            s.args(ref w, s.state);
-            FrameWriter.Finish(output, s.argsSize);
-        }, cancellationToken);
+        return Connection.WriteAsync(
+            (this, method, argsSize, state, args),
+            static (output, s) =>
+            {
+                if (s.method != Method.ChannelCloseOk)
+                    s.Item1.ThrowIfClosed();
+                var w = new WireWriter(
+                    FrameWriter.BeginMethod(output, s.Item1.Id, s.method, s.argsSize)
+                );
+                s.args(ref w, s.state);
+                FrameWriter.Finish(output, s.argsSize);
+            },
+            cancellationToken
+        );
     }
 
     private Task<object?> CallAsync<TState>(
-        uint method, int argsSize, TState state, ArgsWriter<TState> args, uint reply,
-        CancellationToken cancellationToken) =>
-        CallAsync(method, argsSize, state, args, reply, 0, null, cancellationToken);
+        uint method,
+        int argsSize,
+        TState state,
+        ArgsWriter<TState> args,
+        uint reply,
+        CancellationToken cancellationToken
+    ) => CallAsync(method, argsSize, state, args, reply, 0, null, cancellationToken);
 
     /// <summary>
     /// Sends a synchronous method and waits for its reply. One call at a time per channel.
@@ -110,8 +203,15 @@ public sealed partial class AmqpChannel
     /// would otherwise be taken as the reply to the next call.
     /// </summary>
     private async Task<object?> CallAsync<TState>(
-        uint method, int argsSize, TState state, ArgsWriter<TState> args, uint reply, uint alternative,
-        AmqpConsumer? consumer, CancellationToken cancellationToken)
+        uint method,
+        int argsSize,
+        TState state,
+        ArgsWriter<TState> args,
+        uint reply,
+        uint alternative,
+        AmqpConsumer? consumer,
+        CancellationToken cancellationToken
+    )
     {
         ThrowIfClosed();
         await _rpcLock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -119,15 +219,24 @@ public sealed partial class AmqpChannel
         try
         {
             ThrowIfClosed();
-            Volatile.Write(ref _rpc, pending); // Registered before sending, so a fast reply can't be missed
-            await Connection.WriteAsync((this, method, argsSize, state, args, pending), static (output, s) =>
-            {
-                s.Item1.ThrowIfClosed();
-                var w = new WireWriter(FrameWriter.BeginMethod(output, s.Item1.Id, s.method, s.argsSize));
-                s.args(ref w, s.state);
-                FrameWriter.Finish(output, s.argsSize);
-                s.pending.Sent = true;
-            }, cancellationToken).ConfigureAwait(false);
+            // Registered before sending, so a fast reply can't be missed
+            Volatile.Write(ref _rpc, pending);
+            await Connection
+                .WriteAsync(
+                    (this, method, argsSize, state, args, pending),
+                    static (output, s) =>
+                    {
+                        s.Item1.ThrowIfClosed();
+                        var w = new WireWriter(
+                            FrameWriter.BeginMethod(output, s.Item1.Id, s.method, s.argsSize)
+                        );
+                        s.args(ref w, s.state);
+                        FrameWriter.Finish(output, s.argsSize);
+                        s.pending.Sent = true;
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
             return await pending.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (pending.Sent && !pending.Result.Task.IsCompleted)
@@ -142,10 +251,13 @@ public sealed partial class AmqpChannel
         }
     }
 
-    /// <summary>Closes the channel without waiting. The ID stays reserved until the broker's close-ok.</summary>
+    /// <summary>
+    /// Closes the channel without waiting. The ID stays reserved until the broker's close-ok.
+    /// </summary>
     private void Abort(string reason)
     {
-        if (!OnClosed(new ChannelClosedException($"Channel {Id}: {reason}"))) return;
+        if (!OnClosed(new ChannelClosedException($"Channel {Id}: {reason}")))
+            return;
         _ = AbortAsync();
     }
 
@@ -153,19 +265,28 @@ public sealed partial class AmqpChannel
     {
         try
         {
-            await Connection.WriteAsync(this, static (output, ch) =>
-            {
-                var w = new WireWriter(FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, 2 + 1 + 4));
-                w.WriteUInt16(200);
-                w.WriteShortString("");
-                w.WriteUInt32(0);
-                FrameWriter.Finish(output, 7);
-            }, CancellationToken.None).ConfigureAwait(false);
+            await Connection
+                .WriteAsync(
+                    this,
+                    static (output, ch) =>
+                    {
+                        var w = new WireWriter(
+                            FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, 2 + 1 + 4)
+                        );
+                        w.WriteUInt16(200);
+                        w.WriteShortString("");
+                        w.WriteUInt32(0);
+                        FrameWriter.Finish(output, 7);
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
             await _closeOk.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         }
         catch (Exception e) when (e is AmqpException or TimeoutException)
         {
-            // The connection is closing or the broker didn't answer; the ID is released below either way.
+            // The connection is closing or the broker didn't answer; the ID is released below
+            // either way.
         }
         Connection.ReleaseChannel(this);
     }

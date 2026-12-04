@@ -9,8 +9,9 @@ public class ChannelTests : LowLevelTest
     {
         AmqpConnection conn = await ConnectAsync();
 
-        AmqpChannel[] channels = await Task.WhenAll(Enumerable.Range(0,
-            200).Select(_ => conn.OpenChannelAsync(Ct)));
+        AmqpChannel[] channels = await Task.WhenAll(
+            Enumerable.Range(0, 200).Select(_ => conn.OpenChannelAsync(Ct))
+        );
 
         Assert.Equal(200, channels.Select(c => c.Id).Distinct().Count());
         Assert.All(channels, c => Assert.InRange(c.Id, 1, 200));
@@ -41,22 +42,25 @@ public class ChannelTests : LowLevelTest
         var closed = Signal<Exception>();
         ch.Closed += (_, reason) => closed.TrySetResult(reason);
 
-        var e = await Assert.ThrowsAsync<ChannelClosedException>(
-            () => ch.QueueDeclareAsync(Broker.Name("missing"), passive: true,
-                cancellationToken: Ct));
+        var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.QueueDeclareAsync(Broker.Name("missing"), passive: true, cancellationToken: Ct)
+        );
 
         Assert.Equal(404, e.ReplyCode);
         Assert.Equal(ch.Id, e.ChannelId);
         Assert.True(ch.IsClosed);
         var reason = Assert.IsType<ChannelClosedException>(await Within(closed.Task));
         Assert.Equal(404, reason.ReplyCode);
-        var again = await Assert.ThrowsAsync<ChannelClosedException>(
-            () => ch.QueueDeclareAsync("", false, true, true, cancellationToken: Ct));
+        var again = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.QueueDeclareAsync("", false, true, true, cancellationToken: Ct)
+        );
         Assert.Equal(404, again.ReplyCode);
-        await Assert.ThrowsAsync<ChannelClosedException>(
-            () => ch.BasicPublishAsync("x"u8.ToArray(), "", "q", cancellationToken: Ct).AsTask());
-        await Assert.ThrowsAsync<ChannelClosedException>(() => ch.BasicConsumeAsync("q",
-            cancellationToken: Ct));
+        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.BasicPublishAsync("x"u8.ToArray(), "", "q", cancellationToken: Ct).AsTask()
+        );
+        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.BasicConsumeAsync("q", cancellationToken: Ct)
+        );
         await Within(ch.CloseAsync());
 
         AmqpChannel next = await conn.OpenChannelAsync(Ct);
@@ -83,8 +87,9 @@ public class ChannelTests : LowLevelTest
         Assert.IsType<ChannelClosedException>(await Within(closed.Task));
         await Task.Delay(100, Ct);
         Assert.Equal(1, fired);
-        await Assert.ThrowsAsync<ChannelClosedException>(() => ch.BasicQosAsync(1,
-            cancellationToken: Ct));
+        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.BasicQosAsync(1, cancellationToken: Ct)
+        );
     }
 
     [Fact]
@@ -109,8 +114,11 @@ public class ChannelTests : LowLevelTest
         // A double ack of the tag would make the broker close this channel with 406.
         await reused.BasicQosAsync(1, cancellationToken: Ct);
         Assert.False(reused.IsClosed);
-        QueueDeclareResult q = await reused.QueueDeclareAsync(queue, passive: true,
-            cancellationToken: Ct);
+        QueueDeclareResult q = await reused.QueueDeclareAsync(
+            queue,
+            passive: true,
+            cancellationToken: Ct
+        );
         Assert.Equal(1u, q.MessageCount);
     }
 
@@ -133,11 +141,13 @@ public class ChannelTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
 
-        await Assert.ThrowsAnyAsync<ArgumentException>(
-            () => ch.BasicPublishAsync("x"u8.ToArray(), "", new string('k', 256),
-                cancellationToken: Ct).AsTask());
-        await Assert.ThrowsAnyAsync<ArgumentException>(
-            () => ch.QueueDeclareAsync(new string('q', 256), cancellationToken: Ct));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
+            ch.BasicPublishAsync("x"u8.ToArray(), "", new string('k', 256), cancellationToken: Ct)
+                .AsTask()
+        );
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
+            ch.QueueDeclareAsync(new string('q', 256), cancellationToken: Ct)
+        );
 
         Assert.False(ch.IsClosed);
         await TempQueueAsync(ch);

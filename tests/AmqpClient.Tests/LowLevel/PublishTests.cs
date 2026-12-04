@@ -47,8 +47,11 @@ public class PublishTests : LowLevelTest
 
         Message? got = await ch.BasicGetAsync(queue, true, Ct);
         Assert.True(body.AsSpan().SequenceEqual(got!.Body.Span));
-        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, noAck: true,
-            cancellationToken: Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
         Message consumed = await consumer.Reader.ReadAsync(Ct);
         Assert.True(body.AsSpan().SequenceEqual(consumed.Body.Span));
     }
@@ -129,22 +132,37 @@ public class PublishTests : LowLevelTest
             ["timestamp"] = timestamp,
             ["bytes"] = new byte[] { 0, 1, 255 },
             ["void"] = null,
-            ["array"] = new object?[] { 1, "two", null, new object?[] { 3L },
-                new Dictionary<string, object?> { ["k"] = "v" } },
+            ["array"] = new object?[]
+            {
+                1,
+                "two",
+                null,
+                new object?[] { 3L },
+                new Dictionary<string, object?> { ["k"] = "v" },
+            },
             ["table"] = new Dictionary<string, object?>
             {
-                ["inner"] = new Dictionary<string, object?> { ["deep"] = 42,
-                    ["list"] = new object?[] { true, false } },
+                ["inner"] = new Dictionary<string, object?>
+                {
+                    ["deep"] = 42,
+                    ["list"] = new object?[] { true, false },
+                },
             },
         };
 
-        await PublishConfirmedAsync(ch, "", queue,
-            properties: new Properties { Headers = headers });
+        await PublishConfirmedAsync(
+            ch,
+            "",
+            queue,
+            properties: new Properties { Headers = headers }
+        );
 
-        IDictionary<string, object?> got = (await ch.BasicGetAsync(queue, true,
-            Ct))!.Properties.Headers!;
+        IDictionary<string, object?> got = (await ch.BasicGetAsync(queue, true, Ct))!
+            .Properties
+            .Headers!;
         Assert.Equal(headers.Keys.Order(), got.Keys.Order());
-        foreach (var (key, value) in headers) Assert.Equal(value, got[key]);
+        foreach (var (key, value) in headers)
+            Assert.Equal(value, got[key]);
     }
 
     [Fact]
@@ -152,8 +170,11 @@ public class PublishTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         string queue = await TempQueueAsync(ch);
-        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, noAck: true,
-            cancellationToken: Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
 
         for (int i = 0; i < 100; i++)
             await ch.BasicPublishAsync(BitConverter.GetBytes(i), "", queue, cancellationToken: Ct);
@@ -170,10 +191,20 @@ public class PublishTests : LowLevelTest
         ch.MessageReturned += r => returned.TrySetResult(r);
         string key = Broker.Name("nowhere");
 
-        await PublishConfirmedAsync(ch, "amq.direct", key, "lost"u8.ToArray(),
-            new Properties { MessageId = "m-1" });
-        await ch.BasicPublishAsync("lost"u8.ToArray(), "amq.direct", key, mandatory: true,
-            cancellationToken: Ct);
+        await PublishConfirmedAsync(
+            ch,
+            "amq.direct",
+            key,
+            "lost"u8.ToArray(),
+            new Properties { MessageId = "m-1" }
+        );
+        await ch.BasicPublishAsync(
+            "lost"u8.ToArray(),
+            "amq.direct",
+            key,
+            mandatory: true,
+            cancellationToken: Ct
+        );
 
         ReturnedMessage r = await Within(returned.Task);
         Assert.Equal(312, r.ReplyCode);
@@ -191,9 +222,16 @@ public class PublishTests : LowLevelTest
         var returned = Signal<ReturnedMessage>();
         ch.MessageReturned += r => returned.TrySetResult(r);
 
-        await ch.BasicPublishConfirmAsync("lost"u8.ToArray(), "amq.direct", Broker.Name("nowhere"),
-            new Properties { MessageId = "m-2" }, mandatory: true,
-                cancellationToken: Ct).AsTask().WaitAsync(Timeout, Ct);
+        await ch.BasicPublishConfirmAsync(
+                "lost"u8.ToArray(),
+                "amq.direct",
+                Broker.Name("nowhere"),
+                new Properties { MessageId = "m-2" },
+                mandatory: true,
+                cancellationToken: Ct
+            )
+            .AsTask()
+            .WaitAsync(Timeout, Ct);
 
         ReturnedMessage r = await Within(returned.Task);
         Assert.Equal(312, r.ReplyCode);
@@ -211,8 +249,11 @@ public class PublishTests : LowLevelTest
         await PublishConfirmedAsync(ch, "", queue, body);
 
         Assert.Equal(4096, conn.FrameMax);
-        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, noAck: true,
-            cancellationToken: Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
         Message msg = await consumer.Reader.ReadAsync(Ct);
         Assert.True(body.AsSpan().SequenceEqual(msg.Body.Span));
     }
@@ -227,9 +268,9 @@ public class PublishTests : LowLevelTest
             Headers = new Dictionary<string, object?> { ["big"] = new string('x', 5000) },
         };
 
-        await Assert.ThrowsAsync<ArgumentException>(
-            () => ch.BasicPublishAsync("m"u8.ToArray(), "", "q", props,
-                cancellationToken: Ct).AsTask());
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", "q", props, cancellationToken: Ct).AsTask()
+        );
 
         Assert.False(ch.IsClosed);
         await TempQueueAsync(ch);

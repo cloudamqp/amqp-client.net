@@ -1,5 +1,4 @@
 using System;
-
 using Microsoft.Extensions.Logging;
 
 namespace CloudAMQP.Amqp;
@@ -24,11 +23,20 @@ internal static partial class Log
     [LoggerMessage(6, LogLevel.Error, "Could not restore {Item} after reconnect")]
     public static partial void RestoreFailed(ILogger logger, Exception error, string item);
 
-    [LoggerMessage(7, LogLevel.Warning, "Subscription on {Queue} cancelled by the broker: {Reason}")]
+    [LoggerMessage(
+        7,
+        LogLevel.Warning,
+        "Subscription on {Queue} cancelled by the broker: {Reason}"
+    )]
     public static partial void SubscriptionCancelled(ILogger logger, string queue, string reason);
 
     [LoggerMessage(8, LogLevel.Error, "Handler for queue {Queue} failed on message {DeliveryTag}")]
-    public static partial void HandlerFailed(ILogger logger, Exception error, string queue, ulong deliveryTag);
+    public static partial void HandlerFailed(
+        ILogger logger,
+        Exception error,
+        string queue,
+        ulong deliveryTag
+    );
 
     [LoggerMessage(9, LogLevel.Debug, "Could not settle message on {Queue}: {Reason}")]
     public static partial void SettleFailed(ILogger logger, string queue, string reason);

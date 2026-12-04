@@ -12,7 +12,8 @@ public class ConsumeTests
     {
         await using var client = await Clients.StartAsync();
         var queue = await client.TempQueueAsync();
-        for (int i = 0; i < 3; i++) await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        for (int i = 0; i < 3; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
 
         var bodies = new List<string>();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
@@ -22,7 +23,8 @@ public class ConsumeTests
             Assert.False(message.NoAck);
             bodies.Add(message.BodyString);
             await message.AckAsync(Wait.Ct);
-            if (bodies.Count == 3) break;
+            if (bodies.Count == 3)
+                break;
         }
 
         Assert.Equal(["m0", "m1", "m2"], bodies);
@@ -30,11 +32,12 @@ public class ConsumeTests
     }
 
     [Fact]
-    public async Task Breaking_out_of_ConsumeAsync_cancels_the_consumer_and_requeues_unacked_messages()
+    public async Task Breaking_out_of_ConsumeAsync_requeues_unacked_messages()
     {
         await using var client = await Clients.StartAsync();
         var queue = await client.TempQueueAsync();
-        for (int i = 0; i < 3; i++) await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        for (int i = 0; i < 3; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
         timeout.CancelAfter(Wait.Timeout);
@@ -44,7 +47,9 @@ public class ConsumeTests
             break;
         }
 
-        var consumers = (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("consumers").GetInt32();
+        var consumers = (await Mgmt.QueueAsync(queue.Name))!
+            .Value.GetProperty("consumers")
+            .GetInt32();
         Assert.Equal(0, consumers);
         await Wait.UntilAsync(async () => await ReadyAsync(queue) == 3, "three requeued messages");
         var first = (await queue.GetAsync(noAck: true, Wait.Ct))!;
@@ -64,16 +69,21 @@ public class ConsumeTests
         {
             await foreach (Message _ in queue.ConsumeAsync(cancellationToken: cts.Token)) { }
         });
-        var consumers = (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("consumers").GetInt32();
+        var consumers = (await Mgmt.QueueAsync(queue.Name))!
+            .Value.GetProperty("consumers")
+            .GetInt32();
         Assert.Equal(0, consumers);
     }
 
     [Fact]
-    public async Task ConsumeAsync_throws_ConsumerCancelledException_when_the_broker_cancels_the_consumer()
+    public async Task ConsumeAsync_throws_when_the_broker_cancels_the_consumer()
     {
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
-        var queue = await client.QueueAsync(names.Queue("consume-deleted"), cancellationToken: Wait.Ct);
+        var queue = await client.QueueAsync(
+            names.Queue("consume-deleted"),
+            cancellationToken: Wait.Ct
+        );
         await queue.PublishAsync("one", cancellationToken: Wait.Ct);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
@@ -143,8 +153,13 @@ public class ConsumeTests
         Assert.True(second.Redelivered);
         await second.AckAsync(Wait.Ct);
         Assert.Null(await queue.GetAsync(cancellationToken: Wait.Ct));
-        await Wait.UntilAsync(async () => await ReadyAsync(queue) == 0 &&
-            (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("messages_unacknowledged").GetInt32() == 0,
-            "an empty queue");
+        await Wait.UntilAsync(
+            async () =>
+                await ReadyAsync(queue) == 0
+                && (await Mgmt.QueueAsync(queue.Name))!
+                    .Value.GetProperty("messages_unacknowledged")
+                    .GetInt32() == 0,
+            "an empty queue"
+        );
     }
 }

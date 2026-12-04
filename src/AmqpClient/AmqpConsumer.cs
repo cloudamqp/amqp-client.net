@@ -12,13 +12,20 @@ namespace CloudAMQP.Amqp;
 /// <see cref="ReadAllAsync"/> or <see cref="Reader"/>.
 /// </summary>
 /// <remarks>
-/// Deliveries are buffered without a limit. Set a prefetch with <see cref="AmqpChannel.BasicQosAsync"/>
+/// Deliveries are buffered without a limit. Set a prefetch with <see
+/// cref="AmqpChannel.BasicQosAsync"/>
 /// to bound memory; in no-ack mode the broker sends as fast as it can.
 /// </remarks>
 public sealed class AmqpConsumer : IAsyncDisposable
 {
-    private readonly Channel<Message> _messages = System.Threading.Channels.Channel.CreateUnbounded<Message>(
-        new UnboundedChannelOptions { SingleWriter = true, AllowSynchronousContinuations = false });
+    private readonly Channel<Message> _messages =
+        System.Threading.Channels.Channel.CreateUnbounded<Message>(
+            new UnboundedChannelOptions
+            {
+                SingleWriter = true,
+                AllowSynchronousContinuations = false,
+            }
+        );
 
     internal AmqpConsumer(AmqpChannel channel, string queue, bool noAck)
     {
@@ -44,30 +51,37 @@ public sealed class AmqpConsumer : IAsyncDisposable
 
     /// <summary>
     /// Completes when the consumer ends and every buffered message is read. Faults with
-    /// <see cref="ChannelClosedException"/> or <see cref="ConnectionClosedException"/> if the channel closes,
-    /// or <see cref="ConsumerCancelledException"/> if the broker cancels it, for example because the queue was deleted.
+    /// <see cref="ChannelClosedException"/> or <see cref="ConnectionClosedException"/> if the
+    /// channel closes,
+    /// or <see cref="ConsumerCancelledException"/> if the broker cancels it, for example because
+    /// the queue was deleted.
     /// </summary>
     public Task Completion => _messages.Reader.Completion;
 
     /// <summary>Reads messages until the consumer ends.</summary>
     public async IAsyncEnumerable<Message> ReadAllAsync(
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        [EnumeratorCancellation] CancellationToken cancellationToken = default
+    )
     {
         ChannelReader<Message> reader = _messages.Reader;
         while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            while (reader.TryRead(out Message? message)) yield return message;
+            while (reader.TryRead(out Message? message))
+                yield return message;
         }
     }
 
-    /// <summary>Cancels the consumer with basic.cancel. Buffered messages can still be read and acked.</summary>
+    /// <summary>
+    /// Cancels the consumer with basic.cancel. Buffered messages can still be read and acked.
+    /// </summary>
     public Task CancelAsync(CancellationToken cancellationToken = default) =>
         Channel.BasicCancelAsync(Tag, cancellationToken);
 
     /// <summary>Cancels the consumer if the channel is still open.</summary>
     public async ValueTask DisposeAsync()
     {
-        if (Completion.IsCompleted || Channel.IsClosed) return;
+        if (Completion.IsCompleted || Channel.IsClosed)
+            return;
         try
         {
             await CancelAsync().ConfigureAwait(false);
@@ -90,8 +104,10 @@ public class ConsumerCancelledException : AmqpException
     public ConsumerCancelledException() { }
 
     /// <summary>Creates an exception with a message.</summary>
-    public ConsumerCancelledException(string message) : base(message) { }
+    public ConsumerCancelledException(string message)
+        : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
-    public ConsumerCancelledException(string message, Exception innerException) : base(message, innerException) { }
+    public ConsumerCancelledException(string message, Exception innerException)
+        : base(message, innerException) { }
 }

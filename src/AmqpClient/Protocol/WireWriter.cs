@@ -65,7 +65,9 @@ internal ref struct WireWriter
         _position += value.Length;
     }
 
-    /// <summary>Writes a short string. Callers must validate length with <see cref="ShortStringSize"/>.</summary>
+    /// <summary>
+    /// Writes a short string. Callers must validate length with <see cref="ShortStringSize"/>.
+    /// </summary>
     public void WriteShortString(string? value)
     {
         if (string.IsNullOrEmpty(value))
@@ -91,13 +93,15 @@ internal ref struct WireWriter
         WriteBytes(value);
     }
 
-    public void WriteTable(System.Collections.Generic.IReadOnlyDictionary<string, object?>? table) =>
-        _position += FieldTable.Write(_buffer[_position..], table);
+    public void WriteTable(
+        System.Collections.Generic.IReadOnlyDictionary<string, object?>? table
+    ) => _position += FieldTable.Write(_buffer[_position..], table);
 
     /// <summary>Encoded size of a short string, including the length byte.</summary>
     public static int ShortStringSize(string? value, string name)
     {
-        if (string.IsNullOrEmpty(value)) return 1;
+        if (string.IsNullOrEmpty(value))
+            return 1;
         int length = Encoding.UTF8.GetByteCount(value);
         if (length > 255)
             throw new ArgumentException($"{name} is {length} bytes, max is 255", name);

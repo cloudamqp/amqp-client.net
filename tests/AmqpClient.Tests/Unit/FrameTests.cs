@@ -1,15 +1,14 @@
 using System.Buffers;
 using System.Buffers.Binary;
-
 using CloudAMQP.Amqp.Protocol;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
 
 public class FrameTests
 {
-    private static string Hex(ArrayBufferWriter<byte> output) => Convert.ToHexString(output.WrittenSpan);
+    private static string Hex(ArrayBufferWriter<byte> output) =>
+        Convert.ToHexString(output.WrittenSpan);
 
     [Fact]
     public void Method_frame_without_arguments_has_exact_bytes()
@@ -27,7 +26,10 @@ public class FrameTests
         w.WriteUInt64(5);
         w.WriteUInt8(1);
         FrameWriter.Finish(output, 9);
-        Assert.Equal("01" + "0102" + "0000000D" + "003C0050" + "0000000000000005" + "01" + "CE", Hex(output));
+        Assert.Equal(
+            "01" + "0102" + "0000000D" + "003C0050" + "0000000000000005" + "01" + "CE",
+            Hex(output)
+        );
     }
 
     [Fact]
@@ -35,7 +37,10 @@ public class FrameTests
     {
         var output = new ArrayBufferWriter<byte>();
         FrameWriter.WriteHeader(output, 1, 5, null, 2);
-        Assert.Equal("02" + "0001" + "0000000E" + "003C" + "0000" + "0000000000000005" + "0000" + "CE", Hex(output));
+        Assert.Equal(
+            "02" + "0001" + "0000000E" + "003C" + "0000" + "0000000000000005" + "0000" + "CE",
+            Hex(output)
+        );
     }
 
     [Fact]
@@ -45,8 +50,18 @@ public class FrameTests
         var p = new Properties { ContentType = "t", DeliveryMode = 2 };
         FrameWriter.WriteHeader(output, 7, 0x1_0000_0000, p, p.EncodedSize());
         Assert.Equal(
-            "02" + "0007" + "00000011" + "003C" + "0000" + "0000000100000000" + "9000" + "0174" + "02" + "CE",
-            Hex(output));
+            "02"
+                + "0007"
+                + "00000011"
+                + "003C"
+                + "0000"
+                + "0000000100000000"
+                + "9000"
+                + "0174"
+                + "02"
+                + "CE",
+            Hex(output)
+        );
     }
 
     [Fact]
@@ -69,7 +84,15 @@ public class FrameTests
         var sequence = new ReadOnlySequence<byte>(output.WrittenMemory);
         var sizes = new List<long>();
         var reassembled = new List<byte>();
-        while (FrameReader.TryRead(ref sequence, frameMax, out byte type, out ushort channel, out var payload))
+        while (
+            FrameReader.TryRead(
+                ref sequence,
+                frameMax,
+                out byte type,
+                out ushort channel,
+                out var payload
+            )
+        )
         {
             Assert.Equal(FrameType.Body, type);
             Assert.Equal(3, channel);
@@ -120,7 +143,15 @@ public class FrameTests
         FrameWriter.WriteHeartbeat(output);
         var sequence = Segments(output.WrittenSpan.ToArray(), 1, 3, 2, 7, 5, 4, 100);
 
-        Assert.True(FrameReader.TryRead(ref sequence, 4096, out byte type, out ushort channel, out var payload));
+        Assert.True(
+            FrameReader.TryRead(
+                ref sequence,
+                4096,
+                out byte type,
+                out ushort channel,
+                out var payload
+            )
+        );
         Assert.Equal((FrameType.Method, (ushort)2), (type, channel));
         Assert.Equal(Method.ChannelOpen, BinaryPrimitives.ReadUInt32BigEndian(payload.ToArray()));
         Assert.True(FrameReader.TryRead(ref sequence, 4096, out type, out channel, out payload));
@@ -140,7 +171,9 @@ public class FrameTests
         byte[] frame = output.WrittenSpan.ToArray();
         frame[^1] = 0xCD;
         var sequence = new ReadOnlySequence<byte>(frame);
-        Assert.Throws<AmqpProtocolException>(() => FrameReader.TryRead(ref sequence, 4096, out _, out _, out _));
+        Assert.Throws<AmqpProtocolException>(() =>
+            FrameReader.TryRead(ref sequence, 4096, out _, out _, out _)
+        );
     }
 
     [Fact]
@@ -148,7 +181,9 @@ public class FrameTests
     {
         byte[] header = [3, 0, 1, 0, 0, 0x0F, 0xF9, 0];
         var sequence = new ReadOnlySequence<byte>(header);
-        Assert.Throws<AmqpProtocolException>(() => FrameReader.TryRead(ref sequence, 4096, out _, out _, out _));
+        Assert.Throws<AmqpProtocolException>(() =>
+            FrameReader.TryRead(ref sequence, 4096, out _, out _, out _)
+        );
     }
 
     [Fact]
@@ -166,7 +201,9 @@ public class FrameTests
     {
         byte[] header = [3, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0];
         var sequence = new ReadOnlySequence<byte>(header);
-        Assert.Throws<AmqpProtocolException>(() => FrameReader.TryRead(ref sequence, 131_072, out _, out _, out _));
+        Assert.Throws<AmqpProtocolException>(() =>
+            FrameReader.TryRead(ref sequence, 131_072, out _, out _, out _)
+        );
     }
 
     private static ReadOnlySequence<byte> Segments(byte[] data, params int[] sizes)

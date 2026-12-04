@@ -26,7 +26,11 @@ jobs:
         with:
           global-json-file: global.json
       - name: Check formatting
-        run: dotnet format --verify-no-changes
+        run: |
+          dotnet tool restore
+          dotnet csharpier check .
+          dotnet format style --verify-no-changes
+          dotnet format analyzers --verify-no-changes
       - name: Build (warnings are errors)
         run: dotnet build -c Release
       - name: Test with coverage

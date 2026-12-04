@@ -11,8 +11,14 @@ public sealed class Message
     private int _settled;
 
     internal Message(
-        AmqpChannel channel, ulong deliveryTag, bool redelivered, string exchange, string routingKey,
-        Properties properties, ReadOnlyMemory<byte> body)
+        AmqpChannel channel,
+        ulong deliveryTag,
+        bool redelivered,
+        string exchange,
+        string routingKey,
+        Properties properties,
+        ReadOnlyMemory<byte> body
+    )
     {
         Channel = channel;
         DeliveryTag = deliveryTag;
@@ -29,7 +35,9 @@ public sealed class Message
     /// <summary>Delivery tag, unique per channel.</summary>
     public ulong DeliveryTag { get; }
 
-    /// <summary>True if the broker delivered this message before, to this or another consumer.</summary>
+    /// <summary>
+    /// True if the broker delivered this message before, to this or another consumer.
+    /// </summary>
     public bool Redelivered { get; }
 
     /// <summary>Exchange the message was published to. Empty for the default exchange.</summary>
@@ -53,7 +61,10 @@ public sealed class Message
     /// <summary>For basic.get: number of messages left in the queue.</summary>
     public uint MessageCount { get; internal init; }
 
-    /// <summary>True if delivered in no-ack mode (consumer or basic.get); ack, nack and reject then do nothing.</summary>
+    /// <summary>
+    /// True if delivered in no-ack mode (consumer or basic.get); ack, nack and reject then do
+    /// nothing.
+    /// </summary>
     public bool NoAck { get; internal set; }
 
     internal MessageCodecs? Codecs { get; set; }
@@ -72,25 +83,46 @@ public sealed class Message
 
     /// <summary>Acknowledges the message. Only the first ack, nack or reject is sent.</summary>
     public ValueTask AckAsync(CancellationToken cancellationToken = default) =>
-        TrySettle() ? Channel.BasicAckAsync(DeliveryTag, false, cancellationToken) : ValueTask.CompletedTask;
+        TrySettle()
+            ? Channel.BasicAckAsync(DeliveryTag, false, cancellationToken)
+            : ValueTask.CompletedTask;
 
-    /// <summary>Rejects the message. Without requeue, the broker dead-letters or drops it.</summary>
-    public ValueTask RejectAsync(bool requeue = false, CancellationToken cancellationToken = default) =>
-        TrySettle() ? Channel.BasicRejectAsync(DeliveryTag, requeue, cancellationToken) : ValueTask.CompletedTask;
+    /// <summary>
+    /// Rejects the message. Without requeue, the broker dead-letters or drops it.
+    /// </summary>
+    public ValueTask RejectAsync(
+        bool requeue = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        TrySettle()
+            ? Channel.BasicRejectAsync(DeliveryTag, requeue, cancellationToken)
+            : ValueTask.CompletedTask;
 
     /// <summary>Negatively acknowledges the message, the same as reject.</summary>
-    public ValueTask NackAsync(bool requeue = false, CancellationToken cancellationToken = default) =>
-        TrySettle() ? Channel.BasicNackAsync(DeliveryTag, false, requeue, cancellationToken) : ValueTask.CompletedTask;
+    public ValueTask NackAsync(
+        bool requeue = false,
+        CancellationToken cancellationToken = default
+    ) =>
+        TrySettle()
+            ? Channel.BasicNackAsync(DeliveryTag, false, requeue, cancellationToken)
+            : ValueTask.CompletedTask;
 
     private bool TrySettle() => !NoAck && Interlocked.Exchange(ref _settled, 1) == 0;
 }
 
-/// <summary>A mandatory message the broker could not route and sent back with basic.return.</summary>
+/// <summary>
+/// A mandatory message the broker could not route and sent back with basic.return.
+/// </summary>
 public sealed class ReturnedMessage
 {
     internal ReturnedMessage(
-        ushort replyCode, string replyText, string exchange, string routingKey,
-        Properties properties, ReadOnlyMemory<byte> body)
+        ushort replyCode,
+        string replyText,
+        string exchange,
+        string routingKey,
+        Properties properties,
+        ReadOnlyMemory<byte> body
+    )
     {
         ReplyCode = replyCode;
         ReplyText = replyText;
@@ -123,7 +155,12 @@ public sealed class ReturnedMessage
 }
 
 /// <summary>Result of queue.declare.</summary>
-/// <param name="QueueName">The queue name. The broker assigns it when the request name is empty.</param>
+/// <param name="QueueName">The queue name. The broker assigns it when the request name is
+/// empty.</param>
 /// <param name="MessageCount">Number of ready messages.</param>
 /// <param name="ConsumerCount">Number of active consumers.</param>
-public readonly record struct QueueDeclareResult(string QueueName, uint MessageCount, uint ConsumerCount);
+public readonly record struct QueueDeclareResult(
+    string QueueName,
+    uint MessageCount,
+    uint ConsumerCount
+);

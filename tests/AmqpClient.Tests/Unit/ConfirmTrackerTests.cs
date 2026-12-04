@@ -168,12 +168,16 @@ public class ConfirmTrackerTests
         ValueTask<bool> all = tracker.WaitForAllAsync();
         tracker.Close(new IOException("socket gone"));
 
-        var error = await Assert.ThrowsAsync<ConnectionClosedException>(async () => await w[0].Task);
+        var error = await Assert.ThrowsAsync<ConnectionClosedException>(async () =>
+            await w[0].Task
+        );
         Assert.Contains("socket gone", error.Message, StringComparison.Ordinal);
         await Assert.ThrowsAsync<ConnectionClosedException>(async () => await w[1].Task);
         await Assert.ThrowsAsync<ConnectionClosedException>(async () => await all);
         Assert.Throws<ConnectionClosedException>(() => tracker.Register(null));
-        await Assert.ThrowsAsync<ConnectionClosedException>(async () => await tracker.WaitForAllAsync());
+        await Assert.ThrowsAsync<ConnectionClosedException>(async () =>
+            await tracker.WaitForAllAsync()
+        );
         Assert.Equal(0, tracker.Outstanding);
         tracker.Close(new IOException("second close is ignored"));
     }

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-
 using Microsoft.Extensions.Logging;
 
 namespace CloudAMQP.Amqp;
@@ -13,24 +12,34 @@ public sealed record ClientOptions
     public ILogger? Logger { get; init; }
 
     /// <summary>
-    /// Runs after every connect and reconnect, after the recorded topology and subscriptions are restored.
+    /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
+    /// restored.
     /// The client is usable inside the callback. Exceptions are logged.
     /// </summary>
     public Func<AmqpClient, Task>? OnConnected { get; init; }
 
-    /// <summary>Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached.</summary>
+    /// <summary>
+    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached.
+    /// </summary>
     public Action<Exception>? OnFailed { get; init; }
 
-    /// <summary>Consecutive failed reconnects before the client gives up. Null retries forever.</summary>
+    /// <summary>
+    /// Consecutive failed reconnects before the client gives up. Null retries forever.
+    /// </summary>
     public int? MaxRetries { get; init; }
 
-    /// <summary>First reconnect delay. Doubles per failed attempt, with jitter, up to <see cref="MaxReconnectDelay"/>.</summary>
+    /// <summary>
+    /// First reconnect delay. Doubles per failed attempt, with jitter, up to <see
+    /// cref="MaxReconnectDelay"/>.
+    /// </summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Longest reconnect delay.</summary>
     public TimeSpan MaxReconnectDelay { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Serializers and transforms (compression, encryption). Default: JSON and text.</summary>
+    /// <summary>
+    /// Serializers and transforms (compression, encryption). Default: JSON and text.
+    /// </summary>
     public MessageCodecs? Codecs { get; init; }
 }
 
@@ -43,10 +52,14 @@ public sealed record SubscribeOptions
     /// <summary>Handlers running in parallel. More than 1 loses ordering. Default 1.</summary>
     public int Workers { get; init; } = 1;
 
-    /// <summary>Acknowledge on delivery. Messages are lost if the handler fails. Default false.</summary>
+    /// <summary>
+    /// Acknowledge on delivery. Messages are lost if the handler fails. Default false.
+    /// </summary>
     public bool NoAck { get; init; }
 
-    /// <summary>Requeue a message when the handler throws. False dead-letters or drops it. Default true.</summary>
+    /// <summary>
+    /// Requeue a message when the handler throws. False dead-letters or drops it. Default true.
+    /// </summary>
     public bool RequeueOnReject { get; init; } = true;
 
     /// <summary>Only this consumer may consume from the queue.</summary>
@@ -55,10 +68,14 @@ public sealed record SubscribeOptions
     /// <summary>Consumer tag. Default: assigned by the broker.</summary>
     public string ConsumerTag { get; init; } = "";
 
-    /// <summary>Consumer arguments, for example <c>x-priority</c> or <c>x-stream-offset</c>.</summary>
+    /// <summary>
+    /// Consumer arguments, for example <c>x-priority</c> or <c>x-stream-offset</c>.
+    /// </summary>
     public IReadOnlyDictionary<string, object?>? Arguments { get; init; }
 
-    /// <summary>Called when a handler throws or a message can't be decoded. Exceptions are also logged.</summary>
+    /// <summary>
+    /// Called when a handler throws or a message can't be decoded. Exceptions are also logged.
+    /// </summary>
     public Action<Message, Exception>? OnError { get; init; }
 }
 
@@ -68,13 +85,21 @@ public sealed record QueueOptions
     /// <summary>Survives a broker restart. Default true, except for server-named queues.</summary>
     public bool? Durable { get; init; }
 
-    /// <summary>Only this connection can use it; deleted when it closes. Default false, except for server-named queues.</summary>
+    /// <summary>
+    /// Only this connection can use it; deleted when it closes. Default false, except for
+    /// server-named queues.
+    /// </summary>
     public bool? Exclusive { get; init; }
 
-    /// <summary>Deleted when its last consumer is cancelled. Default false, except for server-named queues.</summary>
+    /// <summary>
+    /// Deleted when its last consumer is cancelled. Default false, except for server-named queues.
+    /// </summary>
     public bool? AutoDelete { get; init; }
 
-    /// <summary>Queue arguments, for example <c>x-queue-type</c>, <c>x-max-length</c> or <c>x-dead-letter-exchange</c>.</summary>
+    /// <summary>
+    /// Queue arguments, for example <c>x-queue-type</c>, <c>x-max-length</c> or
+    /// <c>x-dead-letter-exchange</c>.
+    /// </summary>
     public IReadOnlyDictionary<string, object?>? Arguments { get; init; }
 }
 
@@ -87,7 +112,9 @@ public sealed record ExchangeOptions
     /// <summary>Deleted when its last binding is removed. Default false.</summary>
     public bool AutoDelete { get; init; }
 
-    /// <summary>Clients can't publish to it directly, only through exchange bindings. Default false.</summary>
+    /// <summary>
+    /// Clients can't publish to it directly, only through exchange bindings. Default false.
+    /// </summary>
     public bool Internal { get; init; }
 
     /// <summary>Exchange arguments, for example <c>alternate-exchange</c>.</summary>

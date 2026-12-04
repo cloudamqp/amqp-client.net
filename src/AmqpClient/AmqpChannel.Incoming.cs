@@ -2,15 +2,22 @@ using System;
 using System.Buffers;
 using System.Threading;
 using System.Threading.Tasks;
-
 using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
-/// <summary>Frame handling. Everything here runs on the connection's read loop and must not block.</summary>
+/// <summary>
+/// Frame handling. Everything here runs on the connection's read loop and must not block.
+/// </summary>
 public sealed partial class AmqpChannel
 {
-    private enum ContentKind : byte { None, Deliver, GetOk, Return }
+    private enum ContentKind : byte
+    {
+        None,
+        Deliver,
+        GetOk,
+        Return,
+    }
 
     // State of the message being assembled from method, header and body frames.
     private ContentKind _contentKind;
@@ -35,19 +42,40 @@ public sealed partial class AmqpChannel
     {
         var r = new WireReader(payload);
         uint method = r.ReadUInt32();
-        if (IsClosed && method is not (Method.ChannelCloseOk or Method.ChannelClose)) return;
+        if (IsClosed && method is not (Method.ChannelCloseOk or Method.ChannelClose))
+            return;
         switch (method)
         {
-            case Method.BasicDeliver: StartDeliver(ref r); break;
-            case Method.BasicAck: _confirms?.Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: true); break;
-            case Method.BasicNack: _confirms?.Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: false); break;
-            case Method.BasicGetOk: StartGetOk(ref r); break;
-            case Method.BasicReturn: StartReturn(ref r); break;
-            case Method.BasicCancel: HandleServerCancel(ref r); break;
-            case Method.ChannelClose: HandleServerClose(ref r); break;
-            case Method.ChannelCloseOk: _closeOk.TrySetResult(); break;
-            case Method.ChannelFlow: _ = ReplyFlowAsync(r.ReadUInt8() != 0); break;
-            default: HandleReply(method, ref r); break;
+            case Method.BasicDeliver:
+                StartDeliver(ref r);
+                break;
+            case Method.BasicAck:
+                _confirms?.Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: true);
+                break;
+            case Method.BasicNack:
+                _confirms?.Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: false);
+                break;
+            case Method.BasicGetOk:
+                StartGetOk(ref r);
+                break;
+            case Method.BasicReturn:
+                StartReturn(ref r);
+                break;
+            case Method.BasicCancel:
+                HandleServerCancel(ref r);
+                break;
+            case Method.ChannelClose:
+                HandleServerClose(ref r);
+                break;
+            case Method.ChannelCloseOk:
+                _closeOk.TrySetResult();
+                break;
+            case Method.ChannelFlow:
+                _ = ReplyFlowAsync(r.ReadUInt8() != 0);
+                break;
+            default:
+                HandleReply(method, ref r);
+                break;
         }
     }
 
@@ -56,11 +84,16 @@ public sealed partial class AmqpChannel
         PendingRpc? pending = Volatile.Read(ref _rpc);
         if (pending is null || !pending.Matches(method))
             throw new AmqpProtocolException(
-                $"Unexpected method {Method.Name(method)} on channel {Id}, waiting for " +
-                (pending is null ? "nothing" : Method.Name(pending.Expected)));
+                $"Unexpected method {Method.Name(method)} on channel {Id}, waiting for "
+                    + (pending is null ? "nothing" : Method.Name(pending.Expected))
+            );
         object? result = method switch
         {
-            Method.QueueDeclareOk => new QueueDeclareResult(r.ReadShortString(), r.ReadUInt32(), r.ReadUInt32()),
+            Method.QueueDeclareOk => new QueueDeclareResult(
+                r.ReadShortString(),
+                r.ReadUInt32(),
+                r.ReadUInt32()
+            ),
             Method.QueuePurgeOk or Method.QueueDeleteOk => r.ReadUInt32(),
             Method.BasicConsumeOk => RegisterConsumer(pending.Consumer!, r.ReadShortString()),
             Method.BasicCancelOk => RemoveConsumer(r.ReadShortString()),
@@ -71,7 +104,8 @@ public sealed partial class AmqpChannel
 
     private AmqpConsumer RegisterConsumer(AmqpConsumer consumer, string tag)
     {
-        // Registered here on the read loop, before the next frame, so deliveries right behind consume-ok aren't lost.
+        // Registered here on the read loop, before the next frame, so deliveries right behind
+        // consume-ok aren't lost.
         consumer.Tag = tag;
         _consumers[tag] = consumer;
         return consumer;
@@ -79,7 +113,8 @@ public sealed partial class AmqpChannel
 
     private object? RemoveConsumer(string tag)
     {
-        if (_consumers.TryRemove(tag, out AmqpConsumer? consumer)) consumer.Complete();
+        if (_consumers.TryRemove(tag, out AmqpConsumer? consumer))
+            consumer.Complete();
         return null;
     }
 
@@ -88,11 +123,19 @@ public sealed partial class AmqpChannel
         string tag = r.ReadShortString();
         bool noWait = (r.ReadUInt8() & 1) != 0;
         if (_consumers.TryRemove(tag, out AmqpConsumer? consumer))
-            consumer.Complete(new ConsumerCancelledException($"Consumer {tag} on queue '{consumer.Queue}' cancelled by the broker"));
+            consumer.Complete(
+                new ConsumerCancelledException(
+                    $"Consumer {tag} on queue '{consumer.Queue}' cancelled by the broker"
+                )
+            );
         if (!noWait)
         {
-            _ = SendIgnoringClosedAsync(Method.BasicCancelOk, WireWriter.ShortStringSize(tag, "tag"), tag,
-                static (ref WireWriter w, in string t) => w.WriteShortString(t));
+            _ = SendIgnoringClosedAsync(
+                Method.BasicCancelOk,
+                WireWriter.ShortStringSize(tag, "tag"),
+                tag,
+                static (ref WireWriter w, in string t) => w.WriteShortString(t)
+            );
         }
     }
 
@@ -109,27 +152,50 @@ public sealed partial class AmqpChannel
 
     private async Task SendCloseOkAndReleaseAsync()
     {
-        await SendIgnoringClosedAsync(Method.ChannelCloseOk, 0, 0, static (ref WireWriter _, in int _) => { })
+        await SendIgnoringClosedAsync(
+                Method.ChannelCloseOk,
+                0,
+                0,
+                static (ref WireWriter _, in int _) => { }
+            )
             .ConfigureAwait(false);
         Connection.ReleaseChannel(this);
     }
 
     private async Task ReplyFlowAsync(bool active)
     {
-        await SendIgnoringClosedAsync(Method.ChannelFlowOk, 1, active,
-            static (ref WireWriter w, in bool a) => w.WriteUInt8(Bits(a))).ConfigureAwait(false);
+        await SendIgnoringClosedAsync(
+                Method.ChannelFlowOk,
+                1,
+                active,
+                static (ref WireWriter w, in bool a) => w.WriteUInt8(Bits(a))
+            )
+            .ConfigureAwait(false);
     }
 
-    private async Task SendIgnoringClosedAsync<TState>(uint method, int size, TState state, ArgsWriter<TState> args)
+    private async Task SendIgnoringClosedAsync<TState>(
+        uint method,
+        int size,
+        TState state,
+        ArgsWriter<TState> args
+    )
     {
         try
         {
-            await Connection.WriteAsync((Id, method, size, state, args), static (output, s) =>
-            {
-                var w = new WireWriter(FrameWriter.BeginMethod(output, s.Id, s.method, s.size));
-                s.args(ref w, s.state);
-                FrameWriter.Finish(output, s.size);
-            }, CancellationToken.None).ConfigureAwait(false);
+            await Connection
+                .WriteAsync(
+                    (Id, method, size, state, args),
+                    static (output, s) =>
+                    {
+                        var w = new WireWriter(
+                            FrameWriter.BeginMethod(output, s.Id, s.method, s.size)
+                        );
+                        s.args(ref w, s.state);
+                        FrameWriter.Finish(output, s.size);
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
         }
         catch (AmqpException)
         {
@@ -169,9 +235,12 @@ public sealed partial class AmqpChannel
 
     internal void HandleHeader(ReadOnlySpan<byte> payload)
     {
-        if (IsClosed) return;
+        if (IsClosed)
+            return;
         if (_contentKind == ContentKind.None)
-            throw new AmqpProtocolException($"Header frame without a content method on channel {Id}");
+            throw new AmqpProtocolException(
+                $"Header frame without a content method on channel {Id}"
+            );
         var r = new WireReader(payload);
         r.ReadUInt16(); // class
         r.ReadUInt16(); // weight
@@ -181,19 +250,22 @@ public sealed partial class AmqpChannel
         _contentProperties = Properties.Decode(ref r);
         _contentBody = bodySize == 0 ? [] : GC.AllocateUninitializedArray<byte>((int)bodySize);
         _contentReceived = 0;
-        if (bodySize == 0) CompleteContent();
+        if (bodySize == 0)
+            CompleteContent();
     }
 
     internal void HandleBody(ReadOnlySequence<byte> payload)
     {
-        if (IsClosed) return;
+        if (IsClosed)
+            return;
         if (_contentKind == ContentKind.None || _contentProperties is null)
             throw new AmqpProtocolException($"Body frame without a header on channel {Id}");
         if (_contentReceived + payload.Length > _contentBody.Length)
             throw new AmqpProtocolException($"Body on channel {Id} is larger than its header said");
         payload.CopyTo(_contentBody.AsSpan(_contentReceived));
         _contentReceived += (int)payload.Length;
-        if (_contentReceived == _contentBody.Length) CompleteContent();
+        if (_contentReceived == _contentBody.Length)
+            CompleteContent();
     }
 
     private void CompleteContent()
@@ -206,28 +278,51 @@ public sealed partial class AmqpChannel
         _contentBody = [];
         switch (kind)
         {
-            case ContentKind.Deliver: Deliver(properties, body); break;
-            case ContentKind.GetOk: CompleteGet(properties, body); break;
-            case ContentKind.Return: RaiseReturned(properties, body); break;
+            case ContentKind.Deliver:
+                Deliver(properties, body);
+                break;
+            case ContentKind.GetOk:
+                CompleteGet(properties, body);
+                break;
+            case ContentKind.Return:
+                RaiseReturned(properties, body);
+                break;
         }
     }
 
     private void Deliver(Properties properties, byte[] body)
     {
         string tag = _contentConsumerTag!;
-        if (!_consumers.TryGetValue(tag, out AmqpConsumer? consumer)) return; // Cancelled meanwhile
-        consumer.Deliver(new Message(this, _contentDeliveryTag, _contentRedelivered, _contentExchange,
-            _contentRoutingKey, properties, body)
-        {
-            ConsumerTag = tag,
-            NoAck = consumer.NoAck,
-        });
+        if (!_consumers.TryGetValue(tag, out AmqpConsumer? consumer))
+            return; // Cancelled meanwhile
+        consumer.Deliver(
+            new Message(
+                this,
+                _contentDeliveryTag,
+                _contentRedelivered,
+                _contentExchange,
+                _contentRoutingKey,
+                properties,
+                body
+            )
+            {
+                ConsumerTag = tag,
+                NoAck = consumer.NoAck,
+            }
+        );
     }
 
     private void CompleteGet(Properties properties, byte[] body)
     {
-        var message = new Message(this, _contentDeliveryTag, _contentRedelivered, _contentExchange,
-            _contentRoutingKey, properties, body)
+        var message = new Message(
+            this,
+            _contentDeliveryTag,
+            _contentRedelivered,
+            _contentExchange,
+            _contentRoutingKey,
+            properties,
+            body
+        )
         {
             MessageCount = _contentMessageCount,
         };
@@ -240,26 +335,43 @@ public sealed partial class AmqpChannel
     private void RaiseReturned(Properties properties, byte[] body)
     {
         Action<ReturnedMessage>? handler = MessageReturned;
-        if (handler is null) return;
-        var returned = new ReturnedMessage(_contentReplyCode, _contentReplyText, _contentExchange,
-            _contentRoutingKey, properties, body);
+        if (handler is null)
+            return;
+        var returned = new ReturnedMessage(
+            _contentReplyCode,
+            _contentReplyText,
+            _contentExchange,
+            _contentRoutingKey,
+            properties,
+            body
+        );
         ThreadPool.QueueUserWorkItem(static s => s.handler(s.returned), (handler, returned), false);
     }
 
     internal void OnConnectionClosed(Exception reason) => OnClosed(AmqpConnection.Closed(reason));
 
-    /// <summary>Marks the channel closed and fails everything waiting on it. Returns false if it was already closed.</summary>
+    /// <summary>
+    /// Marks the channel closed and fails everything waiting on it. Returns false if it was already
+    /// closed.
+    /// </summary>
     private bool OnClosed(Exception reason)
     {
-        if (Interlocked.CompareExchange(ref _closeReason, reason, null) is not null) return false;
+        if (Interlocked.CompareExchange(ref _closeReason, reason, null) is not null)
+            return false;
         _rpc?.Result.TrySetException(ClosedError(reason));
         _confirms?.Close(reason);
-        foreach (AmqpConsumer consumer in _consumers.Values) consumer.Complete(ClosedError(reason));
+        foreach (AmqpConsumer consumer in _consumers.Values)
+            consumer.Complete(ClosedError(reason));
         _consumers.Clear();
-        if (Connection.IsClosed) _closeOk.TrySetResult();
+        if (Connection.IsClosed)
+            _closeOk.TrySetResult();
         Action<AmqpChannel, Exception>? handler = Closed;
         if (handler is not null)
-            ThreadPool.QueueUserWorkItem(static s => s.handler(s.channel, s.reason), (handler, channel: this, reason), false);
+            ThreadPool.QueueUserWorkItem(
+                static s => s.handler(s.channel, s.reason),
+                (handler, channel: this, reason),
+                false
+            );
         return true;
     }
 }

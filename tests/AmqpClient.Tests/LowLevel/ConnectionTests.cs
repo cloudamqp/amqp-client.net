@@ -15,7 +15,8 @@ public class ConnectionTests : LowLevelTest
         Assert.Equal("LavinMQ", conn.ServerProperties["product"]);
         Assert.IsType<string>(conn.ServerProperties["version"]);
         var capabilities = Assert.IsType<Dictionary<string, object?>>(
-            conn.ServerProperties["capabilities"]);
+            conn.ServerProperties["capabilities"]
+        );
         Assert.Equal(true, capabilities["publisher_confirms"]);
         Assert.Equal(131_072, conn.FrameMax);
         Assert.InRange(conn.ChannelMax, 1, 2048);
@@ -28,8 +29,9 @@ public class ConnectionTests : LowLevelTest
     {
         ConnectionOptions options = Options with { Password = "wrong-password" };
 
-        var e = await Assert.ThrowsAsync<ConnectionClosedException>(
-            () => AmqpConnection.ConnectAsync(options, Ct));
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync(options, Ct)
+        );
 
         Assert.Equal(403, e.ReplyCode);
     }
@@ -39,8 +41,9 @@ public class ConnectionTests : LowLevelTest
     {
         ConnectionOptions options = Options with { VirtualHost = Broker.Name("vhost") };
 
-        var e = await Assert.ThrowsAsync<ConnectionClosedException>(
-            () => AmqpConnection.ConnectAsync(options, Ct));
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync(options, Ct)
+        );
 
         Assert.NotEqual(0, e.ReplyCode);
     }
@@ -54,9 +57,9 @@ public class ConnectionTests : LowLevelTest
         listener.Stop();
         var sw = Stopwatch.StartNew();
 
-        await Assert.ThrowsAsync<SocketException>(
-            () => AmqpConnection.ConnectAsync(Options with { Host = "127.0.0.1", Port = port },
-                Ct));
+        await Assert.ThrowsAsync<SocketException>(() =>
+            AmqpConnection.ConnectAsync(Options with { Host = "127.0.0.1", Port = port }, Ct)
+        );
 
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Took {sw.Elapsed}");
     }
@@ -69,7 +72,9 @@ public class ConnectionTests : LowLevelTest
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         ConnectionOptions options = Options with
         {
-            Host = "127.0.0.1", Port = port, ConnectTimeout = TimeSpan.FromMilliseconds(500),
+            Host = "127.0.0.1",
+            Port = port,
+            ConnectTimeout = TimeSpan.FromMilliseconds(500),
         };
         var sw = Stopwatch.StartNew();
 
@@ -87,9 +92,9 @@ public class ConnectionTests : LowLevelTest
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         cts.CancelAfter(300);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => AmqpConnection.ConnectAsync(Options with { Host = "127.0.0.1", Port = port },
-                cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            AmqpConnection.ConnectAsync(Options with { Host = "127.0.0.1", Port = port }, cts.Token)
+        );
     }
 
     [Fact]
@@ -100,8 +105,10 @@ public class ConnectionTests : LowLevelTest
         await ConnectAsync(Options with { ConnectionName = name });
 
         var conn = await Management.WaitForConnectionAsync(name, Ct);
-        Assert.Equal("CloudAMQP.AmqpClient",
-            conn.GetProperty("client_properties").GetProperty("product").GetString());
+        Assert.Equal(
+            "CloudAMQP.AmqpClient",
+            conn.GetProperty("client_properties").GetProperty("product").GetString()
+        );
     }
 
     [Fact]
@@ -126,8 +133,13 @@ public class ConnectionTests : LowLevelTest
         string name = Broker.Name("heartbeat");
         AmqpConnection brokerDefault = await ConnectAsync(Options with { Heartbeat = null });
 
-        AmqpConnection low = await ConnectAsync(Options with { Heartbeat = 7,
-            ConnectionName = name });
+        AmqpConnection low = await ConnectAsync(
+            Options with
+            {
+                Heartbeat = 7,
+                ConnectionName = name,
+            }
+        );
         AmqpConnection high = await ConnectAsync(Options with { Heartbeat = ushort.MaxValue });
 
         Assert.Equal(7, low.Heartbeat);
@@ -149,8 +161,9 @@ public class ConnectionTests : LowLevelTest
         var e = await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
         Assert.Equal(320, e.ReplyCode);
         Assert.True(conn.IsClosed);
-        var chError = await Assert.ThrowsAsync<ConnectionClosedException>(
-            () => ch.QueueDeclareAsync("", false, true, true, cancellationToken: Ct));
+        var chError = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            ch.QueueDeclareAsync("", false, true, true, cancellationToken: Ct)
+        );
         Assert.Equal(320, chError.ReplyCode);
     }
 
@@ -168,8 +181,9 @@ public class ConnectionTests : LowLevelTest
         Assert.True(conn.Completion.IsCompletedSuccessfully);
         Assert.True(ch.IsClosed);
         await Assert.ThrowsAsync<ConnectionClosedException>(() => conn.OpenChannelAsync(Ct));
-        await Assert.ThrowsAsync<ConnectionClosedException>(
-            () => ch.BasicPublishAsync("x"u8.ToArray(), "", "q", cancellationToken: Ct).AsTask());
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            ch.BasicPublishAsync("x"u8.ToArray(), "", "q", cancellationToken: Ct).AsTask()
+        );
     }
 
     [Fact]
@@ -198,8 +212,9 @@ public class ConnectionTests : LowLevelTest
     {
         AmqpConnection conn = await ConnectAsync();
 
-        Exception? error = await Record.ExceptionAsync(
-            () => conn.UpdateSecretAsync("guest", "refresh", Ct).WaitAsync(Timeout, Ct));
+        Exception? error = await Record.ExceptionAsync(() =>
+            conn.UpdateSecretAsync("guest", "refresh", Ct).WaitAsync(Timeout, Ct)
+        );
 
         if (error is null)
         {

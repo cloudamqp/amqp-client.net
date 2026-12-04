@@ -16,13 +16,20 @@ public sealed class Subscription : IAsyncDisposable
     private readonly SubscribeOptions _options;
     private readonly Func<Message, Task>? _handler;
     private readonly CancellationTokenSource _stop = new();
-    private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _completion = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private readonly object _lock = new();
     private TaskCompletionSource<AmqpConsumer> _current = NewCurrent();
     private Task _workers = Task.CompletedTask;
     private int _stopped;
 
-    internal Subscription(AmqpClient client, AmqpQueue queue, Func<Message, Task>? handler, SubscribeOptions options)
+    internal Subscription(
+        AmqpClient client,
+        AmqpQueue queue,
+        Func<Message, Task>? handler,
+        SubscribeOptions options
+    )
     {
         _client = client;
         Queue = queue;
@@ -34,13 +41,17 @@ public sealed class Subscription : IAsyncDisposable
     public AmqpQueue Queue { get; }
 
     /// <summary>Consumer tag of the current consumer, or null while disconnected.</summary>
-    public string? ConsumerTag => _current.Task.IsCompletedSuccessfully ? _current.Task.Result.Tag : null;
+    public string? ConsumerTag =>
+        _current.Task.IsCompletedSuccessfully ? _current.Task.Result.Tag : null;
 
-    /// <summary>True after <see cref="CancelAsync"/>, or when the broker cancelled the consumer.</summary>
+    /// <summary>
+    /// True after <see cref="CancelAsync"/>, or when the broker cancelled the consumer.
+    /// </summary>
     public bool IsStopped => Volatile.Read(ref _stopped) == 1;
 
     /// <summary>
-    /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/> if the broker
+    /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/>
+    /// if the broker
     /// cancelled it, for example because the queue was deleted.
     /// </summary>
     public Task Completion => _completion.Task;
@@ -50,42 +61,65 @@ public sealed class Subscription : IAsyncDisposable
 
     internal void StartWorkers()
     {
-        if (_handler is null) return;
+        if (_handler is null)
+            return;
         var workers = new Task[Math.Max(1, _options.Workers)];
-        for (int i = 0; i < workers.Length; i++) workers[i] = Task.Run(WorkerAsync);
+        for (int i = 0; i < workers.Length; i++)
+            workers[i] = Task.Run(WorkerAsync);
         _workers = Task.WhenAll(workers);
     }
 
     /// <summary>Starts consuming on <paramref name="connection"/>, on a new channel.</summary>
     internal async Task ResumeAsync(AmqpConnection connection, CancellationToken cancellationToken)
     {
-        AmqpChannel channel = await connection.OpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        AmqpChannel channel = await connection
+            .OpenChannelAsync(cancellationToken)
+            .ConfigureAwait(false);
         try
         {
-            await channel.BasicQosAsync(_options.Prefetch, cancellationToken: cancellationToken).ConfigureAwait(false);
-            AmqpConsumer consumer = await channel.BasicConsumeAsync(Queue.Name, _options.NoAck, _options.Exclusive,
-                _options.ConsumerTag, _options.Arguments, cancellationToken).ConfigureAwait(false);
+            await channel
+                .BasicQosAsync(_options.Prefetch, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            AmqpConsumer consumer = await channel
+                .BasicConsumeAsync(
+                    Queue.Name,
+                    _options.NoAck,
+                    _options.Exclusive,
+                    _options.ConsumerTag,
+                    _options.Arguments,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
             lock (_lock)
             {
-                if (_current.Task.IsCompleted) _current = NewCurrent();
+                if (_current.Task.IsCompleted)
+                    _current = NewCurrent();
                 _current.SetResult(consumer);
             }
         }
         catch (Exception e)
         {
             await channel.DisposeAsync().ConfigureAwait(false);
-            if (e is ChannelClosedException) Stop(e); // The queue is gone or locked; retrying won't help
+            if (e is ChannelClosedException)
+                Stop(e); // The queue is gone or locked; retrying won't help
             throw;
         }
     }
 
-    /// <summary>Waits for a consumer other than <paramref name="ended"/>. Null when the subscription is stopped.</summary>
+    /// <summary>
+    /// Waits for a consumer other than <paramref name="ended"/>. Null when the subscription is
+    /// stopped.
+    /// </summary>
     private async Task<AmqpConsumer?> NextConsumerAsync(AmqpConsumer? ended)
     {
         Task<AmqpConsumer> next;
         lock (_lock)
         {
-            if (ended is not null && _current.Task.IsCompletedSuccessfully && _current.Task.Result == ended)
+            if (
+                ended is not null
+                && _current.Task.IsCompletedSuccessfully
+                && _current.Task.Result == ended
+            )
                 _current = NewCurrent();
             next = _current.Task;
         }
@@ -108,24 +142,32 @@ public sealed class Subscription : IAsyncDisposable
             {
                 while (await consumer.Reader.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    // After a stop, leave buffered messages unacked so closing the channel requeues them.
+                    // After a stop, leave buffered messages unacked so closing the channel requeues
+                    // them.
                     while (!IsStopped && consumer.Reader.TryRead(out Message? message))
                         await HandleAsync(message).ConfigureAwait(false);
-                    if (IsStopped) return;
+                    if (IsStopped)
+                        return;
                 }
             }
             catch (AmqpException e)
             {
-                if (OnConsumerEnded(e)) return;
+                if (OnConsumerEnded(e))
+                    return;
             }
-            if (IsStopped) return;
+            if (IsStopped)
+                return;
         }
     }
 
-    /// <summary>Returns true if the subscription is over. Connection and channel errors wait for a reconnect.</summary>
+    /// <summary>
+    /// Returns true if the subscription is over. Connection and channel errors wait for a
+    /// reconnect.
+    /// </summary>
     private bool OnConsumerEnded(AmqpException error)
     {
-        if (error is not ConsumerCancelledException) return IsStopped;
+        if (error is not ConsumerCancelledException)
+            return IsStopped;
         Log.SubscriptionCancelled(_client.Logger, Queue.Name, error.Message);
         Stop(error);
         return true;
@@ -177,25 +219,45 @@ public sealed class Subscription : IAsyncDisposable
         }
     }
 
-    /// <summary>Reads decoded messages across reconnects. Used by <see cref="AmqpQueue.ConsumeAsync"/>.</summary>
-    internal async IAsyncEnumerable<Message> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads decoded messages across reconnects. Used by <see cref="AmqpQueue.ConsumeAsync"/>.
+    /// </summary>
+    internal async IAsyncEnumerable<Message> ReadAllAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
     {
         AmqpConsumer? consumer = null;
-        while ((consumer = await NextConsumerAsync(consumer).WaitAsync(cancellationToken).ConfigureAwait(false)) is not null)
+        while (
+            (
+                consumer = await NextConsumerAsync(consumer)
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false)
+            )
+                is not null
+        )
         {
             while (true)
             {
                 Message? message = null;
                 try
                 {
-                    if (!await consumer.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false)) break;
-                    if (!consumer.Reader.TryRead(out message)) continue;
-                    await _client.Codecs.DecodeAsync(message, cancellationToken).ConfigureAwait(false);
+                    if (
+                        !await consumer
+                            .Reader.WaitToReadAsync(cancellationToken)
+                            .ConfigureAwait(false)
+                    )
+                        break;
+                    if (!consumer.Reader.TryRead(out message))
+                        continue;
+                    await _client
+                        .Codecs.DecodeAsync(message, cancellationToken)
+                        .ConfigureAwait(false);
                 }
                 catch (MessageDecodeException e)
                 {
                     Report(message!, e);
-                    await SettleAsync(message!.RejectAsync(requeue: false, CancellationToken.None)).ConfigureAwait(false);
+                    await SettleAsync(message!.RejectAsync(requeue: false, CancellationToken.None))
+                        .ConfigureAwait(false);
                     continue;
                 }
                 catch (AmqpException e)
@@ -205,7 +267,8 @@ public sealed class Subscription : IAsyncDisposable
                         OnConsumerEnded(e);
                         throw;
                     }
-                    if (OnConsumerEnded(e)) yield break;
+                    if (OnConsumerEnded(e))
+                        yield break;
                     break;
                 }
                 yield return message;
@@ -213,7 +276,9 @@ public sealed class Subscription : IAsyncDisposable
         }
     }
 
-    /// <summary>Cancels the consumer, waits for running handlers, then closes the channel.</summary>
+    /// <summary>
+    /// Cancels the consumer, waits for running handlers, then closes the channel.
+    /// </summary>
     public async Task CancelAsync()
     {
         Task<AmqpConsumer> current = _current.Task;
@@ -233,7 +298,8 @@ public sealed class Subscription : IAsyncDisposable
 
     internal void Stop(Exception? error)
     {
-        if (Interlocked.Exchange(ref _stopped, 1) == 1) return;
+        if (Interlocked.Exchange(ref _stopped, 1) == 1)
+            return;
         _client.Unregister(this);
         _stop.Cancel(); // Wakes workers waiting for a reconnect; running handlers finish first
         _ = FinishAsync(error);
@@ -250,8 +316,10 @@ public sealed class Subscription : IAsyncDisposable
         }
         finally
         {
-            if (error is null) _completion.TrySetResult();
-            else _completion.TrySetException(error);
+            if (error is null)
+                _completion.TrySetResult();
+            else
+                _completion.TrySetException(error);
         }
     }
 }

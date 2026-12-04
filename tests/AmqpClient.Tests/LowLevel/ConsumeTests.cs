@@ -33,7 +33,8 @@ public class ConsumeTests : LowLevelTest
 
         AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
         var held = new List<Message>();
-        for (int i = 0; i < 5; i++) held.Add(await consumer.Reader.ReadAsync(Ct));
+        for (int i = 0; i < 5; i++)
+            held.Add(await consumer.Reader.ReadAsync(Ct));
         await Task.Delay(300, Ct);
 
         Assert.False(consumer.Reader.TryRead(out _));
@@ -76,10 +77,12 @@ public class ConsumeTests : LowLevelTest
         string queue = await TempQueueAsync(ch);
         await FillAsync(ch, queue, 2);
 
-        await (await ch.BasicGetAsync(queue,
-            cancellationToken: Ct))!.NackAsync(cancellationToken: Ct);
-        await (await ch.BasicGetAsync(queue,
-            cancellationToken: Ct))!.RejectAsync(cancellationToken: Ct);
+        await (await ch.BasicGetAsync(queue, cancellationToken: Ct))!.NackAsync(
+            cancellationToken: Ct
+        );
+        await (await ch.BasicGetAsync(queue, cancellationToken: Ct))!.RejectAsync(
+            cancellationToken: Ct
+        );
 
         Assert.Null(await ch.BasicGetAsync(queue, cancellationToken: Ct));
         await ch.BasicRecoverAsync(cancellationToken: Ct);
@@ -94,7 +97,8 @@ public class ConsumeTests : LowLevelTest
         await FillAsync(ch, queue, 10);
         AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
         Message last = null!;
-        for (int i = 0; i < 10; i++) last = await consumer.Reader.ReadAsync(Ct);
+        for (int i = 0; i < 10; i++)
+            last = await consumer.Reader.ReadAsync(Ct);
 
         await ch.BasicAckAsync(last.DeliveryTag, multiple: true, Ct);
         await consumer.CancelAsync(Ct);
@@ -110,8 +114,11 @@ public class ConsumeTests : LowLevelTest
         string queue = await TempQueueAsync(ch);
         await FillAsync(ch, queue, 3);
 
-        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, noAck: true,
-            cancellationToken: Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
         for (int i = 0; i < 3; i++)
         {
             Message msg = await consumer.Reader.ReadAsync(Ct);
@@ -131,25 +138,34 @@ public class ConsumeTests : LowLevelTest
         AmqpChannel ch = await OpenChannelAsync();
         string queue = await TempQueueAsync(ch);
         await FillAsync(ch, queue, 3);
-        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, consumerTag: "my-tag",
-            cancellationToken: Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            consumerTag: "my-tag",
+            cancellationToken: Ct
+        );
         Assert.Equal("my-tag", consumer.Tag);
         int read = 0;
-        Task reading = Task.Run(async () =>
-        {
-            await foreach (Message msg in consumer.ReadAllAsync(Ct))
+        Task reading = Task.Run(
+            async () =>
             {
-                await msg.AckAsync(Ct);
-                if (++read == 3) await ch.BasicCancelAsync(consumer.Tag, Ct);
-            }
-        }, Ct);
+                await foreach (Message msg in consumer.ReadAllAsync(Ct))
+                {
+                    await msg.AckAsync(Ct);
+                    if (++read == 3)
+                        await ch.BasicCancelAsync(consumer.Tag, Ct);
+                }
+            },
+            Ct
+        );
 
         await Within(reading);
 
         Assert.Equal(3, read);
         await Within(consumer.Completion);
-        Assert.Equal(0u, (await ch.QueueDeclareAsync(queue, passive: true,
-            cancellationToken: Ct)).ConsumerCount);
+        Assert.Equal(
+            0u,
+            (await ch.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct)).ConsumerCount
+        );
         await consumer.DisposeAsync();
     }
 

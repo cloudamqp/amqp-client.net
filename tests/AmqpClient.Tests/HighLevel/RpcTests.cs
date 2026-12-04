@@ -14,11 +14,19 @@ public class RpcTests
         await using var names = new Names();
         string queue = names.Queue("rpc");
         await using var server = await Clients.StartAsync();
-        await server.RpcServerAsync<Request, Response>(queue,
-            r => Task.FromResult(new Response(r!.Value * 2, $"got {r.Value}")), cancellationToken: Wait.Ct);
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            r => Task.FromResult(new Response(r!.Value * 2, $"got {r.Value}")),
+            cancellationToken: Wait.Ct
+        );
         await using var client = await Clients.StartAsync();
 
-        Message reply = await client.RpcCallAsync(queue, new Request(21), Wait.Timeout, cancellationToken: Wait.Ct);
+        Message reply = await client.RpcCallAsync(
+            queue,
+            new Request(21),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
 
         Assert.Equal(new Response(42, "got 21"), reply.Parse<Response>());
         Assert.Equal("application/json", reply.Properties.ContentType);
@@ -30,18 +38,35 @@ public class RpcTests
         await using var names = new Names();
         string queue = names.Queue("rpc-many");
         await using var server = await Clients.StartAsync();
-        await server.RpcServerAsync<Request, Response>(queue, async r =>
-        {
-            await Task.Delay(Random.Shared.Next(5), Wait.Ct);
-            return new Response(r!.Value * 2, "");
-        }, new SubscribeOptions { Workers = 8, Prefetch = 50, RequeueOnReject = false }, cancellationToken: Wait.Ct);
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            async r =>
+            {
+                await Task.Delay(Random.Shared.Next(5), Wait.Ct);
+                return new Response(r!.Value * 2, "");
+            },
+            new SubscribeOptions
+            {
+                Workers = 8,
+                Prefetch = 50,
+                RequeueOnReject = false,
+            },
+            cancellationToken: Wait.Ct
+        );
         await using var client = await Clients.StartAsync();
 
-        var calls = Enumerable.Range(0, 200).Select(async i =>
-        {
-            Message reply = await client.RpcCallAsync(queue, new Request(i), Wait.Timeout, cancellationToken: Wait.Ct);
-            return (i, reply.Parse<Response>()!.Doubled);
-        });
+        var calls = Enumerable
+            .Range(0, 200)
+            .Select(async i =>
+            {
+                Message reply = await client.RpcCallAsync(
+                    queue,
+                    new Request(i),
+                    Wait.Timeout,
+                    cancellationToken: Wait.Ct
+                );
+                return (i, reply.Parse<Response>()!.Doubled);
+            });
         var results = await Task.WhenAll(calls).WaitAsync(TimeSpan.FromSeconds(15), Wait.Ct);
 
         Assert.All(results, r => Assert.Equal(r.i * 2, r.Doubled));
@@ -54,7 +79,13 @@ public class RpcTests
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
         await Assert.ThrowsAsync<TimeoutException>(() =>
-            client.RpcCallAsync(queue.Name, new Request(1), TimeSpan.FromMilliseconds(200), cancellationToken: Wait.Ct));
+            client.RpcCallAsync(
+                queue.Name,
+                new Request(1),
+                TimeSpan.FromMilliseconds(200),
+                cancellationToken: Wait.Ct
+            )
+        );
 
         var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
         Assert.Equal((byte)1, request.Properties.DeliveryMode);
@@ -63,24 +94,37 @@ public class RpcTests
     }
 
     [Fact]
-    public async Task A_throwing_server_handler_makes_the_caller_time_out_and_the_request_is_not_requeued()
+    public async Task A_throwing_server_handler_makes_the_caller_time_out()
     {
         await using var names = new Names();
         string queue = names.Queue("rpc-throws");
         int calls = 0;
         await using var server = await Clients.StartAsync();
-        await server.RpcServerAsync<Request, Response>(queue, _ =>
-        {
-            Interlocked.Increment(ref calls);
-            throw new InvalidOperationException("handler failed");
-        }, cancellationToken: Wait.Ct);
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            _ =>
+            {
+                Interlocked.Increment(ref calls);
+                throw new InvalidOperationException("handler failed");
+            },
+            cancellationToken: Wait.Ct
+        );
         await using var client = await Clients.StartAsync();
 
         await Assert.ThrowsAsync<TimeoutException>(() =>
-            client.RpcCallAsync(queue, new Request(1), TimeSpan.FromMilliseconds(500), cancellationToken: Wait.Ct));
+            client.RpcCallAsync(
+                queue,
+                new Request(1),
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken: Wait.Ct
+            )
+        );
 
-        await Wait.UntilAsync(async () => (await Mgmt.QueueAsync(queue))!.Value.GetProperty("messages").GetInt32() == 0,
-            "the rejected request to leave the queue");
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(queue))!.Value.GetProperty("messages").GetInt32() == 0,
+            "the rejected request to leave the queue"
+        );
         await Task.Delay(200, Wait.Ct);
         Assert.Equal(1, Volatile.Read(ref calls));
     }
@@ -91,17 +135,34 @@ public class RpcTests
         await using var names = new Names();
         string queue = names.Queue("rpc-late");
         await using var server = await Clients.StartAsync();
-        await server.RpcServerAsync<Request, Response>(queue, async r =>
-        {
-            if (r!.Value == 0) await Task.Delay(500, Wait.Ct);
-            return new Response(r.Value, "");
-        }, new SubscribeOptions { Workers = 2, RequeueOnReject = false }, cancellationToken: Wait.Ct);
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            async r =>
+            {
+                if (r!.Value == 0)
+                    await Task.Delay(500, Wait.Ct);
+                return new Response(r.Value, "");
+            },
+            new SubscribeOptions { Workers = 2, RequeueOnReject = false },
+            cancellationToken: Wait.Ct
+        );
         await using var client = await Clients.StartAsync();
 
         await Assert.ThrowsAsync<TimeoutException>(() =>
-            client.RpcCallAsync(queue, new Request(0), TimeSpan.FromMilliseconds(100), cancellationToken: Wait.Ct));
+            client.RpcCallAsync(
+                queue,
+                new Request(0),
+                TimeSpan.FromMilliseconds(100),
+                cancellationToken: Wait.Ct
+            )
+        );
         await Task.Delay(600, Wait.Ct);
-        Message reply = await client.RpcCallAsync(queue, new Request(5), Wait.Timeout, cancellationToken: Wait.Ct);
+        Message reply = await client.RpcCallAsync(
+            queue,
+            new Request(5),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
 
         Assert.Equal(5, reply.Parse<Response>()!.Doubled);
     }
@@ -112,7 +173,11 @@ public class RpcTests
         await using var names = new Names();
         string queue = names.Queue("rpc-props");
         await using var server = await Clients.StartAsync();
-        await server.RpcServerAsync<string, string>(queue, s => Task.FromResult(s + "!"), cancellationToken: Wait.Ct);
+        await server.RpcServerAsync<string, string>(
+            queue,
+            s => Task.FromResult(s + "!"),
+            cancellationToken: Wait.Ct
+        );
         await using var client = await Clients.StartAsync();
         var props = new Properties { AppId = "app" };
 

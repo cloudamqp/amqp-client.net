@@ -1,27 +1,32 @@
 using System.Collections.Concurrent;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
 
 public class SubscribeTests
 {
-    private static async Task<(AmqpQueue Queue, AmqpQueue DeadLetters)> DeadLetteredQueueAsync(AmqpClient client)
+    private static async Task<(AmqpQueue Queue, AmqpQueue DeadLetters)> DeadLetteredQueueAsync(
+        AmqpClient client
+    )
     {
         var dlq = await client.TempQueueAsync();
-        var queue = await client.TempQueueAsync(new Dictionary<string, object?>
-        {
-            ["x-dead-letter-exchange"] = "",
-            ["x-dead-letter-routing-key"] = dlq.Name,
-        });
+        var queue = await client.TempQueueAsync(
+            new Dictionary<string, object?>
+            {
+                ["x-dead-letter-exchange"] = "",
+                ["x-dead-letter-routing-key"] = dlq.Name,
+            }
+        );
         return (queue, dlq);
     }
 
     private static async Task<Message> GetEventuallyAsync(AmqpQueue queue)
     {
         Message? message = null;
-        await Wait.UntilAsync(async () => (message = await queue.GetAsync(noAck: true, Wait.Ct)) is not null,
-            $"a message on {queue.Name}");
+        await Wait.UntilAsync(
+            async () => (message = await queue.GetAsync(noAck: true, Wait.Ct)) is not null,
+            $"a message on {queue.Name}"
+        );
         return message!;
     }
 
@@ -31,11 +36,14 @@ public class SubscribeTests
         await using var client = await Clients.StartAsync();
         var queue = await client.TempQueueAsync();
         var handled = Wait.Signal<Message>();
-        var subscription = await queue.SubscribeAsync(m =>
-        {
-            handled.TrySetResult(m);
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            m =>
+            {
+                handled.TrySetResult(m);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
 
         await queue.PublishAsync("hi", cancellationToken: Wait.Ct);
         var message = await Wait.For(handled.Task);
@@ -55,13 +63,19 @@ public class SubscribeTests
         var seen = new ConcurrentQueue<(string Body, bool Redelivered)>();
         var errors = new ConcurrentQueue<Exception>();
         var second = Wait.Signal();
-        await queue.SubscribeAsync(m =>
-        {
-            seen.Enqueue((m.BodyString, m.Redelivered));
-            if (m.BodyString == "second") second.TrySetResult();
-            if (m.BodyString == "first" && !m.Redelivered) throw new InvalidOperationException("fail once");
-            return Task.CompletedTask;
-        }, new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) }, Wait.Ct);
+        await queue.SubscribeAsync(
+            m =>
+            {
+                seen.Enqueue((m.BodyString, m.Redelivered));
+                if (m.BodyString == "second")
+                    second.TrySetResult();
+                if (m.BodyString == "first" && !m.Redelivered)
+                    throw new InvalidOperationException("fail once");
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            Wait.Ct
+        );
 
         await queue.PublishAsync("first", cancellationToken: Wait.Ct);
         await Wait.UntilAsync(() => seen.Count >= 2, "the redelivery");
@@ -78,11 +92,15 @@ public class SubscribeTests
         await using var client = await Clients.StartAsync();
         var (queue, dlq) = await DeadLetteredQueueAsync(client);
         int calls = 0;
-        await queue.SubscribeAsync(_ =>
-        {
-            Interlocked.Increment(ref calls);
-            throw new InvalidOperationException("poison");
-        }, new SubscribeOptions { RequeueOnReject = false }, Wait.Ct);
+        await queue.SubscribeAsync(
+            _ =>
+            {
+                Interlocked.Increment(ref calls);
+                throw new InvalidOperationException("poison");
+            },
+            new SubscribeOptions { RequeueOnReject = false },
+            Wait.Ct
+        );
 
         await queue.PublishAsync("poison", cancellationToken: Wait.Ct);
 
@@ -97,12 +115,18 @@ public class SubscribeTests
         var (queue, dlq) = await DeadLetteredQueueAsync(client);
         var done = new ConcurrentQueue<string>();
         var errors = new ConcurrentQueue<Exception>();
-        var subscription = await queue.SubscribeAsync(async m =>
-        {
-            if (m.BodyString == "reject") await m.RejectAsync(requeue: false);
-            else await m.AckAsync();
-            done.Enqueue(m.BodyString);
-        }, new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) }, Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                if (m.BodyString == "reject")
+                    await m.RejectAsync(requeue: false);
+                else
+                    await m.AckAsync();
+                done.Enqueue(m.BodyString);
+            },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            Wait.Ct
+        );
 
         foreach (string body in new[] { "ack", "reject", "ack again" })
             await queue.PublishAsync(body, cancellationToken: Wait.Ct);
@@ -122,13 +146,19 @@ public class SubscribeTests
         var queue = await client.TempQueueAsync();
         int running = 0;
         var allRunning = Wait.Signal();
-        await queue.SubscribeAsync(async _ =>
-        {
-            if (Interlocked.Increment(ref running) == Workers) allRunning.TrySetResult();
-            await allRunning.Task.WaitAsync(Wait.Timeout, Wait.Ct);
-        }, new SubscribeOptions { Workers = Workers }, Wait.Ct);
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                if (Interlocked.Increment(ref running) == Workers)
+                    allRunning.TrySetResult();
+                await allRunning.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            new SubscribeOptions { Workers = Workers },
+            Wait.Ct
+        );
 
-        for (int i = 0; i < Workers; i++) await queue.PublishAsync(i, cancellationToken: Wait.Ct);
+        for (int i = 0; i < Workers; i++)
+            await queue.PublishAsync(i, cancellationToken: Wait.Ct);
 
         await Wait.For(allRunning.Task);
     }
@@ -140,13 +170,18 @@ public class SubscribeTests
         var queue = await client.TempQueueAsync();
         int started = 0;
         var release = Wait.Signal();
-        var subscription = await queue.SubscribeAsync(async _ =>
-        {
-            Interlocked.Increment(ref started);
-            await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
-        }, new SubscribeOptions { Prefetch = 3, Workers = 10 }, Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                Interlocked.Increment(ref started);
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            new SubscribeOptions { Prefetch = 3, Workers = 10 },
+            Wait.Ct
+        );
 
-        for (int i = 0; i < 10; i++) await queue.PublishAsync(i, cancellationToken: Wait.Ct);
+        for (int i = 0; i < 10; i++)
+            await queue.PublishAsync(i, cancellationToken: Wait.Ct);
         await Wait.UntilAsync(() => Volatile.Read(ref started) == 3, "three running handlers");
         await Task.Delay(300, Wait.Ct);
         Assert.Equal(3, Volatile.Read(ref started));
@@ -163,11 +198,15 @@ public class SubscribeTests
         var queue = await client.TempQueueAsync();
         var reported = Wait.Signal<(Message, Exception)>();
         var boom = new InvalidOperationException("boom");
-        await queue.SubscribeAsync(_ => throw boom, new SubscribeOptions
-        {
-            RequeueOnReject = false,
-            OnError = (m, e) => reported.TrySetResult((m, e)),
-        }, Wait.Ct);
+        await queue.SubscribeAsync(
+            _ => throw boom,
+            new SubscribeOptions
+            {
+                RequeueOnReject = false,
+                OnError = (m, e) => reported.TrySetResult((m, e)),
+            },
+            Wait.Ct
+        );
 
         await queue.PublishAsync("bad", cancellationToken: Wait.Ct);
         var (message, error) = await Wait.For(reported.Task);
@@ -177,23 +216,33 @@ public class SubscribeTests
     }
 
     [Fact]
-    public async Task CancelAsync_waits_for_the_running_handler_and_returns_unhandled_messages_to_the_queue()
+    public async Task CancelAsync_waits_for_the_running_handler_and_requeues_the_rest()
     {
         await using var client = await Clients.StartAsync();
         var queue = await client.TempQueueAsync();
         int calls = 0;
         var running = Wait.Signal();
         var release = Wait.Signal();
-        var subscription = await queue.SubscribeAsync(async _ =>
-        {
-            Interlocked.Increment(ref calls);
-            running.TrySetResult();
-            await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
-        }, new SubscribeOptions { Prefetch = 10 }, Wait.Ct);
-        for (int i = 0; i < 5; i++) await queue.PublishAsync(i, cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                Interlocked.Increment(ref calls);
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            new SubscribeOptions { Prefetch = 10 },
+            Wait.Ct
+        );
+        for (int i = 0; i < 5; i++)
+            await queue.PublishAsync(i, cancellationToken: Wait.Ct);
         await Wait.For(running.Task);
-        await Wait.UntilAsync(async () => (await Mgmt.QueueAsync(queue.Name))!.Value
-            .GetProperty("messages_unacknowledged").GetInt32() == 5, "five unacked messages");
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(queue.Name))!
+                    .Value.GetProperty("messages_unacknowledged")
+                    .GetInt32() == 5,
+            "five unacked messages"
+        );
 
         Task cancel = subscription.CancelAsync();
         await Task.Delay(100, Wait.Ct);
@@ -212,13 +261,21 @@ public class SubscribeTests
     {
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
-        var queue = await client.QueueAsync(names.Queue("broker-cancel"), cancellationToken: Wait.Ct);
-        var subscription = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+        var queue = await client.QueueAsync(
+            names.Queue("broker-cancel"),
+            cancellationToken: Wait.Ct
+        );
+        var subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
         Assert.NotNull(subscription.ConsumerTag);
 
         await Mgmt.DeleteQueueAsync(queue.Name);
 
-        await Assert.ThrowsAsync<ConsumerCancelledException>(() => Wait.For(subscription.Completion));
+        await Assert.ThrowsAsync<ConsumerCancelledException>(() =>
+            Wait.For(subscription.Completion)
+        );
         Assert.True(subscription.IsStopped);
         Assert.True(client.IsConnected);
     }
@@ -230,12 +287,17 @@ public class SubscribeTests
         var queue = await client.TempQueueAsync();
         var orders = Wait.Signal<Order?>();
         var texts = Wait.Signal<string?>();
-        await queue.SubscribeAsync(m =>
-        {
-            if (m.Properties.ContentType == "application/json") orders.TrySetResult(m.Parse<Order>());
-            else texts.TrySetResult(m.Parse<string>());
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        await queue.SubscribeAsync(
+            m =>
+            {
+                if (m.Properties.ContentType == "application/json")
+                    orders.TrySetResult(m.Parse<Order>());
+                else
+                    texts.TrySetResult(m.Parse<string>());
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
 
         await queue.PublishAsync(new Order(7, "Linus"), cancellationToken: Wait.Ct);
         await queue.PublishAsync("plain", cancellationToken: Wait.Ct);
@@ -253,11 +315,15 @@ public class SubscribeTests
         await declarer.QueueAsync(name, cancellationToken: Wait.Ct);
         await using var client = await Clients.StartAsync();
         var received = Wait.Signal<string>();
-        await client.SubscribeAsync(name, m =>
-        {
-            received.TrySetResult(m.BodyString);
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        await client.SubscribeAsync(
+            name,
+            m =>
+            {
+                received.TrySetResult(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
 
         await declarer.PublishAsync("by name", "", name, cancellationToken: Wait.Ct);
 
@@ -271,6 +337,11 @@ public class SubscribeTests
         var queue = await client.TempQueueAsync();
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            queue.SubscribeAsync(_ => Task.CompletedTask, new SubscribeOptions { Workers = 0 }, Wait.Ct));
+            queue.SubscribeAsync(
+                _ => Task.CompletedTask,
+                new SubscribeOptions { Workers = 0 },
+                Wait.Ct
+            )
+        );
     }
 }

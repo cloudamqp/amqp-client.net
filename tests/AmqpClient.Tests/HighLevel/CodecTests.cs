@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -14,30 +13,42 @@ public class CodecTests
         await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
         var channel = await connection.OpenChannelAsync(Wait.Ct);
         Message? message = null;
-        await Wait.UntilAsync(async () => (message = await channel.BasicGetAsync(queue, noAck: true, Wait.Ct)) is not null,
-            $"a message on {queue}");
+        await Wait.UntilAsync(
+            async () =>
+                (message = await channel.BasicGetAsync(queue, noAck: true, Wait.Ct)) is not null,
+            $"a message on {queue}"
+        );
         return message!;
     }
 
     private static async Task<(AmqpQueue Queue, AmqpQueue DeadLetters)> DeadLetteredQueueAsync(
-        AmqpClient client, Names names)
+        AmqpClient client,
+        Names names
+    )
     {
         var dlq = await client.QueueAsync(names.Queue("codec-dlq"), cancellationToken: Wait.Ct);
-        var queue = await client.QueueAsync(names.Queue("codec"), new QueueOptions
-        {
-            Arguments = new Dictionary<string, object?>
+        var queue = await client.QueueAsync(
+            names.Queue("codec"),
+            new QueueOptions
             {
-                ["x-dead-letter-exchange"] = "",
-                ["x-dead-letter-routing-key"] = dlq.Name,
+                Arguments = new Dictionary<string, object?>
+                {
+                    ["x-dead-letter-exchange"] = "",
+                    ["x-dead-letter-routing-key"] = dlq.Name,
+                },
             },
-        }, Wait.Ct);
+            Wait.Ct
+        );
         return (queue, dlq);
     }
 
     private static void AssertEncrypted(Message raw, string keyId = "k1")
     {
         Assert.False(Bytes.Contains(raw.Body, Secret));
-        Assert.Equal(AesGcmEncryption.Algorithm, raw.Properties.Headers![AesGcmEncryption.AlgorithmHeader]);
+        Assert.Equal(
+            AesGcmEncryption.Algorithm,
+            raw.Properties.Headers![AesGcmEncryption.AlgorithmHeader]
+        );
         Assert.Equal(keyId, raw.Properties.Headers![AesGcmEncryption.KeyIdHeader]);
     }
 
@@ -45,7 +56,9 @@ public class CodecTests
     public async Task Encryption_stores_ciphertext_and_a_subscriber_with_the_key_gets_plaintext()
     {
         await using var names = new Names();
-        await using var client = await Clients.StartAsync(options: new ClientOptions { Codecs = Clients.Encrypted(1) });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
         var queue = await client.QueueAsync(names.Queue("encrypted"), cancellationToken: Wait.Ct);
 
         await queue.PublishAsync(Secret, cancellationToken: Wait.Ct);
@@ -54,13 +67,19 @@ public class CodecTests
         await queue.PublishAsync(Secret, cancellationToken: Wait.Ct);
         Assert.Equal(Secret, (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
 
-        await using var consumer = await Clients.StartAsync(options: new ClientOptions { Codecs = Clients.Encrypted(1) });
+        await using var consumer = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
         var received = Wait.Signal<Message>();
-        await consumer.SubscribeAsync(queue.Name, m =>
-        {
-            received.TrySetResult(m);
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        await consumer.SubscribeAsync(
+            queue.Name,
+            m =>
+            {
+                received.TrySetResult(m);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
         await queue.PublishAsync(Secret, cancellationToken: Wait.Ct);
 
         var message = await Wait.For(received.Task);
@@ -74,43 +93,59 @@ public class CodecTests
     public async Task Undecryptable_messages_are_dead_lettered_once_and_reported(string scenario)
     {
         await using var names = new Names();
-        MessageCodecs publisherCodecs = scenario == "plaintext" ? new MessageCodecs() : Clients.Encrypted(1);
-        await using var publisher = await Clients.StartAsync(options: new ClientOptions { Codecs = publisherCodecs });
-        await using var consumer = await Clients.StartAsync(options: new ClientOptions { Codecs = Clients.Encrypted(2) });
+        MessageCodecs publisherCodecs =
+            scenario == "plaintext" ? new MessageCodecs() : Clients.Encrypted(1);
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = publisherCodecs }
+        );
+        await using var consumer = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(2) }
+        );
         var (queue, dlq) = await DeadLetteredQueueAsync(consumer, names);
         int handled = 0;
         var errors = new ConcurrentQueue<Exception>();
-        await queue.SubscribeAsync(_ =>
-        {
-            Interlocked.Increment(ref handled);
-            return Task.CompletedTask;
-        }, new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) }, Wait.Ct);
+        await queue.SubscribeAsync(
+            _ =>
+            {
+                Interlocked.Increment(ref handled);
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            Wait.Ct
+        );
 
         await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
 
-        await Wait.UntilAsync(async () => (await Mgmt.QueueAsync(dlq.Name))!.Value
-            .GetProperty("messages_ready").GetInt32() == 1, "the dead-lettered message");
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(dlq.Name))!.Value.GetProperty("messages_ready").GetInt32()
+                == 1,
+            "the dead-lettered message"
+        );
         await Task.Delay(200, Wait.Ct);
         Assert.IsType<MessageDecodeException>(Assert.Single(errors));
         Assert.Equal(0, Volatile.Read(ref handled));
         Message raw = await RawGetAsync(dlq.Name);
-        if (scenario == "plaintext") Assert.Equal(Secret, raw.BodyString);
-        else AssertEncrypted(raw);
+        if (scenario == "plaintext")
+            Assert.Equal(Secret, raw.BodyString);
+        else
+            AssertEncrypted(raw);
     }
 
     [Fact]
     public async Task A_key_ring_decrypts_messages_encrypted_with_an_old_key()
     {
         await using var names = new Names();
-        await using var oldPublisher = await Clients.StartAsync(options: new ClientOptions
-        {
-            Codecs = Clients.Encrypted(1, "old"),
-        });
+        await using var oldPublisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1, "old") }
+        );
         var ring = new StaticKeyRing("new", Clients.Key(2)).Add("old", Clients.Key(1));
-        await using var client = await Clients.StartAsync(options: new ClientOptions
-        {
-            Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(ring)),
-        });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(ring)),
+            }
+        );
         var queue = await client.QueueAsync(names.Queue("key-ring"), cancellationToken: Wait.Ct);
 
         await oldPublisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
@@ -130,7 +165,9 @@ public class CodecTests
         var codecs = new MessageCodecs()
             .AddTransform(new GzipTransform { CompressAll = true })
             .AddTransform(new AesGcmEncryption("k1", Clients.Key(1)));
-        await using var client = await Clients.StartAsync(options: new ClientOptions { Codecs = codecs });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = codecs }
+        );
         var queue = await client.QueueAsync(names.Queue("gzip-aes"), cancellationToken: Wait.Ct);
 
         await queue.PublishAsync(large, cancellationToken: Wait.Ct);
@@ -140,11 +177,14 @@ public class CodecTests
         Assert.True(raw.Body.Length < large.Length / 10, $"{raw.Body.Length} bytes on the wire");
 
         var received = Wait.Signal<string>();
-        await queue.SubscribeAsync(m =>
-        {
-            received.TrySetResult(m.BodyString);
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        await queue.SubscribeAsync(
+            m =>
+            {
+                received.TrySetResult(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
         await queue.PublishAsync(large, cancellationToken: Wait.Ct);
         Assert.Equal(large, await Wait.For(received.Task));
     }
@@ -153,7 +193,9 @@ public class CodecTests
     public async Task Json_with_encryption_round_trips_objects()
     {
         await using var names = new Names();
-        await using var client = await Clients.StartAsync(options: new ClientOptions { Codecs = Clients.Encrypted(1) });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
         var queue = await client.QueueAsync(names.Queue("json-aes"), cancellationToken: Wait.Ct);
         var order = new Order(99, Secret);
 
@@ -164,11 +206,14 @@ public class CodecTests
         Assert.False(Bytes.Contains(raw.Body, "orderId"));
 
         var received = Wait.Signal<Order?>();
-        await queue.SubscribeAsync(m =>
-        {
-            received.TrySetResult(m.Parse<Order>());
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        await queue.SubscribeAsync(
+            m =>
+            {
+                received.TrySetResult(m.Parse<Order>());
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
         await queue.PublishAsync(order, cancellationToken: Wait.Ct);
         Assert.Equal(order, await Wait.For(received.Task));
     }
@@ -178,7 +223,9 @@ public class CodecTests
     {
         await using var names = new Names();
         await using var plain = await Clients.StartAsync();
-        await using var client = await Clients.StartAsync(options: new ClientOptions { Codecs = Clients.Encrypted(1) });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
         var (queue, dlq) = await DeadLetteredQueueAsync(client, names);
 
         await plain.PublishAsync("not encrypted", "", queue.Name, cancellationToken: Wait.Ct);

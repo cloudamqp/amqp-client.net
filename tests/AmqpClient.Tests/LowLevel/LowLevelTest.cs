@@ -13,8 +13,9 @@ namespace CloudAMQP.Amqp.Tests.LowLevel;
 public abstract class LowLevelTest : IAsyncDisposable
 {
     protected static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
-    private readonly CancellationTokenSource _cts =
-        CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+    private readonly CancellationTokenSource _cts = CancellationTokenSource.CreateLinkedTokenSource(
+        TestContext.Current.CancellationToken
+    );
     private readonly List<AmqpConnection> _connections = [];
     private readonly List<string> _exchanges = [];
 
@@ -27,20 +28,28 @@ public abstract class LowLevelTest : IAsyncDisposable
     protected async Task<AmqpConnection> ConnectAsync(ConnectionOptions? options = null)
     {
         AmqpConnection conn = await AmqpConnection.ConnectAsync(options ?? Options, Ct);
-        lock (_connections) _connections.Add(conn);
+        lock (_connections)
+            _connections.Add(conn);
         return conn;
     }
 
-    protected async Task<AmqpChannel> OpenChannelAsync() => await (
-        await ConnectAsync()).OpenChannelAsync(Ct);
+    protected async Task<AmqpChannel> OpenChannelAsync() =>
+        await (await ConnectAsync()).OpenChannelAsync(Ct);
 
     /// <summary>A server-named, exclusive queue that goes away with its connection.</summary>
     protected async Task<string> TempQueueAsync(
-        AmqpChannel ch, IReadOnlyDictionary<string, object?>? arguments = null)
+        AmqpChannel ch,
+        IReadOnlyDictionary<string, object?>? arguments = null
+    )
     {
         QueueDeclareResult q = await ch.QueueDeclareAsync(
-            "", durable: false, exclusive: true, autoDelete: false, arguments: arguments,
-                cancellationToken: Ct);
+            "",
+            durable: false,
+            exclusive: true,
+            autoDelete: false,
+            arguments: arguments,
+            cancellationToken: Ct
+        );
         return q.QueueName;
     }
 
@@ -60,11 +69,21 @@ public abstract class LowLevelTest : IAsyncDisposable
 
     /// <summary>Publishes and waits for the broker confirm, bounded by the test timeout.</summary>
     protected Task PublishConfirmedAsync(
-        AmqpChannel ch, string exchange, string routingKey, byte[]? body = null,
-            Properties? properties = null) =>
-        ch.BasicPublishConfirmAsync(body ?? "m"u8.ToArray(), exchange, routingKey, properties,
-            cancellationToken: Ct)
-            .AsTask().WaitAsync(Timeout, Ct);
+        AmqpChannel ch,
+        string exchange,
+        string routingKey,
+        byte[]? body = null,
+        Properties? properties = null
+    ) =>
+        ch.BasicPublishConfirmAsync(
+                body ?? "m"u8.ToArray(),
+                exchange,
+                routingKey,
+                properties,
+                cancellationToken: Ct
+            )
+            .AsTask()
+            .WaitAsync(Timeout, Ct);
 
     protected static byte[] RandomBytes(int length)
     {
@@ -84,14 +103,16 @@ public abstract class LowLevelTest : IAsyncDisposable
         if (_exchanges.Count > 0)
         {
             using var cts = new CancellationTokenSource(Timeout);
-            await using AmqpConnection cleanup = await AmqpConnection.ConnectAsync(Broker.Uri,
-                cts.Token);
+            await using AmqpConnection cleanup = await AmqpConnection.ConnectAsync(
+                Broker.Uri,
+                cts.Token
+            );
             AmqpChannel ch = await cleanup.OpenChannelAsync(cts.Token);
-            foreach (string name in _exchanges) await ch.ExchangeDeleteAsync(name,
-                cancellationToken: cts.Token);
+            foreach (string name in _exchanges)
+                await ch.ExchangeDeleteAsync(name, cancellationToken: cts.Token);
         }
-        foreach (AmqpConnection conn in _connections) await conn.DisposeAsync().AsTask().WaitAsync(
-            Timeout);
+        foreach (AmqpConnection conn in _connections)
+            await conn.DisposeAsync().AsTask().WaitAsync(Timeout);
         _cts.Dispose();
         GC.SuppressFinalize(this);
     }
@@ -109,23 +130,29 @@ internal static class Management
         var uri = new Uri(url);
         var http = new HttpClient { BaseAddress = uri };
         string credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes("guest:guest"));
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
-            credentials);
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Basic",
+            credentials
+        );
         return http;
     }
 
     /// <summary>Waits until the broker lists a connection with this client-provided name.</summary>
-    public static async Task<JsonElement> WaitForConnectionAsync(string connectionName,
-        CancellationToken ct)
+    public static async Task<JsonElement> WaitForConnectionAsync(
+        string connectionName,
+        CancellationToken ct
+    )
     {
         while (true)
         {
             using JsonDocument doc = await GetAsync("api/connections", ct);
             foreach (JsonElement conn in doc.RootElement.EnumerateArray())
             {
-                if (conn.TryGetProperty("client_properties", out JsonElement props) &&
-                    props.TryGetProperty("connection_name", out JsonElement name) &&
-                    name.GetString() == connectionName)
+                if (
+                    conn.TryGetProperty("client_properties", out JsonElement props)
+                    && props.TryGetProperty("connection_name", out JsonElement name)
+                    && name.GetString() == connectionName
+                )
                 {
                     return conn.Clone();
                 }
@@ -136,23 +163,28 @@ internal static class Management
 
     public static async Task CloseConnectionAsync(string brokerName, CancellationToken ct)
     {
-        using HttpResponseMessage response =
-            await Http.DeleteAsync(new Uri($"api/connections/{Uri.EscapeDataString(brokerName)}",
-                UriKind.Relative), ct);
+        using HttpResponseMessage response = await Http.DeleteAsync(
+            new Uri($"api/connections/{Uri.EscapeDataString(brokerName)}", UriKind.Relative),
+            ct
+        );
         response.EnsureSuccessStatusCode();
     }
 
     public static async Task<JsonElement> GetQueueAsync(string queue, CancellationToken ct)
     {
-        using JsonDocument doc = await GetAsync($"api/queues/%2F/{Uri.EscapeDataString(queue)}",
-            ct);
+        using JsonDocument doc = await GetAsync(
+            $"api/queues/%2F/{Uri.EscapeDataString(queue)}",
+            ct
+        );
         return doc.RootElement.Clone();
     }
 
     private static async Task<JsonDocument> GetAsync(string path, CancellationToken ct)
     {
-        using HttpResponseMessage response = await Http.GetAsync(new Uri(path, UriKind.Relative),
-            ct);
+        using HttpResponseMessage response = await Http.GetAsync(
+            new Uri(path, UriKind.Relative),
+            ct
+        );
         response.EnsureSuccessStatusCode();
         await using Stream body = await response.Content.ReadAsStreamAsync(ct);
         return await JsonDocument.ParseAsync(body, cancellationToken: ct);

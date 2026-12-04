@@ -1,5 +1,4 @@
 using System.Text;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -59,7 +58,9 @@ public class MessageCodecsTests
     public void Object_with_unknown_content_type_cannot_be_serialized()
     {
         var p = new Properties { ContentType = "application/x-protobuf" };
-        Assert.Throws<NotSupportedException>(() => new MessageCodecs().Serialize(new Order("a", 1), p));
+        Assert.Throws<NotSupportedException>(() =>
+            new MessageCodecs().Serialize(new Order("a", 1), p)
+        );
     }
 
     [Fact]
@@ -81,14 +82,20 @@ public class MessageCodecsTests
     [InlineData(null)]
     public void Json_content_types_deserialize(string? contentType)
     {
-        Message message = Delivered(new Properties { ContentType = contentType }, """{"name":"pear","count":2}"""u8.ToArray());
+        Message message = Delivered(
+            new Properties { ContentType = contentType },
+            """{"name":"pear","count":2}"""u8.ToArray()
+        );
         Assert.Equal(new Order("pear", 2), new MessageCodecs().Deserialize<Order>(message));
     }
 
     [Fact]
     public void Text_plain_deserializes_as_string_and_object()
     {
-        Message message = Delivered(new Properties { ContentType = "text/plain" }, "hej"u8.ToArray());
+        Message message = Delivered(
+            new Properties { ContentType = "text/plain" },
+            "hej"u8.ToArray()
+        );
         var codecs = new MessageCodecs();
         Assert.Equal("hej", codecs.Deserialize<string>(message));
         Assert.Equal("hej", codecs.Deserialize<object>(message));
@@ -99,26 +106,42 @@ public class MessageCodecsTests
     [Fact]
     public void Raw_target_types_skip_the_serializer()
     {
-        Message message = Delivered(new Properties { ContentType = "application/x-unknown" }, new byte[] { 0x41 });
+        Message message = Delivered(
+            new Properties { ContentType = "application/x-unknown" },
+            new byte[] { 0x41 }
+        );
         var codecs = new MessageCodecs();
         Assert.Equal("A", codecs.Deserialize<string>(message));
         Assert.Equal(new byte[] { 0x41 }, codecs.Deserialize<byte[]>(message));
-        Assert.Equal(new byte[] { 0x41 }, codecs.Deserialize<ReadOnlyMemory<byte>>(message).ToArray());
+        Assert.Equal(
+            new byte[] { 0x41 },
+            codecs.Deserialize<ReadOnlyMemory<byte>>(message).ToArray()
+        );
     }
 
     [Fact]
     public void Unknown_content_type_throws_message_decode_exception()
     {
-        Message message = Delivered(new Properties { ContentType = "application/x-protobuf" }, new byte[] { 1 });
-        var error = Assert.Throws<MessageDecodeException>(() => new MessageCodecs().Deserialize<Order>(message));
+        Message message = Delivered(
+            new Properties { ContentType = "application/x-protobuf" },
+            new byte[] { 1 }
+        );
+        var error = Assert.Throws<MessageDecodeException>(() =>
+            new MessageCodecs().Deserialize<Order>(message)
+        );
         Assert.Contains("application/x-protobuf", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Invalid_json_throws_message_decode_exception()
     {
-        Message message = Delivered(new Properties { ContentType = "application/json" }, "{not json"u8.ToArray());
-        var error = Assert.Throws<MessageDecodeException>(() => new MessageCodecs().Deserialize<Order>(message));
+        Message message = Delivered(
+            new Properties { ContentType = "application/json" },
+            "{not json"u8.ToArray()
+        );
+        var error = Assert.Throws<MessageDecodeException>(() =>
+            new MessageCodecs().Deserialize<Order>(message)
+        );
         Assert.NotNull(error.InnerException);
     }
 
@@ -165,10 +188,13 @@ public class MessageCodecsTests
     [Fact]
     public async Task Transform_exception_on_decode_becomes_message_decode_exception()
     {
-        var codecs = new MessageCodecs().AddTransform(new ThrowingTransform(new InvalidOperationException("bad")));
+        var codecs = new MessageCodecs().AddTransform(
+            new ThrowingTransform(new InvalidOperationException("bad"))
+        );
         Message message = Delivered(new Properties(), "x"u8.ToArray());
-        var error = await Assert.ThrowsAsync<MessageDecodeException>(
-            () => codecs.DecodeAsync(message, TestContext.Current.CancellationToken).AsTask());
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            codecs.DecodeAsync(message, TestContext.Current.CancellationToken).AsTask()
+        );
         Assert.IsType<InvalidOperationException>(error.InnerException);
         Assert.Contains("'ex'", error.Message, StringComparison.Ordinal);
         Assert.Equal("x", message.BodyString);
@@ -177,10 +203,13 @@ public class MessageCodecsTests
     [Fact]
     public async Task Cancellation_on_decode_is_not_wrapped()
     {
-        var codecs = new MessageCodecs().AddTransform(new ThrowingTransform(new OperationCanceledException()));
+        var codecs = new MessageCodecs().AddTransform(
+            new ThrowingTransform(new OperationCanceledException())
+        );
         Message message = Delivered(new Properties(), "x"u8.ToArray());
-        await Assert.ThrowsAsync<OperationCanceledException>(
-            () => codecs.DecodeAsync(message, TestContext.Current.CancellationToken).AsTask());
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            codecs.DecodeAsync(message, TestContext.Current.CancellationToken).AsTask()
+        );
     }
 
     [Fact]
@@ -196,18 +225,29 @@ public class MessageCodecsTests
         private readonly byte[] _suffix = Encoding.UTF8.GetBytes($"[{name}]");
 
         public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
-            ReadOnlyMemory<byte> body, MessageContext context, CancellationToken cancellationToken)
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        )
         {
             calls.Add($"encode {name}");
-            context.Properties.Type = context.Properties.Type is null ? name : $"{context.Properties.Type},{name}";
+            context.Properties.Type = context.Properties.Type is null
+                ? name
+                : $"{context.Properties.Type},{name}";
             return ValueTask.FromResult<ReadOnlyMemory<byte>>((byte[])[.. body.Span, .. _suffix]);
         }
 
         public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
-            ReadOnlyMemory<byte> body, MessageContext context, CancellationToken cancellationToken)
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        )
         {
             calls.Add($"decode {name}");
-            Assert.True(body.Span.EndsWith(_suffix), $"{name} got {Encoding.UTF8.GetString(body.Span)}");
+            Assert.True(
+                body.Span.EndsWith(_suffix),
+                $"{name} got {Encoding.UTF8.GetString(body.Span)}"
+            );
             return ValueTask.FromResult(body[..^_suffix.Length]);
         }
     }
@@ -215,11 +255,15 @@ public class MessageCodecsTests
     private sealed class ThrowingTransform(Exception error) : IMessageTransform
     {
         public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
-            ReadOnlyMemory<byte> body, MessageContext context, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(body);
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(body);
 
         public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
-            ReadOnlyMemory<byte> body, MessageContext context, CancellationToken cancellationToken) =>
-            throw error;
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        ) => throw error;
     }
 }

@@ -1,8 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
-
 using CloudAMQP.Amqp.Protocol;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -21,13 +19,19 @@ public class MalformedInputTests
     [InlineData("-1")]
     [InlineData("0")]
     public void Invalid_connect_timeout_is_an_argument_error(string value) =>
-        Assert.Throws<ArgumentException>(() => ConnectionOptions.Parse($"amqp://localhost/?connect_timeout={value}"));
+        Assert.Throws<ArgumentException>(() =>
+            ConnectionOptions.Parse($"amqp://localhost/?connect_timeout={value}")
+        );
 
     [Fact]
     public void Redact_hides_a_password_that_contains_an_at_sign()
     {
         string redacted = ConnectionOptions.Redact("amqp://user:p@ss@host/");
-        Assert.DoesNotContain("ss", redacted.Replace("host", "", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "ss",
+            redacted.Replace("host", "", StringComparison.Ordinal),
+            StringComparison.Ordinal
+        );
         Assert.EndsWith("@host/", redacted, StringComparison.Ordinal);
     }
 
@@ -37,8 +41,16 @@ public class MalformedInputTests
         var gzip = new GzipTransform { MaxDecompressedBytes = 1024 };
         var props = new Properties { ContentEncoding = "gzip" };
         var context = new MessageContext(props, "", "q");
-        var encoded = await gzip.EncodeAsync("hello"u8.ToArray(), context, TestContext.Current.CancellationToken);
-        var decoded = await gzip.DecodeAsync(encoded, context, TestContext.Current.CancellationToken);
+        var encoded = await gzip.EncodeAsync(
+            "hello"u8.ToArray(),
+            context,
+            TestContext.Current.CancellationToken
+        );
+        var decoded = await gzip.DecodeAsync(
+            encoded,
+            context,
+            TestContext.Current.CancellationToken
+        );
         Assert.Equal("hello"u8.ToArray(), decoded.ToArray());
     }
 
@@ -49,16 +61,23 @@ public class MalformedInputTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        Task server = Task.Run(async () =>
+        Task server = Task.Run(
+            async () =>
+            {
+                using TcpClient client = await listener.AcceptTcpClientAsync(ct);
+                NetworkStream stream = client.GetStream();
+                await stream.ReadExactlyAsync(new byte[8], ct);
+                await stream.WriteAsync(new byte[] { 1, 0, 0, 0x7F, 0xFF, 0xFF, 0xF0, 0, 0 }, ct);
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            },
+            ct
+        );
+        var options = ConnectionOptions.Parse($"amqp://127.0.0.1:{port}/") with
         {
-            using TcpClient client = await listener.AcceptTcpClientAsync(ct);
-            NetworkStream stream = client.GetStream();
-            await stream.ReadExactlyAsync(new byte[8], ct);
-            await stream.WriteAsync(new byte[] { 1, 0, 0, 0x7F, 0xFF, 0xFF, 0xF0, 0, 0 }, ct);
-            await Task.Delay(TimeSpan.FromSeconds(5), ct);
-        }, ct);
-        var options = ConnectionOptions.Parse($"amqp://127.0.0.1:{port}/") with { ConnectTimeout = TimeSpan.FromSeconds(10) };
-        await Assert.ThrowsAsync<AmqpProtocolException>(() => AmqpConnection.ConnectAsync(options, ct))
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+        };
+        await Assert
+            .ThrowsAsync<AmqpProtocolException>(() => AmqpConnection.ConnectAsync(options, ct))
             .WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
 }

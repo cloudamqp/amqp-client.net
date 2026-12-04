@@ -1,5 +1,4 @@
 using System.Text.Json;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -40,7 +39,14 @@ public class DeclarationTests
         await using var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
         var channel = await other.OpenChannelAsync(Wait.Ct);
         var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
-            channel.QueueDeclareAsync(queue.Name, durable: false, exclusive: false, autoDelete: true, cancellationToken: Wait.Ct));
+            channel.QueueDeclareAsync(
+                queue.Name,
+                durable: false,
+                exclusive: false,
+                autoDelete: true,
+                cancellationToken: Wait.Ct
+            )
+        );
         Assert.Equal(405, error.ReplyCode); // RESOURCE_LOCKED: exclusive to the client's connection
     }
 
@@ -55,7 +61,8 @@ public class DeclarationTests
         await using var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
         var channel = await other.OpenChannelAsync(Wait.Ct);
         var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
-            channel.QueueDeclareAsync(name, durable: false, cancellationToken: Wait.Ct));
+            channel.QueueDeclareAsync(name, durable: false, cancellationToken: Wait.Ct)
+        );
         Assert.Equal(406, error.ReplyCode);
     }
 
@@ -123,10 +130,22 @@ public class DeclarationTests
     {
         await using var client = await Clients.StartAsync();
 
-        Assert.Equal("amq.direct", (await client.DirectExchangeAsync(cancellationToken: Wait.Ct)).Name);
-        Assert.Equal("amq.fanout", (await client.FanoutExchangeAsync(cancellationToken: Wait.Ct)).Name);
-        Assert.Equal("amq.topic", (await client.TopicExchangeAsync(cancellationToken: Wait.Ct)).Name);
-        Assert.Equal("amq.headers", (await client.HeadersExchangeAsync(cancellationToken: Wait.Ct)).Name);
+        Assert.Equal(
+            "amq.direct",
+            (await client.DirectExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
+        Assert.Equal(
+            "amq.fanout",
+            (await client.FanoutExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
+        Assert.Equal(
+            "amq.topic",
+            (await client.TopicExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
+        Assert.Equal(
+            "amq.headers",
+            (await client.HeadersExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
     }
 
     [Fact]
@@ -146,7 +165,10 @@ public class DeclarationTests
     {
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
-        var exchange = await client.DirectExchangeAsync(names.Exchange("bind"), cancellationToken: Wait.Ct);
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("bind"),
+            cancellationToken: Wait.Ct
+        );
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
         await queue.BindAsync(exchange, "key", cancellationToken: Wait.Ct);
@@ -183,8 +205,14 @@ public class DeclarationTests
     {
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
-        var source = await client.TopicExchangeAsync(names.Exchange("e2e-src"), cancellationToken: Wait.Ct);
-        var destination = await client.FanoutExchangeAsync(names.Exchange("e2e-dst"), cancellationToken: Wait.Ct);
+        var source = await client.TopicExchangeAsync(
+            names.Exchange("e2e-src"),
+            cancellationToken: Wait.Ct
+        );
+        var destination = await client.FanoutExchangeAsync(
+            names.Exchange("e2e-dst"),
+            cancellationToken: Wait.Ct
+        );
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         await queue.BindAsync(destination, cancellationToken: Wait.Ct);
 
@@ -205,12 +233,14 @@ public class DeclarationTests
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
         var queue = await client.QueueAsync(names.Queue("counts"), cancellationToken: Wait.Ct);
-        for (int i = 0; i < 3; i++) await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        for (int i = 0; i < 3; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
 
         Assert.Equal(3u, await queue.PurgeAsync(Wait.Ct));
         Assert.Equal(0u, await client.PurgeQueueAsync(queue.Name, Wait.Ct));
 
-        for (int i = 0; i < 2; i++) await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        for (int i = 0; i < 2; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
         Assert.Equal(2u, await queue.DeleteAsync(cancellationToken: Wait.Ct));
         Assert.Null(await Mgmt.QueueAsync(queue.Name));
     }
@@ -220,12 +250,18 @@ public class DeclarationTests
     {
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
-        var exchange = await client.DirectExchangeAsync(names.Exchange("delete"), cancellationToken: Wait.Ct);
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("delete"),
+            cancellationToken: Wait.Ct
+        );
 
         await exchange.DeleteAsync(cancellationToken: Wait.Ct);
 
         Assert.Null(await Mgmt.ExchangeAsync(exchange.Name));
-        Assert.NotSame(exchange, await client.DirectExchangeAsync(exchange.Name, cancellationToken: Wait.Ct));
+        Assert.NotSame(
+            exchange,
+            await client.DirectExchangeAsync(exchange.Name, cancellationToken: Wait.Ct)
+        );
     }
 
     [Fact]
@@ -240,7 +276,9 @@ public class DeclarationTests
             await channel.QueueDeclareAsync(name, durable: false, cancellationToken: Wait.Ct);
         }
 
-        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => client.QueueAsync(name, cancellationToken: Wait.Ct));
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            client.QueueAsync(name, cancellationToken: Wait.Ct)
+        );
         Assert.Equal(406, error.ReplyCode);
 
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);

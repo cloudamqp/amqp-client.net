@@ -43,85 +43,139 @@ public sealed class AmqpQueue
 
     internal async Task DeclareAsync(AmqpChannel channel, CancellationToken cancellationToken)
     {
-        QueueDeclareResult result = await channel.QueueDeclareAsync(RequestedName, _durable, _exclusive, _autoDelete,
-            arguments: _arguments, cancellationToken: cancellationToken).ConfigureAwait(false);
+        QueueDeclareResult result = await channel
+            .QueueDeclareAsync(
+                RequestedName,
+                _durable,
+                _exclusive,
+                _autoDelete,
+                arguments: _arguments,
+                cancellationToken: cancellationToken
+            )
+            .ConfigureAwait(false);
         _name = result.QueueName;
     }
 
-    /// <summary>Publishes to this queue through the default exchange and waits for the broker's confirm.</summary>
-    public Task PublishAsync<T>(T body, Properties? properties = null, CancellationToken cancellationToken = default) =>
-        Client.PublishAsync(body, "", Name, properties, cancellationToken);
+    /// <summary>
+    /// Publishes to this queue through the default exchange and waits for the broker's confirm.
+    /// </summary>
+    public Task PublishAsync<T>(
+        T body,
+        Properties? properties = null,
+        CancellationToken cancellationToken = default
+    ) => Client.PublishAsync(body, "", Name, properties, cancellationToken);
 
     /// <summary>Publishes to this queue without waiting for a confirm.</summary>
     public Task PublishAndForgetAsync<T>(
-        T body, Properties? properties = null, CancellationToken cancellationToken = default) =>
-        Client.PublishAndForgetAsync(body, "", Name, properties, cancellationToken);
+        T body,
+        Properties? properties = null,
+        CancellationToken cancellationToken = default
+    ) => Client.PublishAndForgetAsync(body, "", Name, properties, cancellationToken);
 
     /// <summary>
     /// Consumes with <paramref name="handler"/>. A message is acked when the handler returns and
     /// rejected when it throws. The subscription survives reconnects.
     /// </summary>
     public Task<Subscription> SubscribeAsync(
-        Func<Message, Task> handler, SubscribeOptions? options = null, CancellationToken cancellationToken = default) =>
-        Client.SubscribeCoreAsync(this, handler, options, cancellationToken);
+        Func<Message, Task> handler,
+        SubscribeOptions? options = null,
+        CancellationToken cancellationToken = default
+    ) => Client.SubscribeCoreAsync(this, handler, options, cancellationToken);
 
     /// <summary>
-    /// Consumes as an async stream. Ack each message yourself. Breaking out of the loop cancels the consumer
+    /// Consumes as an async stream. Ack each message yourself. Breaking out of the loop cancels the
+    /// consumer
     /// and returns unacked messages to the queue.
     /// </summary>
     public async IAsyncEnumerable<Message> ConsumeAsync(
-        ushort prefetch = 20, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        ushort prefetch = 20,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default
+    )
     {
         var options = new SubscribeOptions { Prefetch = prefetch };
-        await using Subscription subscription = await Client.SubscribeCoreAsync(this, null, options, cancellationToken)
+        await using Subscription subscription = await Client
+            .SubscribeCoreAsync(this, null, options, cancellationToken)
             .ConfigureAwait(false);
-        await foreach (Message message in subscription.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (
+            Message message in subscription.ReadAllAsync(cancellationToken).ConfigureAwait(false)
+        )
             yield return message;
     }
 
     /// <summary>Fetches one message, or null if the queue is empty.</summary>
-    public Task<Message?> GetAsync(bool noAck = false, CancellationToken cancellationToken = default) =>
-        Client.GetAsync(Name, noAck, cancellationToken);
+    public Task<Message?> GetAsync(
+        bool noAck = false,
+        CancellationToken cancellationToken = default
+    ) => Client.GetAsync(Name, noAck, cancellationToken);
 
     /// <summary>Binds this queue to <paramref name="exchange"/>.</summary>
     public async Task<AmqpQueue> BindAsync(
-        string exchange, string bindingKey = "", IReadOnlyDictionary<string, object?>? arguments = null,
-        CancellationToken cancellationToken = default)
+        string exchange,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    )
     {
-        await Client.BindQueueAsync(this, exchange, bindingKey, arguments, cancellationToken).ConfigureAwait(false);
+        await Client
+            .BindQueueAsync(this, exchange, bindingKey, arguments, cancellationToken)
+            .ConfigureAwait(false);
         return this;
     }
 
     /// <summary>Binds this queue to <paramref name="exchange"/>.</summary>
     public Task<AmqpQueue> BindAsync(
-        AmqpExchange exchange, string bindingKey = "", IReadOnlyDictionary<string, object?>? arguments = null,
-        CancellationToken cancellationToken = default) =>
-        BindAsync(exchange?.Name ?? throw new ArgumentNullException(nameof(exchange)), bindingKey, arguments,
-            cancellationToken);
+        AmqpExchange exchange,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        BindAsync(
+            exchange?.Name ?? throw new ArgumentNullException(nameof(exchange)),
+            bindingKey,
+            arguments,
+            cancellationToken
+        );
 
     /// <summary>Removes a binding.</summary>
     public async Task<AmqpQueue> UnbindAsync(
-        string exchange, string bindingKey = "", IReadOnlyDictionary<string, object?>? arguments = null,
-        CancellationToken cancellationToken = default)
+        string exchange,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    )
     {
-        await Client.UnbindQueueAsync(this, exchange, bindingKey, arguments, cancellationToken).ConfigureAwait(false);
+        await Client
+            .UnbindQueueAsync(this, exchange, bindingKey, arguments, cancellationToken)
+            .ConfigureAwait(false);
         return this;
     }
 
     /// <summary>Removes a binding.</summary>
     public Task<AmqpQueue> UnbindAsync(
-        AmqpExchange exchange, string bindingKey = "", IReadOnlyDictionary<string, object?>? arguments = null,
-        CancellationToken cancellationToken = default) =>
-        UnbindAsync(exchange?.Name ?? throw new ArgumentNullException(nameof(exchange)), bindingKey, arguments,
-            cancellationToken);
+        AmqpExchange exchange,
+        string bindingKey = "",
+        IReadOnlyDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        UnbindAsync(
+            exchange?.Name ?? throw new ArgumentNullException(nameof(exchange)),
+            bindingKey,
+            arguments,
+            cancellationToken
+        );
 
     /// <summary>Removes all ready messages. Returns how many were removed.</summary>
     public Task<uint> PurgeAsync(CancellationToken cancellationToken = default) =>
         Client.PurgeQueueAsync(Name, cancellationToken);
 
-    /// <summary>Deletes the queue and stops restoring it. Returns the number of messages it held.</summary>
-    public Task<uint> DeleteAsync(bool ifUnused = false, bool ifEmpty = false, CancellationToken cancellationToken = default) =>
-        Client.DeleteQueueAsync(Name, ifUnused, ifEmpty, cancellationToken);
+    /// <summary>
+    /// Deletes the queue and stops restoring it. Returns the number of messages it held.
+    /// </summary>
+    public Task<uint> DeleteAsync(
+        bool ifUnused = false,
+        bool ifEmpty = false,
+        CancellationToken cancellationToken = default
+    ) => Client.DeleteQueueAsync(Name, ifUnused, ifEmpty, cancellationToken);
 
     /// <inheritdoc/>
     public override string ToString() => $"AmqpQueue({Name})";

@@ -1,5 +1,4 @@
 using System.IO.Compression;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -31,7 +30,11 @@ public class GzipTransformTests
     {
         var gzip = new GzipTransform { CompressAll = true };
         var p = new Properties();
-        ReadOnlyMemory<byte> compressed = await gzip.EncodeAsync(ReadOnlyMemory<byte>.Empty, Context(p), Ct);
+        ReadOnlyMemory<byte> compressed = await gzip.EncodeAsync(
+            ReadOnlyMemory<byte>.Empty,
+            Context(p),
+            Ct
+        );
         Assert.True((await gzip.DecodeAsync(compressed, Context(p), Ct)).IsEmpty);
     }
 
@@ -78,8 +81,9 @@ public class GzipTransformTests
         var p = new Properties();
         ReadOnlyMemory<byte> bomb = await gzip.EncodeAsync(new byte[1_000_000], Context(p), Ct);
         Assert.True(bomb.Length < 10_000);
-        var error = await Assert.ThrowsAsync<MessageDecodeException>(
-            () => gzip.DecodeAsync(bomb, Context(p), Ct).AsTask());
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            gzip.DecodeAsync(bomb, Context(p), Ct).AsTask()
+        );
         Assert.Contains("100000", error.Message, StringComparison.Ordinal);
     }
 
@@ -96,7 +100,12 @@ public class GzipTransformTests
     public async Task Corrupt_gzip_through_codecs_becomes_message_decode_exception()
     {
         var codecs = new MessageCodecs().AddTransform(new GzipTransform());
-        Message message = MessageCodecsTests.Delivered(new Properties { ContentEncoding = "gzip" }, new byte[] { 1, 2, 3, 4 });
-        await Assert.ThrowsAsync<MessageDecodeException>(() => codecs.DecodeAsync(message, Ct).AsTask());
+        Message message = MessageCodecsTests.Delivered(
+            new Properties { ContentEncoding = "gzip" },
+            new byte[] { 1, 2, 3, 4 }
+        );
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            codecs.DecodeAsync(message, Ct).AsTask()
+        );
     }
 }

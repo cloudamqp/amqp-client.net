@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
-
 using CloudAMQP.Amqp.Tests.Support;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -11,18 +9,24 @@ namespace CloudAMQP.Amqp.Tests.HighLevel;
 public class RecoveryTests
 {
     private static async Task<(AmqpClient Client, Func<int> Connects)> ProxiedClientAsync(
-        TcpProxy proxy, ClientOptions? options = null)
+        TcpProxy proxy,
+        ClientOptions? options = null
+    )
     {
         int connects = 0;
         ClientOptions fast = Clients.Fast(options);
-        var client = await Clients.StartAsync(proxy.Uri(), fast with
-        {
-            OnConnected = async c =>
+        var client = await Clients.StartAsync(
+            proxy.Uri(),
+            fast with
             {
-                Interlocked.Increment(ref connects);
-                if (fast.OnConnected is { } inner) await inner(c);
-            },
-        });
+                OnConnected = async c =>
+                {
+                    Interlocked.Increment(ref connects);
+                    if (fast.OnConnected is { } inner)
+                        await inner(c);
+                },
+            }
+        );
         return (client, () => Volatile.Read(ref connects));
     }
 
@@ -63,15 +67,23 @@ public class RecoveryTests
         await using var direct = await Clients.StartAsync();
         var queue = await client.QueueAsync(names.Queue("resume"), cancellationToken: Wait.Ct);
         var received = new ConcurrentQueue<string>();
-        var subscription = await queue.SubscribeAsync(m =>
-        {
-            received.Enqueue(m.BodyString);
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            m =>
+            {
+                received.Enqueue(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
         await direct.PublishAsync("before", "", queue.Name, cancellationToken: Wait.Ct);
         await Wait.UntilAsync(() => received.Count == 1, "the first message");
-        await Wait.UntilAsync(async () => (await Mgmt.QueueAsync(queue.Name))!.Value
-            .GetProperty("messages_unacknowledged").GetInt32() == 0, "the broker to get the ack");
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(queue.Name))!
+                    .Value.GetProperty("messages_unacknowledged")
+                    .GetInt32() == 0,
+            "the broker to get the ack"
+        );
         string? firstTag = subscription.ConsumerTag;
 
         proxy.Down = true;
@@ -95,8 +107,14 @@ public class RecoveryTests
         await using var proxy = new TcpProxy();
         var (client, connects) = await ProxiedClientAsync(proxy);
         await using var _ = client;
-        var source = await client.TopicExchangeAsync(names.Exchange("restore-src"), cancellationToken: Wait.Ct);
-        var exchange = await client.DirectExchangeAsync(names.Exchange("restore"), cancellationToken: Wait.Ct);
+        var source = await client.TopicExchangeAsync(
+            names.Exchange("restore-src"),
+            cancellationToken: Wait.Ct
+        );
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("restore"),
+            cancellationToken: Wait.Ct
+        );
         var queue = await client.QueueAsync(names.Queue("restore"), cancellationToken: Wait.Ct);
         await queue.BindAsync(exchange, "orders.created", cancellationToken: Wait.Ct);
         await exchange.BindAsync(source, "orders.#", cancellationToken: Wait.Ct);
@@ -110,13 +128,27 @@ public class RecoveryTests
         await Wait.UntilAsync(() => connects() == 2, "a reconnect");
 
         Assert.NotNull(await Mgmt.ExchangeAsync(source.Name));
-        Assert.Equal("direct", (await Mgmt.ExchangeAsync(exchange.Name))!.Value.GetProperty("type").GetString());
+        Assert.Equal(
+            "direct",
+            (await Mgmt.ExchangeAsync(exchange.Name))!.Value.GetProperty("type").GetString()
+        );
         Assert.True((await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("durable").GetBoolean());
-        Assert.Contains(await Mgmt.QueueBindingsAsync(queue.Name), b => Source(b) == exchange.Name && Key(b) == "orders.created");
-        Assert.Contains(await Mgmt.ExchangeSourceBindingsAsync(source.Name),
-            b => b.GetProperty("destination").GetString() == exchange.Name && Key(b) == "orders.#");
-        await source.PublishAsync("through both exchanges", "orders.created", cancellationToken: Wait.Ct);
-        await exchange.PublishAsync("through one exchange", "orders.created", cancellationToken: Wait.Ct);
+        Assert.Contains(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == exchange.Name && Key(b) == "orders.created"
+        );
+        Assert.Contains(await Mgmt.ExchangeSourceBindingsAsync(source.Name), b =>
+            b.GetProperty("destination").GetString() == exchange.Name && Key(b) == "orders.#"
+        );
+        await source.PublishAsync(
+            "through both exchanges",
+            "orders.created",
+            cancellationToken: Wait.Ct
+        );
+        await exchange.PublishAsync(
+            "through one exchange",
+            "orders.created",
+            cancellationToken: Wait.Ct
+        );
         Assert.Equal(2u, await queue.PurgeAsync(Wait.Ct));
     }
 
@@ -127,7 +159,10 @@ public class RecoveryTests
         await using var proxy = new TcpProxy();
         var (client, connects) = await ProxiedClientAsync(proxy);
         await using var _ = client;
-        var exchange = await client.DirectExchangeAsync(names.Exchange("gone"), cancellationToken: Wait.Ct);
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("gone"),
+            cancellationToken: Wait.Ct
+        );
         var queue = await client.QueueAsync(names.Queue("unbound"), cancellationToken: Wait.Ct);
         await queue.BindAsync("amq.direct", queue.Name, cancellationToken: Wait.Ct);
         await queue.UnbindAsync("amq.direct", queue.Name, cancellationToken: Wait.Ct);
@@ -137,7 +172,9 @@ public class RecoveryTests
         await Wait.UntilAsync(() => connects() == 2, "a reconnect");
 
         Assert.Null(await Mgmt.ExchangeAsync(exchange.Name));
-        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b => Source(b) == "amq.direct");
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.direct"
+        );
     }
 
     [Fact]
@@ -148,15 +185,21 @@ public class RecoveryTests
         var (client, connects) = await ProxiedClientAsync(proxy);
         await using var _ = client;
         await using var direct = await Clients.StartAsync();
-        var exchange = await client.FanoutExchangeAsync(names.Exchange("rename"), cancellationToken: Wait.Ct);
+        var exchange = await client.FanoutExchangeAsync(
+            names.Exchange("rename"),
+            cancellationToken: Wait.Ct
+        );
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         await queue.BindAsync(exchange, cancellationToken: Wait.Ct);
         var received = new ConcurrentQueue<string>();
-        await queue.SubscribeAsync(m =>
-        {
-            received.Enqueue(m.BodyString);
-            return Task.CompletedTask;
-        }, cancellationToken: Wait.Ct);
+        await queue.SubscribeAsync(
+            m =>
+            {
+                received.Enqueue(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
         string oldName = queue.Name;
 
         proxy.Cut();
@@ -165,7 +208,10 @@ public class RecoveryTests
 
         await Wait.UntilAsync(() => received.Contains("after"), "the message after the reconnect");
         Assert.NotEqual(oldName, queue.Name);
-        await Wait.UntilAsync(async () => await Mgmt.QueueAsync(oldName) is null, "the old exclusive queue to go");
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(oldName) is null,
+            "the old exclusive queue to go"
+        );
         Assert.Contains(await Mgmt.QueueBindingsAsync(queue.Name), b => Source(b) == exchange.Name);
     }
 
@@ -188,11 +234,14 @@ public class RecoveryTests
         await Wait.For(publish);
 
         Assert.Equal(2, connects());
-        Assert.Equal("during", (await direct.GetAsync(queue.Name, noAck: true, Wait.Ct))!.BodyString);
+        Assert.Equal(
+            "during",
+            (await direct.GetAsync(queue.Name, noAck: true, Wait.Ct))!.BodyString
+        );
     }
 
     [Fact]
-    public async Task A_publish_in_flight_when_the_connection_drops_fails_with_ConnectionClosedException()
+    public async Task A_publish_in_flight_when_the_connection_drops_fails()
     {
         await using var proxy = new TcpProxy();
         var (client, connects) = await ProxiedClientAsync(proxy);
@@ -216,11 +265,10 @@ public class RecoveryTests
     {
         await using var proxy = new TcpProxy();
         var failed = Wait.Signal<Exception>();
-        var (client, _) = await ProxiedClientAsync(proxy, new ClientOptions
-        {
-            MaxRetries = 3,
-            OnFailed = e => failed.TrySetResult(e),
-        });
+        var (client, _) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { MaxRetries = 3, OnFailed = e => failed.TrySetResult(e) }
+        );
         await using var __ = client;
 
         proxy.Down = true;
@@ -233,7 +281,8 @@ public class RecoveryTests
         Assert.False(client.IsConnected);
         proxy.Down = false;
         var giveUp = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
-            Wait.For(client.QueueAsync(cancellationToken: Wait.Ct)));
+            Wait.For(client.QueueAsync(cancellationToken: Wait.Ct))
+        );
         Assert.Contains("Gave up", giveUp.Message, StringComparison.Ordinal);
         await Wait.For(client.StopAsync());
     }
@@ -242,11 +291,14 @@ public class RecoveryTests
     public async Task StopAsync_during_the_reconnect_backoff_returns_promptly()
     {
         await using var proxy = new TcpProxy();
-        var slow = new AmqpClient(proxy.Uri(), new ClientOptions
-        {
-            ReconnectDelay = TimeSpan.FromSeconds(30),
-            MaxReconnectDelay = TimeSpan.FromSeconds(30),
-        });
+        var slow = new AmqpClient(
+            proxy.Uri(),
+            new ClientOptions
+            {
+                ReconnectDelay = TimeSpan.FromSeconds(30),
+                MaxReconnectDelay = TimeSpan.FromSeconds(30),
+            }
+        );
         await slow.StartAsync(Wait.Ct);
 
         proxy.Down = true;
@@ -265,14 +317,19 @@ public class RecoveryTests
     {
         await using var proxy = new TcpProxy();
         int connects = 0;
-        await using var client = await Clients.StartAsync(proxy.Uri("?heartbeat=1"), Clients.Fast(new ClientOptions
-        {
-            OnConnected = _ =>
-            {
-                Interlocked.Increment(ref connects);
-                return Task.CompletedTask;
-            },
-        }));
+        await using var client = await Clients.StartAsync(
+            proxy.Uri("?heartbeat=1"),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
+        );
 
         proxy.Freeze();
         await Wait.UntilAsync(() => client.Connection is null, "the heartbeat timeout");
@@ -290,7 +347,10 @@ public class RecoveryTests
         var (client, connects) = await ProxiedClientAsync(proxy);
         await using var _ = client;
         await using var direct = await Clients.StartAsync();
-        var queue = await client.QueueAsync(names.Queue("consume-resume"), cancellationToken: Wait.Ct);
+        var queue = await client.QueueAsync(
+            names.Queue("consume-resume"),
+            cancellationToken: Wait.Ct
+        );
         await direct.PublishAsync("before", "", queue.Name, cancellationToken: Wait.Ct);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
@@ -300,9 +360,15 @@ public class RecoveryTests
         {
             bodies.Add(message.BodyString);
             await message.AckAsync(Wait.Ct);
-            if (bodies.Count == 2) break;
-            await Wait.UntilAsync(async () => (await Mgmt.QueueAsync(queue.Name))!.Value
-                .GetProperty("messages_unacknowledged").GetInt32() == 0, "the broker to get the ack");
+            if (bodies.Count == 2)
+                break;
+            await Wait.UntilAsync(
+                async () =>
+                    (await Mgmt.QueueAsync(queue.Name))!
+                        .Value.GetProperty("messages_unacknowledged")
+                        .GetInt32() == 0,
+                "the broker to get the ack"
+            );
             proxy.Cut();
             await Wait.UntilAsync(() => connects() == 2, "a reconnect");
             await direct.PublishAsync("after", "", queue.Name, cancellationToken: Wait.Ct);
@@ -319,16 +385,31 @@ public class RecoveryTests
         await using var proxy = new TcpProxy();
         var (client, connects) = await ProxiedClientAsync(proxy);
         await using var _ = client;
-        await client.RpcServerAsync<int, int>(queue, n => Task.FromResult(n + 1), cancellationToken: Wait.Ct);
-        Assert.Equal(2, (await client.RpcCallAsync(queue, 1, Wait.Timeout, cancellationToken: Wait.Ct)).Parse<int>());
+        await client.RpcServerAsync<int, int>(
+            queue,
+            n => Task.FromResult(n + 1),
+            cancellationToken: Wait.Ct
+        );
+        Assert.Equal(
+            2,
+            (
+                await client.RpcCallAsync(queue, 1, Wait.Timeout, cancellationToken: Wait.Ct)
+            ).Parse<int>()
+        );
 
         proxy.Cut();
         await Wait.UntilAsync(() => connects() == 2, "a reconnect");
 
-        Assert.Equal(3, (await client.RpcCallAsync(queue, 2, Wait.Timeout, cancellationToken: Wait.Ct)).Parse<int>());
+        Assert.Equal(
+            3,
+            (
+                await client.RpcCallAsync(queue, 2, Wait.Timeout, cancellationToken: Wait.Ct)
+            ).Parse<int>()
+        );
     }
 
     private static string? Source(JsonElement binding) => binding.GetProperty("source").GetString();
 
-    private static string? Key(JsonElement binding) => binding.GetProperty("routing_key").GetString();
+    private static string? Key(JsonElement binding) =>
+        binding.GetProperty("routing_key").GetString();
 }

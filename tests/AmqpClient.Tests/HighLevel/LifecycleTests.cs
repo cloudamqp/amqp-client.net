@@ -1,5 +1,4 @@
 using CloudAMQP.Amqp.Tests.Support;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -12,7 +11,9 @@ public class LifecycleTests
         await using var proxy = new TcpProxy { Down = true };
         await using var client = new AmqpClient(proxy.Uri(), Clients.Fast());
 
-        await Assert.ThrowsAnyAsync<Exception>(() => client.StartAsync(Wait.Ct).WaitAsync(Wait.Timeout, Wait.Ct));
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            client.StartAsync(Wait.Ct).WaitAsync(Wait.Timeout, Wait.Ct)
+        );
         Assert.False(client.IsStarted);
         Assert.False(client.IsConnected);
 
@@ -53,12 +54,21 @@ public class LifecycleTests
     {
         await using var client = new AmqpClient(Broker.Uri);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueueAsync("", cancellationToken: Wait.Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishAsync("x", "", "q", cancellationToken: Wait.Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetAsync("q", cancellationToken: Wait.Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => client.SubscribeAsync("q", _ => Task.CompletedTask, cancellationToken: Wait.Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.RpcCallAsync("q", "x", cancellationToken: Wait.Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.QueueAsync("", cancellationToken: Wait.Ct)
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.PublishAsync("x", "", "q", cancellationToken: Wait.Ct)
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.GetAsync("q", cancellationToken: Wait.Ct)
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.SubscribeAsync("q", _ => Task.CompletedTask, cancellationToken: Wait.Ct)
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.RpcCallAsync("q", "x", cancellationToken: Wait.Ct)
+        );
     }
 
     [Fact]
@@ -93,9 +103,15 @@ public class LifecycleTests
 
         Assert.False(client.IsStarted);
         Assert.False(client.IsConnected);
-        await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(queue.PublishAsync("after", cancellationToken: Wait.Ct)));
-        await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(client.QueueAsync("", cancellationToken: Wait.Ct)));
-        await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(queue.GetAsync(cancellationToken: Wait.Ct)));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Wait.For(queue.PublishAsync("after", cancellationToken: Wait.Ct))
+        );
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Wait.For(client.QueueAsync("", cancellationToken: Wait.Ct))
+        );
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Wait.For(queue.GetAsync(cancellationToken: Wait.Ct))
+        );
     }
 
     [Fact]
@@ -103,7 +119,10 @@ public class LifecycleTests
     {
         await using var client = await Clients.StartAsync();
         var queue = await client.QueueAsync("", cancellationToken: Wait.Ct);
-        var subscription = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
 
         await client.StopAsync();
 
@@ -115,10 +134,15 @@ public class LifecycleTests
     public async Task OnConnected_runs_after_connect_and_can_use_the_client()
     {
         var declared = Wait.Signal<string>();
-        await using var client = await Clients.StartAsync(options: new ClientOptions
-        {
-            OnConnected = async c => declared.TrySetResult((await c.QueueAsync("", cancellationToken: Wait.Ct)).Name),
-        });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                OnConnected = async c =>
+                    declared.TrySetResult(
+                        (await c.QueueAsync("", cancellationToken: Wait.Ct)).Name
+                    ),
+            }
+        );
 
         Assert.NotEmpty(await Wait.For(declared.Task));
     }
@@ -126,10 +150,12 @@ public class LifecycleTests
     [Fact]
     public async Task A_throwing_OnConnected_does_not_fail_StartAsync()
     {
-        await using var client = await Clients.StartAsync(options: new ClientOptions
-        {
-            OnConnected = _ => throw new InvalidOperationException("boom"),
-        });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                OnConnected = _ => throw new InvalidOperationException("boom"),
+            }
+        );
 
         Assert.True(client.IsConnected);
     }

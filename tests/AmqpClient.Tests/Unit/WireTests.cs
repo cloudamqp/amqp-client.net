@@ -1,5 +1,4 @@
 using CloudAMQP.Amqp.Protocol;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -31,7 +30,10 @@ public class WireTests
         w.WriteShortString("é");
         w.WriteShortString(null);
         w.WriteLongString("日");
-        Assert.Equal("02C3A9" + "00" + "00000003E697A5", Convert.ToHexString(buffer.AsSpan(0, w.Position)));
+        Assert.Equal(
+            "02C3A9" + "00" + "00000003E697A5",
+            Convert.ToHexString(buffer.AsSpan(0, w.Position))
+        );
 
         var r = new WireReader(buffer);
         Assert.Equal("é", r.ReadShortString());
@@ -45,7 +47,9 @@ public class WireTests
         Assert.Equal(1, WireWriter.ShortStringSize(null, "x"));
         Assert.Equal(1, WireWriter.ShortStringSize("", "x"));
         Assert.Equal(256, WireWriter.ShortStringSize(new string('a', 255), "x"));
-        var error = Assert.Throws<ArgumentException>(() => WireWriter.ShortStringSize(new string('ö', 128), "queue"));
+        var error = Assert.Throws<ArgumentException>(() =>
+            WireWriter.ShortStringSize(new string('ö', 128), "queue")
+        );
         Assert.Equal("queue", error.ParamName);
         Assert.Contains("256", error.Message, StringComparison.Ordinal);
     }
@@ -53,7 +57,22 @@ public class WireTests
     [Fact]
     public void Short_string_cache_returns_the_same_instance_for_repeated_bytes()
     {
-        byte[] bytes = [3, (byte)'a', (byte)'b', (byte)'c', 3, (byte)'a', (byte)'b', (byte)'c', 3, (byte)'x', (byte)'y', (byte)'z', 0];
+        byte[] bytes =
+        [
+            3,
+            (byte)'a',
+            (byte)'b',
+            (byte)'c',
+            3,
+            (byte)'a',
+            (byte)'b',
+            (byte)'c',
+            3,
+            (byte)'x',
+            (byte)'y',
+            (byte)'z',
+            0,
+        ];
         var cache = new ShortStringCache();
         var r = new WireReader(bytes);
         string first = cache.Read(ref r);

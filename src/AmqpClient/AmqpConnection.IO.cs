@@ -7,7 +7,6 @@ using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-
 using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
@@ -18,12 +17,17 @@ internal delegate void FrameWriteAction<TState>(IBufferWriter<byte> output, TSta
 public sealed partial class AmqpConnection
 {
     /// <summary>
-    /// Writes frames atomically: no other frame can come between the frames that <paramref name="write"/> adds.
+    /// Writes frames atomically: no other frame can come between the frames that <paramref
+    /// name="write"/> adds.
     /// Completes synchronously, without allocating, unless more than
-    /// <see cref="ConnectionOptions.MaxPendingWriteBytes"/> are unsent; then writers wait for the socket.
+    /// <see cref="ConnectionOptions.MaxPendingWriteBytes"/> are unsent; then writers wait for the
+    /// socket.
     /// </summary>
     internal ValueTask WriteAsync<TState>(
-        TState state, FrameWriteAction<TState> write, CancellationToken cancellationToken)
+        TState state,
+        FrameWriteAction<TState> write,
+        CancellationToken cancellationToken
+    )
     {
         Task pending;
         lock (_writeGate)
@@ -43,7 +47,8 @@ public sealed partial class AmqpConnection
                 }
                 FlushResult result = flush.Result;
 #pragma warning restore CA2012
-                if (result.IsCanceled || result.IsCompleted) ThrowIfClosed();
+                if (result.IsCanceled || result.IsCompleted)
+                    ThrowIfClosed();
                 return ValueTask.CompletedTask;
             }
         }
@@ -57,13 +62,19 @@ public sealed partial class AmqpConnection
     }
 
     private async ValueTask WriteAfterFlushAsync<TState>(
-        Task pending, TState state, FrameWriteAction<TState> write, CancellationToken cancellationToken)
+        Task pending,
+        TState state,
+        FrameWriteAction<TState> write,
+        CancellationToken cancellationToken
+    )
     {
         await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
         await WriteAsync(state, write, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Copies the output buffer to the socket. Batches everything written since the last send.</summary>
+    /// <summary>
+    /// Copies the output buffer to the socket. Batches everything written since the last send.
+    /// </summary>
     private async Task WriteLoopAsync()
     {
         byte[] scratch = Pool.Rent(65_536);
@@ -71,7 +82,9 @@ public sealed partial class AmqpConnection
         {
             while (true)
             {
-                ReadResult result = await _outgoing.Reader.ReadAsync(_shutdown.Token).ConfigureAwait(false);
+                ReadResult result = await _outgoing
+                    .Reader.ReadAsync(_shutdown.Token)
+                    .ConfigureAwait(false);
                 ReadOnlySequence<byte> buffer = result.Buffer;
                 if (!buffer.IsEmpty)
                 {
@@ -79,7 +92,8 @@ public sealed partial class AmqpConnection
                     Volatile.Write(ref _lastWriteTicks, Environment.TickCount64);
                 }
                 _outgoing.Reader.AdvanceTo(buffer.End);
-                if (result.IsCompleted || result.IsCanceled) return;
+                if (result.IsCompleted || result.IsCanceled)
+                    return;
             }
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
@@ -88,7 +102,9 @@ public sealed partial class AmqpConnection
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException)
         {
-            Shutdown(new ConnectionClosedException($"Write to {_options.Host} failed: {e.Message}", e));
+            Shutdown(
+                new ConnectionClosedException($"Write to {_options.Host} failed: {e.Message}", e)
+            );
         }
         finally
         {
@@ -96,7 +112,9 @@ public sealed partial class AmqpConnection
         }
     }
 
-    /// <summary>Sends small segments as one write, so TLS makes fewer records and TCP fewer packets.</summary>
+    /// <summary>
+    /// Sends small segments as one write, so TLS makes fewer records and TCP fewer packets.
+    /// </summary>
     private async ValueTask SendAsync(ReadOnlySequence<byte> buffer, byte[] scratch)
     {
         if (buffer.IsSingleSegment)
@@ -109,7 +127,10 @@ public sealed partial class AmqpConnection
         {
             if (segment.Length > scratch.Length - filled)
             {
-                if (filled > 0) await _stream.WriteAsync(scratch.AsMemory(0, filled), _shutdown.Token).ConfigureAwait(false);
+                if (filled > 0)
+                    await _stream
+                        .WriteAsync(scratch.AsMemory(0, filled), _shutdown.Token)
+                        .ConfigureAwait(false);
                 filled = 0;
                 if (segment.Length > scratch.Length)
                 {
@@ -120,7 +141,10 @@ public sealed partial class AmqpConnection
             segment.Span.CopyTo(scratch.AsSpan(filled));
             filled += segment.Length;
         }
-        if (filled > 0) await _stream.WriteAsync(scratch.AsMemory(0, filled), _shutdown.Token).ConfigureAwait(false);
+        if (filled > 0)
+            await _stream
+                .WriteAsync(scratch.AsMemory(0, filled), _shutdown.Token)
+                .ConfigureAwait(false);
     }
 
     private async Task ReadLoopAsync()
@@ -131,16 +155,29 @@ public sealed partial class AmqpConnection
             {
                 ReadResult result = await _reader.ReadAsync(_shutdown.Token).ConfigureAwait(false);
                 ReadOnlySequence<byte> buffer = result.Buffer;
-                if (!buffer.IsEmpty) Volatile.Write(ref _lastReadTicks, Environment.TickCount64);
-                while (FrameReader.TryRead(ref buffer, (uint)FrameMax, out byte type, out ushort channel,
-                           out ReadOnlySequence<byte> payload))
+                if (!buffer.IsEmpty)
+                    Volatile.Write(ref _lastReadTicks, Environment.TickCount64);
+                while (
+                    FrameReader.TryRead(
+                        ref buffer,
+                        (uint)FrameMax,
+                        out byte type,
+                        out ushort channel,
+                        out ReadOnlySequence<byte> payload
+                    )
+                )
                 {
-                    if (!HandleFrame(type, channel, payload)) return;
+                    if (!HandleFrame(type, channel, payload))
+                        return;
                 }
                 _reader.AdvanceTo(buffer.Start, buffer.End);
                 if (result.IsCompleted)
                 {
-                    Shutdown(new ConnectionClosedException($"Connection to {_options.Host} closed by peer"));
+                    Shutdown(
+                        new ConnectionClosedException(
+                            $"Connection to {_options.Host} closed by peer"
+                        )
+                    );
                     return;
                 }
             }
@@ -151,11 +188,14 @@ public sealed partial class AmqpConnection
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException)
         {
-            Shutdown(new ConnectionClosedException($"Read from {_options.Host} failed: {e.Message}", e));
+            Shutdown(
+                new ConnectionClosedException($"Read from {_options.Host} failed: {e.Message}", e)
+            );
         }
         catch (Exception e)
         {
-            // A parse error or a bug: the stream position is unknown, so the connection can't continue.
+            // A parse error or a bug: the stream position is unknown, so the connection can't
+            // continue.
             Shutdown(new AmqpProtocolException($"Read loop failed: {e.Message}", e));
             await _reader.CompleteAsync(e).ConfigureAwait(false);
         }
@@ -164,15 +204,19 @@ public sealed partial class AmqpConnection
     /// <summary>Dispatches one frame. Returns false when the read loop must stop.</summary>
     private bool HandleFrame(byte type, ushort channelId, ReadOnlySequence<byte> payload)
     {
-        if (type == FrameType.Heartbeat) return true;
+        if (type == FrameType.Heartbeat)
+            return true;
         if (channelId == 0)
         {
             if (type != FrameType.Method)
                 throw new AmqpProtocolException($"Unexpected frame type {type} on channel 0");
-            return WithContiguous(payload, this, static (span, self) => self.HandleConnectionMethod(span));
+            return WithContiguous(payload, this, static (span, self) =>
+                self.HandleConnectionMethod(span)
+            );
         }
         AmqpChannel? channel = GetChannel(channelId);
-        if (channel is null) return true; // Frames for a channel the client already closed
+        if (channel is null)
+            return true; // Frames for a channel the client already closed
         if (type == FrameType.Body)
         {
             channel.HandleBody(payload);
@@ -180,18 +224,28 @@ public sealed partial class AmqpConnection
         }
         return WithContiguous(payload, (channel, type), static (span, s) =>
         {
-            if (s.type == FrameType.Method) s.channel.HandleMethod(span);
-            else if (s.type == FrameType.Header) s.channel.HandleHeader(span);
-            else throw new AmqpProtocolException($"Unexpected frame type {s.type} on channel {s.channel.Id}");
+            if (s.type == FrameType.Method)
+                s.channel.HandleMethod(span);
+            else if (s.type == FrameType.Header)
+                s.channel.HandleHeader(span);
+            else
+                throw new AmqpProtocolException(
+                    $"Unexpected frame type {s.type} on channel {s.channel.Id}"
+                );
             return true;
         });
     }
 
     private delegate bool SpanFunc<TState>(ReadOnlySpan<byte> span, TState state);
 
-    private static bool WithContiguous<TState>(ReadOnlySequence<byte> payload, TState state, SpanFunc<TState> func)
+    private static bool WithContiguous<TState>(
+        ReadOnlySequence<byte> payload,
+        TState state,
+        SpanFunc<TState> func
+    )
     {
-        if (payload.IsSingleSegment) return func(payload.FirstSpan, state);
+        if (payload.IsSingleSegment)
+            return func(payload.FirstSpan, state);
         byte[] rented = Pool.Rent((int)payload.Length);
         try
         {
@@ -231,7 +285,9 @@ public sealed partial class AmqpConnection
                 _updateSecretOk?.TrySetResult();
                 return true;
             default:
-                throw new AmqpProtocolException($"Unexpected method {Method.Name(method)} on channel 0");
+                throw new AmqpProtocolException(
+                    $"Unexpected method {Method.Name(method)} on channel 0"
+                );
         }
     }
 
@@ -239,8 +295,13 @@ public sealed partial class AmqpConnection
     {
         try
         {
-            await WriteAsync(0, static (output, _) => FrameWriter.WriteMethod(output, 0, Method.ConnectionCloseOk),
-                CancellationToken.None).ConfigureAwait(false);
+            await WriteAsync(
+                    0,
+                    static (output, _) =>
+                        FrameWriter.WriteMethod(output, 0, Method.ConnectionCloseOk),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
         }
         catch (AmqpException)
         {
@@ -248,7 +309,10 @@ public sealed partial class AmqpConnection
         }
     }
 
-    /// <summary>Sends heartbeats when idle and closes the connection when the broker is silent for 2 intervals.</summary>
+    /// <summary>
+    /// Sends heartbeats when idle and closes the connection when the broker is silent for 2
+    /// intervals.
+    /// </summary>
     private async Task HeartbeatLoopAsync()
     {
         long intervalMs = Heartbeat * 1000L;
@@ -261,13 +325,19 @@ public sealed partial class AmqpConnection
                 long now = Environment.TickCount64;
                 if (now - Volatile.Read(ref _lastReadTicks) > 2 * intervalMs)
                 {
-                    Shutdown(new ConnectionClosedException(
-                        $"No data from {_options.Host} for {2 * Heartbeat}s (missed heartbeats)"));
+                    Shutdown(
+                        new ConnectionClosedException(
+                            $"No data from {_options.Host} for {2 * Heartbeat}s (missed heartbeats)"
+                        )
+                    );
                     return;
                 }
                 // Not awaited: a publisher blocked on backpressure holds the write lock, and the
                 // dead-peer check above must keep running.
-                if (heartbeat.IsCompleted && now - Volatile.Read(ref _lastWriteTicks) >= intervalMs / 2)
+                if (
+                    heartbeat.IsCompleted
+                    && now - Volatile.Read(ref _lastWriteTicks) >= intervalMs / 2
+                )
                     heartbeat = SendHeartbeatAsync();
             }
         }
@@ -285,7 +355,11 @@ public sealed partial class AmqpConnection
     {
         try
         {
-            await WriteAsync(0, static (output, _) => FrameWriter.WriteHeartbeat(output), _shutdown.Token)
+            await WriteAsync(
+                    0,
+                    static (output, _) => FrameWriter.WriteHeartbeat(output),
+                    _shutdown.Token
+                )
                 .ConfigureAwait(false);
         }
         catch (Exception e) when (e is OperationCanceledException or AmqpException)
@@ -297,46 +371,75 @@ public sealed partial class AmqpConnection
     private async Task HandshakeAsync(CancellationToken cancellationToken)
     {
         await _stream.WriteAsync(ProtocolHeader.ToArray(), cancellationToken).ConfigureAwait(false);
-        byte[] start = await ReadHandshakeMethodAsync(Method.ConnectionStart, cancellationToken).ConfigureAwait(false);
+        byte[] start = await ReadHandshakeMethodAsync(Method.ConnectionStart, cancellationToken)
+            .ConfigureAwait(false);
         ServerProperties = ParseStart(start);
         await WriteHandshakeAsync(BuildStartOk(), cancellationToken).ConfigureAwait(false);
 
-        byte[] tune = await ReadHandshakeMethodAsync(Method.ConnectionTune, cancellationToken).ConfigureAwait(false);
+        byte[] tune = await ReadHandshakeMethodAsync(Method.ConnectionTune, cancellationToken)
+            .ConfigureAwait(false);
         Negotiate(tune);
         await WriteHandshakeAsync(BuildTuneOkAndOpen(), cancellationToken).ConfigureAwait(false);
-        await ReadHandshakeMethodAsync(Method.ConnectionOpenOk, cancellationToken).ConfigureAwait(false);
+        await ReadHandshakeMethodAsync(Method.ConnectionOpenOk, cancellationToken)
+            .ConfigureAwait(false);
         _channels = new AmqpChannel?[ChannelMax + 1];
     }
 
-    private async ValueTask WriteHandshakeAsync(ArrayBufferWriter<byte> frames, CancellationToken cancellationToken)
+    private async ValueTask WriteHandshakeAsync(
+        ArrayBufferWriter<byte> frames,
+        CancellationToken cancellationToken
+    )
     {
         await _stream.WriteAsync(frames.WrittenMemory, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Limit before frame_max is negotiated, so a bad peer can't make the client buffer gigabytes.</summary>
+    /// <summary>
+    /// Limit before frame_max is negotiated, so a bad peer can't make the client buffer gigabytes.
+    /// </summary>
     private const uint HandshakeFrameMax = 131_072;
 
-    private async Task<byte[]> ReadHandshakeMethodAsync(uint expected, CancellationToken cancellationToken)
+    private async Task<byte[]> ReadHandshakeMethodAsync(
+        uint expected,
+        CancellationToken cancellationToken
+    )
     {
         while (true)
         {
             ReadResult result = await _reader.ReadAsync(cancellationToken).ConfigureAwait(false);
             ReadOnlySequence<byte> buffer = result.Buffer;
-            if (FrameReader.TryRead(ref buffer, HandshakeFrameMax, out byte type, out _, out ReadOnlySequence<byte> payload))
+            if (
+                FrameReader.TryRead(
+                    ref buffer,
+                    HandshakeFrameMax,
+                    out byte type,
+                    out _,
+                    out ReadOnlySequence<byte> payload
+                )
+            )
             {
                 byte[] bytes = payload.ToArray();
                 _reader.AdvanceTo(buffer.Start);
-                if (type == FrameType.Heartbeat) continue;
-                uint method = bytes.Length >= 4 ? (uint)(bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]) : 0;
-                if (method == expected) return bytes;
-                if (method == Method.ConnectionClose) throw HandshakeClosed(bytes);
-                throw new AmqpProtocolException($"Expected {Method.Name(expected)} in handshake, got {Method.Name(method)}");
+                if (type == FrameType.Heartbeat)
+                    continue;
+                uint method =
+                    bytes.Length >= 4
+                        ? (uint)(bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3])
+                        : 0;
+                if (method == expected)
+                    return bytes;
+                if (method == Method.ConnectionClose)
+                    throw HandshakeClosed(bytes);
+                throw new AmqpProtocolException(
+                    $"Expected {Method.Name(expected)} in handshake, got {Method.Name(method)}"
+                );
             }
             _reader.AdvanceTo(buffer.Start, buffer.End);
             if (result.IsCompleted)
                 throw new ConnectionClosedException(
-                    $"Broker closed the connection during the handshake (expected {Method.Name(expected)}). " +
-                    "Wrong vhost, bad credentials or TLS mismatch?");
+                    "Broker closed the connection during the handshake "
+                        + $"(expected {Method.Name(expected)}). "
+                        + "Wrong vhost, bad credentials or TLS mismatch?"
+                );
         }
     }
 
@@ -356,7 +459,9 @@ public sealed partial class AmqpConnection
         Dictionary<string, object?> properties = reader.ReadTable();
         string mechanisms = reader.ReadLongString();
         if (!mechanisms.Split(' ').AsSpan().Contains("PLAIN"))
-            throw new AmqpException($"Broker does not support PLAIN authentication, only: {mechanisms}");
+            throw new AmqpException(
+                $"Broker does not support PLAIN authentication, only: {mechanisms}"
+            );
         return properties;
     }
 
@@ -365,8 +470,10 @@ public sealed partial class AmqpConnection
         var clientProperties = new Dictionary<string, object?>
         {
             ["product"] = "CloudAMQP.AmqpClient",
-            ["version"] = typeof(AmqpConnection).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-                ?.InformationalVersion ?? "0",
+            ["version"] = typeof(AmqpConnection)
+                .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+                ?.InformationalVersion
+                ?? "0",
             ["platform"] = $".NET {Environment.Version}",
             ["information"] = "https://github.com/cloudamqp/amqp-client.net",
             ["connection_name"] = _options.ConnectionName ?? AppDomain.CurrentDomain.FriendlyName,
@@ -402,7 +509,10 @@ public sealed partial class AmqpConnection
         int channelMax = reader.ReadUInt16();
         int frameMax = (int)Math.Min(reader.ReadUInt32(), int.MaxValue);
         int heartbeat = reader.ReadUInt16();
-        ChannelMax = NegotiateValue(channelMax == 0 ? ushort.MaxValue : channelMax, _options.ChannelMax);
+        ChannelMax = NegotiateValue(
+            channelMax == 0 ? ushort.MaxValue : channelMax,
+            _options.ChannelMax
+        );
         FrameMax = NegotiateValue(frameMax, _options.FrameMax);
         Heartbeat = _options.Heartbeat switch
         {
@@ -414,7 +524,9 @@ public sealed partial class AmqpConnection
 
     /// <summary>The smaller value, where 0 means no limit.</summary>
     private static int NegotiateValue(int server, int client) =>
-        server == 0 ? client : client == 0 ? server : Math.Min(server, client);
+        server == 0 ? client
+        : client == 0 ? server
+        : Math.Min(server, client);
 
     private ArrayBufferWriter<byte> BuildTuneOkAndOpen()
     {
@@ -424,7 +536,8 @@ public sealed partial class AmqpConnection
         w.WriteUInt32((uint)FrameMax);
         w.WriteUInt16((ushort)Heartbeat);
         FrameWriter.Finish(output, 8);
-        int size = WireWriter.ShortStringSize(_options.VirtualHost, nameof(_options.VirtualHost)) + 2;
+        int size =
+            WireWriter.ShortStringSize(_options.VirtualHost, nameof(_options.VirtualHost)) + 2;
         w = new WireWriter(FrameWriter.BeginMethod(output, 0, Method.ConnectionOpen, size));
         w.WriteShortString(_options.VirtualHost);
         w.WriteUInt8(0); // reserved capabilities

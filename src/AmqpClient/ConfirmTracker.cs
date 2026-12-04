@@ -29,27 +29,34 @@ internal sealed class ConfirmTracker
     {
         get
         {
-            lock (_lock) return _pending.Count;
+            lock (_lock)
+                return _pending.Count;
         }
     }
 
-    /// <summary>Assigns the next sequence number. Call under the connection write lock, right before writing the frames.</summary>
+    /// <summary>
+    /// Assigns the next sequence number. Call under the connection write lock, right before writing
+    /// the frames.
+    /// </summary>
     public ulong Register(ConfirmWaiter? waiter)
     {
         lock (_lock)
         {
-            if (_closed is not null) throw AmqpChannel.ClosedError(_closed);
+            if (_closed is not null)
+                throw AmqpChannel.ClosedError(_closed);
             ulong seq = _nextSeq++;
             _pending[seq] = waiter;
             return seq;
         }
     }
 
-    public ConfirmWaiter RentWaiter() => _pool.TryDequeue(out ConfirmWaiter? waiter) ? waiter : new ConfirmWaiter(this);
+    public ConfirmWaiter RentWaiter() =>
+        _pool.TryDequeue(out ConfirmWaiter? waiter) ? waiter : new ConfirmWaiter(this);
 
     internal void ReturnWaiter(ConfirmWaiter waiter)
     {
-        if (_pool.Count < 1024) _pool.Enqueue(waiter);
+        if (_pool.Count < 1024)
+            _pool.Enqueue(waiter);
     }
 
     /// <summary>Handles basic.ack or basic.nack from the broker.</summary>
@@ -59,30 +66,39 @@ internal sealed class ConfirmTracker
         {
             if (multiple)
             {
-                for (ulong seq = _lowestUnconfirmed; seq <= tag; seq++) SettleOne(seq, ack);
+                for (ulong seq = _lowestUnconfirmed; seq <= tag; seq++)
+                    SettleOne(seq, ack);
             }
             else
             {
                 SettleOne(tag, ack);
             }
-            while (_lowestUnconfirmed < _nextSeq && !_pending.ContainsKey(_lowestUnconfirmed)) _lowestUnconfirmed++;
+            while (_lowestUnconfirmed < _nextSeq && !_pending.ContainsKey(_lowestUnconfirmed))
+                _lowestUnconfirmed++;
             CompleteBarriers();
         }
     }
 
     private void SettleOne(ulong seq, bool ack)
     {
-        if (!_pending.Remove(seq, out ConfirmWaiter? waiter)) return;
-        if (waiter is not null) waiter.SetResult(ack);
-        else if (!ack) _nacked.Add(seq);
+        if (!_pending.Remove(seq, out ConfirmWaiter? waiter))
+            return;
+        if (waiter is not null)
+            waiter.SetResult(ack);
+        else if (!ack)
+            _nacked.Add(seq);
     }
 
-    /// <summary>Waits until every publish so far is confirmed. False if any publish without its own waiter was nacked.</summary>
+    /// <summary>
+    /// Waits until every publish so far is confirmed. False if any publish without its own waiter
+    /// was nacked.
+    /// </summary>
     public ValueTask<bool> WaitForAllAsync()
     {
         lock (_lock)
         {
-            if (_closed is not null) throw AmqpChannel.ClosedError(_closed);
+            if (_closed is not null)
+                throw AmqpChannel.ClosedError(_closed);
             ulong upTo = _nextSeq - 1;
             var barrier = new Barrier(_lastBarrierUpTo, upTo, RentWaiter());
             _lastBarrierUpTo = upTo;
@@ -97,11 +113,15 @@ internal sealed class ConfirmTracker
         for (int i = _barriers.Count - 1; i >= 0; i--)
         {
             Barrier barrier = _barriers[i];
-            if (barrier.UpTo >= _lowestUnconfirmed) continue;
+            if (barrier.UpTo >= _lowestUnconfirmed)
+                continue;
             _barriers.RemoveAt(i);
-            barrier.Waiter.SetResult(!_nacked.Exists(seq => seq > barrier.From && seq <= barrier.UpTo));
+            barrier.Waiter.SetResult(
+                !_nacked.Exists(seq => seq > barrier.From && seq <= barrier.UpTo)
+            );
         }
-        if (_barriers.Count == 0) _nacked.RemoveAll(seq => seq <= _lastBarrierUpTo);
+        if (_barriers.Count == 0)
+            _nacked.RemoveAll(seq => seq <= _lastBarrierUpTo);
     }
 
     /// <summary>Fails every waiter. Later registrations throw.</summary>
@@ -109,20 +129,28 @@ internal sealed class ConfirmTracker
     {
         lock (_lock)
         {
-            if (_closed is not null) return;
+            if (_closed is not null)
+                return;
             _closed = reason;
-            foreach (ConfirmWaiter? waiter in _pending.Values) waiter?.SetException(AmqpChannel.ClosedError(reason));
-            foreach (Barrier barrier in _barriers) barrier.Waiter.SetException(AmqpChannel.ClosedError(reason));
+            foreach (ConfirmWaiter? waiter in _pending.Values)
+                waiter?.SetException(AmqpChannel.ClosedError(reason));
+            foreach (Barrier barrier in _barriers)
+                barrier.Waiter.SetException(AmqpChannel.ClosedError(reason));
             _pending.Clear();
             _barriers.Clear();
         }
     }
 }
 
-/// <summary>A reusable awaitable for one confirm. Returned to the pool after its result is read.</summary>
+/// <summary>
+/// A reusable awaitable for one confirm. Returned to the pool after its result is read.
+/// </summary>
 internal sealed class ConfirmWaiter(ConfirmTracker owner) : IValueTaskSource<bool>
 {
-    private ManualResetValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = true };
+    private ManualResetValueTaskSourceCore<bool> _core = new()
+    {
+        RunContinuationsAsynchronously = true,
+    };
 
     public ValueTask<bool> Task => new(this, _core.Version);
 
@@ -145,6 +173,10 @@ internal sealed class ConfirmWaiter(ConfirmTracker owner) : IValueTaskSource<boo
 
     public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
 
-    public void OnCompleted(Action<object?> continuation, object? state, short token,
-        ValueTaskSourceOnCompletedFlags flags) => _core.OnCompleted(continuation, state, token, flags);
+    public void OnCompleted(
+        Action<object?> continuation,
+        object? state,
+        short token,
+        ValueTaskSourceOnCompletedFlags flags
+    ) => _core.OnCompleted(continuation, state, token, flags);
 }

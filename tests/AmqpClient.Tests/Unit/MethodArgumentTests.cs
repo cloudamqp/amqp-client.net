@@ -1,7 +1,5 @@
 using System.Buffers;
-
 using CloudAMQP.Amqp.Protocol;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -25,7 +23,11 @@ public class MethodArgumentTests
     [InlineData(true, false, 0b01)]
     [InlineData(false, true, 0b10)]
     [InlineData(true, true, 0b11)]
-    public void Basic_nack_puts_multiple_in_bit_0_and_requeue_in_bit_1(bool multiple, bool requeue, int expected)
+    public void Basic_nack_puts_multiple_in_bit_0_and_requeue_in_bit_1(
+        bool multiple,
+        bool requeue,
+        int expected
+    )
     {
         Assert.Equal(expected, AmqpChannel.Bits(multiple, requeue));
     }
@@ -44,8 +46,20 @@ public class MethodArgumentTests
         FrameWriter.Finish(output, size);
         Assert.Equal(size, w.Position);
         Assert.Equal(
-            "01" + "0001" + "0000001F" + "0032000A" + "0000" + "0171" + "0A" +
-            "00000012" + "0C" + "782D6D61782D6C656E677468" + "49" + "0000000A" + "CE",
-            Convert.ToHexString(output.WrittenSpan));
+            "01"
+                + "0001"
+                + "0000001F"
+                + "0032000A"
+                + "0000"
+                + "0171"
+                + "0A"
+                + "00000012"
+                + "0C"
+                + "782D6D61782D6C656E677468"
+                + "49"
+                + "0000000A"
+                + "CE",
+            Convert.ToHexString(output.WrittenSpan)
+        );
     }
 }

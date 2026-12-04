@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-
 using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
@@ -72,77 +71,129 @@ public sealed record Properties
     internal int EncodedSize()
     {
         int size = 2;
-        if (ContentType is not null) size += WireWriter.ShortStringSize(ContentType, nameof(ContentType));
+        if (ContentType is not null)
+            size += WireWriter.ShortStringSize(ContentType, nameof(ContentType));
         if (ContentEncoding is not null)
             size += WireWriter.ShortStringSize(ContentEncoding, nameof(ContentEncoding));
-        if (Headers is not null) size += FieldTable.Size(ReadOnlyHeaders());
-        if (DeliveryMode is not null) size += 1;
-        if (Priority is not null) size += 1;
-        if (CorrelationId is not null) size += WireWriter.ShortStringSize(CorrelationId, nameof(CorrelationId));
-        if (ReplyTo is not null) size += WireWriter.ShortStringSize(ReplyTo, nameof(ReplyTo));
-        if (Expiration is not null) size += WireWriter.ShortStringSize(Expiration, nameof(Expiration));
-        if (MessageId is not null) size += WireWriter.ShortStringSize(MessageId, nameof(MessageId));
-        if (Timestamp is not null) size += 8;
-        if (Type is not null) size += WireWriter.ShortStringSize(Type, nameof(Type));
-        if (UserId is not null) size += WireWriter.ShortStringSize(UserId, nameof(UserId));
-        if (AppId is not null) size += WireWriter.ShortStringSize(AppId, nameof(AppId));
+        if (Headers is not null)
+            size += FieldTable.Size(ReadOnlyHeaders());
+        if (DeliveryMode is not null)
+            size += 1;
+        if (Priority is not null)
+            size += 1;
+        if (CorrelationId is not null)
+            size += WireWriter.ShortStringSize(CorrelationId, nameof(CorrelationId));
+        if (ReplyTo is not null)
+            size += WireWriter.ShortStringSize(ReplyTo, nameof(ReplyTo));
+        if (Expiration is not null)
+            size += WireWriter.ShortStringSize(Expiration, nameof(Expiration));
+        if (MessageId is not null)
+            size += WireWriter.ShortStringSize(MessageId, nameof(MessageId));
+        if (Timestamp is not null)
+            size += 8;
+        if (Type is not null)
+            size += WireWriter.ShortStringSize(Type, nameof(Type));
+        if (UserId is not null)
+            size += WireWriter.ShortStringSize(UserId, nameof(UserId));
+        if (AppId is not null)
+            size += WireWriter.ShortStringSize(AppId, nameof(AppId));
         return size;
     }
 
     internal void Encode(ref WireWriter writer)
     {
         ushort flags = 0;
-        if (ContentType is not null) flags |= ContentTypeFlag;
-        if (ContentEncoding is not null) flags |= ContentEncodingFlag;
-        if (Headers is not null) flags |= HeadersFlag;
-        if (DeliveryMode is not null) flags |= DeliveryModeFlag;
-        if (Priority is not null) flags |= PriorityFlag;
-        if (CorrelationId is not null) flags |= CorrelationIdFlag;
-        if (ReplyTo is not null) flags |= ReplyToFlag;
-        if (Expiration is not null) flags |= ExpirationFlag;
-        if (MessageId is not null) flags |= MessageIdFlag;
-        if (Timestamp is not null) flags |= TimestampFlag;
-        if (Type is not null) flags |= TypeFlag;
-        if (UserId is not null) flags |= UserIdFlag;
-        if (AppId is not null) flags |= AppIdFlag;
+        if (ContentType is not null)
+            flags |= ContentTypeFlag;
+        if (ContentEncoding is not null)
+            flags |= ContentEncodingFlag;
+        if (Headers is not null)
+            flags |= HeadersFlag;
+        if (DeliveryMode is not null)
+            flags |= DeliveryModeFlag;
+        if (Priority is not null)
+            flags |= PriorityFlag;
+        if (CorrelationId is not null)
+            flags |= CorrelationIdFlag;
+        if (ReplyTo is not null)
+            flags |= ReplyToFlag;
+        if (Expiration is not null)
+            flags |= ExpirationFlag;
+        if (MessageId is not null)
+            flags |= MessageIdFlag;
+        if (Timestamp is not null)
+            flags |= TimestampFlag;
+        if (Type is not null)
+            flags |= TypeFlag;
+        if (UserId is not null)
+            flags |= UserIdFlag;
+        if (AppId is not null)
+            flags |= AppIdFlag;
         writer.WriteUInt16(flags);
-        if (ContentType is not null) writer.WriteShortString(ContentType);
-        if (ContentEncoding is not null) writer.WriteShortString(ContentEncoding);
-        if (Headers is not null) writer.WriteTable(ReadOnlyHeaders());
-        if (DeliveryMode is { } deliveryMode) writer.WriteUInt8(deliveryMode);
-        if (Priority is { } priority) writer.WriteUInt8(priority);
-        if (CorrelationId is not null) writer.WriteShortString(CorrelationId);
-        if (ReplyTo is not null) writer.WriteShortString(ReplyTo);
-        if (Expiration is not null) writer.WriteShortString(Expiration);
-        if (MessageId is not null) writer.WriteShortString(MessageId);
-        if (Timestamp is { } timestamp) writer.WriteInt64(timestamp.ToUnixTimeSeconds());
-        if (Type is not null) writer.WriteShortString(Type);
-        if (UserId is not null) writer.WriteShortString(UserId);
-        if (AppId is not null) writer.WriteShortString(AppId);
+        if (ContentType is not null)
+            writer.WriteShortString(ContentType);
+        if (ContentEncoding is not null)
+            writer.WriteShortString(ContentEncoding);
+        if (Headers is not null)
+            writer.WriteTable(ReadOnlyHeaders());
+        if (DeliveryMode is { } deliveryMode)
+            writer.WriteUInt8(deliveryMode);
+        if (Priority is { } priority)
+            writer.WriteUInt8(priority);
+        if (CorrelationId is not null)
+            writer.WriteShortString(CorrelationId);
+        if (ReplyTo is not null)
+            writer.WriteShortString(ReplyTo);
+        if (Expiration is not null)
+            writer.WriteShortString(Expiration);
+        if (MessageId is not null)
+            writer.WriteShortString(MessageId);
+        if (Timestamp is { } timestamp)
+            writer.WriteInt64(timestamp.ToUnixTimeSeconds());
+        if (Type is not null)
+            writer.WriteShortString(Type);
+        if (UserId is not null)
+            writer.WriteShortString(UserId);
+        if (AppId is not null)
+            writer.WriteShortString(AppId);
     }
 
     internal static Properties Decode(ref WireReader reader)
     {
         ushort flags = reader.ReadUInt16();
-        if (flags == 0) return new Properties();
+        if (flags == 0)
+            return new Properties();
         var p = new Properties();
-        if ((flags & ContentTypeFlag) != 0) p.ContentType = reader.ReadShortString();
-        if ((flags & ContentEncodingFlag) != 0) p.ContentEncoding = reader.ReadShortString();
-        if ((flags & HeadersFlag) != 0) p.Headers = reader.ReadTable();
-        if ((flags & DeliveryModeFlag) != 0) p.DeliveryMode = reader.ReadUInt8();
-        if ((flags & PriorityFlag) != 0) p.Priority = reader.ReadUInt8();
-        if ((flags & CorrelationIdFlag) != 0) p.CorrelationId = reader.ReadShortString();
-        if ((flags & ReplyToFlag) != 0) p.ReplyTo = reader.ReadShortString();
-        if ((flags & ExpirationFlag) != 0) p.Expiration = reader.ReadShortString();
-        if ((flags & MessageIdFlag) != 0) p.MessageId = reader.ReadShortString();
-        if ((flags & TimestampFlag) != 0) p.Timestamp = DateTimeOffset.FromUnixTimeSeconds(reader.ReadInt64());
-        if ((flags & TypeFlag) != 0) p.Type = reader.ReadShortString();
-        if ((flags & UserIdFlag) != 0) p.UserId = reader.ReadShortString();
-        if ((flags & AppIdFlag) != 0) p.AppId = reader.ReadShortString();
+        if ((flags & ContentTypeFlag) != 0)
+            p.ContentType = reader.ReadShortString();
+        if ((flags & ContentEncodingFlag) != 0)
+            p.ContentEncoding = reader.ReadShortString();
+        if ((flags & HeadersFlag) != 0)
+            p.Headers = reader.ReadTable();
+        if ((flags & DeliveryModeFlag) != 0)
+            p.DeliveryMode = reader.ReadUInt8();
+        if ((flags & PriorityFlag) != 0)
+            p.Priority = reader.ReadUInt8();
+        if ((flags & CorrelationIdFlag) != 0)
+            p.CorrelationId = reader.ReadShortString();
+        if ((flags & ReplyToFlag) != 0)
+            p.ReplyTo = reader.ReadShortString();
+        if ((flags & ExpirationFlag) != 0)
+            p.Expiration = reader.ReadShortString();
+        if ((flags & MessageIdFlag) != 0)
+            p.MessageId = reader.ReadShortString();
+        if ((flags & TimestampFlag) != 0)
+            p.Timestamp = DateTimeOffset.FromUnixTimeSeconds(reader.ReadInt64());
+        if ((flags & TypeFlag) != 0)
+            p.Type = reader.ReadShortString();
+        if ((flags & UserIdFlag) != 0)
+            p.UserId = reader.ReadShortString();
+        if ((flags & AppIdFlag) != 0)
+            p.AppId = reader.ReadShortString();
         return p;
     }
 
     private IReadOnlyDictionary<string, object?>? ReadOnlyHeaders() =>
-        Headers as IReadOnlyDictionary<string, object?> ??
-        (Headers is null ? null : new Dictionary<string, object?>(Headers));
+        Headers as IReadOnlyDictionary<string, object?>
+        ?? (Headers is null ? null : new Dictionary<string, object?>(Headers));
 }

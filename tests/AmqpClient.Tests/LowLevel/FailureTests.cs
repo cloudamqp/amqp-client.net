@@ -19,8 +19,9 @@ public class FailureTests : LowLevelTest
         await confirmChannel.ConfirmSelectAsync(Ct);
         proxy.Freeze();
         Task rpc = rpcChannel.QueueDeclareAsync("", false, true, true, cancellationToken: Ct);
-        Task confirm = confirmChannel.BasicPublishConfirmAsync("m"u8.ToArray(), "", queue,
-            cancellationToken: Ct).AsTask();
+        Task confirm = confirmChannel
+            .BasicPublishConfirmAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct)
+            .AsTask();
         await confirmChannel.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
         Task<bool> waitAll = confirmChannel.WaitForConfirmsAsync(Ct);
         await Task.Delay(200, Ct);
@@ -37,10 +38,12 @@ public class FailureTests : LowLevelTest
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Took {sw.Elapsed}");
         Assert.True(conn.IsClosed);
         Assert.True(ch.IsClosed);
-        await Assert.ThrowsAsync<ConnectionClosedException>(
-            () => ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct).AsTask());
-        await Assert.ThrowsAsync<ConnectionClosedException>(() => PublishConfirmedAsync(
-            confirmChannel, "", queue));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct).AsTask()
+        );
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            PublishConfirmedAsync(confirmChannel, "", queue)
+        );
         await Assert.ThrowsAsync<ConnectionClosedException>(() => conn.OpenChannelAsync(Ct));
         await Within(conn.CloseAsync());
     }
@@ -51,12 +54,17 @@ public class FailureTests : LowLevelTest
         await using var proxy = new TcpProxy();
         AmqpConnection conn = await ConnectAsync(ConnectionOptions.Parse(proxy.Uri()));
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
-        AmqpConsumer consumer = await ch.BasicConsumeAsync(await TempQueueAsync(ch),
-            cancellationToken: Ct);
-        Task reading = Task.Run(async () =>
-        {
-            await foreach (Message _ in consumer.ReadAllAsync(Ct)) { }
-        }, Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            await TempQueueAsync(ch),
+            cancellationToken: Ct
+        );
+        Task reading = Task.Run(
+            async () =>
+            {
+                await foreach (Message _ in consumer.ReadAllAsync(Ct)) { }
+            },
+            Ct
+        );
 
         proxy.Cut();
 
@@ -67,8 +75,9 @@ public class FailureTests : LowLevelTest
     public async Task Frozen_peer_is_detected_by_heartbeats_within_a_few_seconds()
     {
         await using var proxy = new TcpProxy();
-        AmqpConnection conn = await ConnectAsync(ConnectionOptions.Parse(proxy.Uri(
-            "?heartbeat=1")));
+        AmqpConnection conn = await ConnectAsync(
+            ConnectionOptions.Parse(proxy.Uri("?heartbeat=1"))
+        );
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         Assert.Equal(1, conn.Heartbeat);
         var sw = Stopwatch.StartNew();
@@ -104,19 +113,26 @@ public class FailureTests : LowLevelTest
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         cts.CancelAfter(300);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => ch.QueueDeclareAsync(late, false, true, true, cancellationToken: cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ch.QueueDeclareAsync(late, false, true, true, cancellationToken: cts.Token)
+        );
 
         Assert.True(ch.IsClosed);
-        await Assert.ThrowsAsync<ChannelClosedException>(() => ch.BasicQosAsync(1,
-            cancellationToken: Ct));
+        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.BasicQosAsync(1, cancellationToken: Ct)
+        );
         proxy.Unfreeze();
         for (int i = 0; i < 5; i++)
         {
             AmqpChannel next = await conn.OpenChannelAsync(Ct);
             string expected = Broker.Name("next");
-            QueueDeclareResult q = await next.QueueDeclareAsync(expected, false, true, true,
-                cancellationToken: Ct);
+            QueueDeclareResult q = await next.QueueDeclareAsync(
+                expected,
+                false,
+                true,
+                true,
+                cancellationToken: Ct
+            );
             Assert.Equal(expected, q.QueueName);
             await Within(next.CloseAsync());
         }
@@ -128,9 +144,15 @@ public class FailureTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => ch.QueueDeclareAsync("", false, true, true,
-                cancellationToken: new CancellationToken(true)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ch.QueueDeclareAsync(
+                "",
+                false,
+                true,
+                true,
+                cancellationToken: new CancellationToken(true)
+            )
+        );
 
         Assert.False(ch.IsClosed);
         await TempQueueAsync(ch);
@@ -141,8 +163,9 @@ public class FailureTests : LowLevelTest
     {
         await using var proxy = new TcpProxy { Down = true };
 
-        await Assert.ThrowsAsync<ConnectionClosedException>(
-            () => AmqpConnection.ConnectAsync(ConnectionOptions.Parse(proxy.Uri()), Ct));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync(ConnectionOptions.Parse(proxy.Uri()), Ct)
+        );
 
         Assert.Equal(1, proxy.Accepted);
     }
@@ -169,8 +192,9 @@ public class FailureTests : LowLevelTest
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         cts.CancelAfter(300);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => conn.OpenChannelAsync(
-            cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            conn.OpenChannelAsync(cts.Token)
+        );
         Task<AmqpChannel> sentWhileFrozen = conn.OpenChannelAsync(Ct);
         await Task.Delay(100, Ct);
         proxy.Unfreeze();
@@ -180,8 +204,13 @@ public class FailureTests : LowLevelTest
         {
             AmqpChannel ch = await conn.OpenChannelAsync(Ct);
             string expected = Broker.Name("after-open");
-            QueueDeclareResult q = await ch.QueueDeclareAsync(expected, false, true, true,
-                cancellationToken: Ct);
+            QueueDeclareResult q = await ch.QueueDeclareAsync(
+                expected,
+                false,
+                true,
+                true,
+                cancellationToken: Ct
+            );
             Assert.Equal(expected, q.QueueName);
         }
         Assert.False(conn.IsClosed, conn.Completion.Exception?.InnerException?.Message);
@@ -201,11 +230,19 @@ public class FailureTests : LowLevelTest
         proxy.Freeze();
         var sw = Stopwatch.StartNew();
 
-        Task publishing = Task.Run(async () =>
-        {
-            while (true) await ch.BasicPublishAsync(body, "", Broker.Name("nowhere"),
-                cancellationToken: Ct);
-        }, Ct);
+        Task publishing = Task.Run(
+            async () =>
+            {
+                while (true)
+                    await ch.BasicPublishAsync(
+                        body,
+                        "",
+                        Broker.Name("nowhere"),
+                        cancellationToken: Ct
+                    );
+            },
+            Ct
+        );
 
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(6), $"Took {sw.Elapsed}");

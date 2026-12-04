@@ -44,13 +44,15 @@ public sealed class TcpProxy : IAsyncDisposable
     /// <summary>Closes every proxied connection. New connections still work.</summary>
     public void Cut()
     {
-        foreach (Pair pair in _pairs.Keys) Close(pair);
+        foreach (Pair pair in _pairs.Keys)
+            Close(pair);
     }
 
     /// <summary>Stops forwarding bytes but keeps the sockets open.</summary>
     public void Freeze()
     {
-        if (_thawed.Task.IsCompleted) _thawed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (_thawed.Task.IsCompleted)
+            _thawed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     /// <summary>Forwards bytes again.</summary>
@@ -115,7 +117,8 @@ public sealed class TcpProxy : IAsyncDisposable
             while (true)
             {
                 int read = await input.ReadAsync(buffer, _stop.Token);
-                if (read == 0) return;
+                if (read == 0)
+                    return;
                 await _thawed.Task.WaitAsync(_stop.Token);
                 await output.WriteAsync(buffer.AsMemory(0, read), _stop.Token);
             }
@@ -128,7 +131,8 @@ public sealed class TcpProxy : IAsyncDisposable
 
     private void Close(Pair pair)
     {
-        if (!_pairs.TryRemove(pair, out _)) return;
+        if (!_pairs.TryRemove(pair, out _))
+            return;
         pair.Client.Client.LingerState = new LingerOption(true, 0); // RST, like a dropped network
         pair.Client.Dispose();
         pair.Server.Dispose();

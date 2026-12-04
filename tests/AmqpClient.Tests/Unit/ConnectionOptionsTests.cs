@@ -73,8 +73,9 @@ public class ConnectionOptionsTests
     public void All_query_parameters_are_read()
     {
         var o = ConnectionOptions.Parse(
-            "amqps://h/v?heartbeat=15&frame_max=8192&channel_max=100&connection_name=my%20app" +
-            "&verify_peer=false&connect_timeout=2.5&keepalive=30:5:4&unknown=1");
+            "amqps://h/v?heartbeat=15&frame_max=8192&channel_max=100&connection_name=my%20app"
+                + "&verify_peer=false&connect_timeout=2.5&keepalive=30:5:4&unknown=1"
+        );
         Assert.Equal(15, o.Heartbeat);
         Assert.Equal(8192, o.FrameMax);
         Assert.Equal(100, o.ChannelMax);
@@ -98,7 +99,10 @@ public class ConnectionOptionsTests
     [InlineData("peer", true)]
     public void Verify_peer_is_off_only_for_false_none_or_zero(string value, bool expected)
     {
-        Assert.Equal(expected, ConnectionOptions.Parse($"amqps://h?verify_peer={value}").VerifyPeer);
+        Assert.Equal(
+            expected,
+            ConnectionOptions.Parse($"amqps://h?verify_peer={value}").VerifyPeer
+        );
     }
 
     [Theory]
@@ -134,7 +138,9 @@ public class ConnectionOptionsTests
     [Fact]
     public void Relative_uri_throws_without_leaking_the_password()
     {
-        var error = Assert.Throws<ArgumentException>(() => ConnectionOptions.Parse("user:secret@host"));
+        var error = Assert.Throws<ArgumentException>(() =>
+            ConnectionOptions.Parse("user:secret@host")
+        );
         Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
     }
 
@@ -168,7 +174,14 @@ public class ConnectionOptionsTests
     public void Validate_accepts_defaults()
     {
         new ConnectionOptions().Validate();
-        (new ConnectionOptions() with { FrameMax = 4096, ChannelMax = 1, Heartbeat = 0 }).Validate();
+        (
+            new ConnectionOptions() with
+            {
+                FrameMax = 4096,
+                ChannelMax = 1,
+                Heartbeat = 0,
+            }
+        ).Validate();
         (new ConnectionOptions() with { ChannelMax = 65535, Heartbeat = 65535 }).Validate();
     }
 
@@ -178,9 +191,19 @@ public class ConnectionOptionsTests
     [InlineData(131072, 65536, 60, nameof(ConnectionOptions.ChannelMax))]
     [InlineData(131072, 2048, -1, nameof(ConnectionOptions.Heartbeat))]
     [InlineData(131072, 2048, 65536, nameof(ConnectionOptions.Heartbeat))]
-    public void Validate_rejects_out_of_range_values(int frameMax, int channelMax, int heartbeat, string param)
+    public void Validate_rejects_out_of_range_values(
+        int frameMax,
+        int channelMax,
+        int heartbeat,
+        string param
+    )
     {
-        var o = new ConnectionOptions { FrameMax = frameMax, ChannelMax = channelMax, Heartbeat = heartbeat };
+        var o = new ConnectionOptions
+        {
+            FrameMax = frameMax,
+            ChannelMax = channelMax,
+            Heartbeat = heartbeat,
+        };
         var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
         Assert.Equal(param, error.ParamName);
     }

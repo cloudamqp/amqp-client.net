@@ -10,8 +10,13 @@ public class TopologyTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
 
-        QueueDeclareResult q = await ch.QueueDeclareAsync("", false, true, true,
-            cancellationToken: Ct);
+        QueueDeclareResult q = await ch.QueueDeclareAsync(
+            "",
+            false,
+            true,
+            true,
+            cancellationToken: Ct
+        );
 
         Assert.StartsWith("amq.gen-", q.QueueName, StringComparison.Ordinal);
         Assert.Equal(0u, q.MessageCount);
@@ -23,12 +28,16 @@ public class TopologyTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         string queue = await TempQueueAsync(ch);
-        for (int i = 0; i < 3; i++) await PublishConfirmedAsync(ch, "", queue);
+        for (int i = 0; i < 3; i++)
+            await PublishConfirmedAsync(ch, "", queue);
         await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
         AmqpChannel other = await ch.Connection.OpenChannelAsync(Ct);
 
-        QueueDeclareResult q = await other.QueueDeclareAsync(queue, passive: true,
-            cancellationToken: Ct);
+        QueueDeclareResult q = await other.QueueDeclareAsync(
+            queue,
+            passive: true,
+            cancellationToken: Ct
+        );
 
         Assert.Equal(queue, q.QueueName);
         Assert.Equal(1u, q.ConsumerCount);
@@ -59,13 +68,21 @@ public class TopologyTests : LowLevelTest
     {
         AmqpConnection conn = await ConnectAsync();
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
-        string queue = await TempQueueAsync(ch,
-            new Dictionary<string, object?> { ["x-max-length"] = 10 });
+        string queue = await TempQueueAsync(
+            ch,
+            new Dictionary<string, object?> { ["x-max-length"] = 10 }
+        );
 
-        var e = await Assert.ThrowsAsync<ChannelClosedException>(() => ch.QueueDeclareAsync(
-            queue, false, true, true,
+        var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.QueueDeclareAsync(
+                queue,
+                false,
+                true,
+                true,
                 arguments: new Dictionary<string, object?> { ["x-max-length"] = 20 },
-            cancellationToken: Ct));
+                cancellationToken: Ct
+            )
+        );
 
         Assert.Equal(406, e.ReplyCode);
     }
@@ -75,15 +92,18 @@ public class TopologyTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         string queue = await TempQueueAsync(ch);
-        for (int i = 0; i < 5; i++) await PublishConfirmedAsync(ch, "", queue);
+        for (int i = 0; i < 5; i++)
+            await PublishConfirmedAsync(ch, "", queue);
 
         Assert.Equal(5u, await ch.QueuePurgeAsync(queue, Ct));
         Assert.Equal(0u, await ch.QueuePurgeAsync(queue, Ct));
-        for (int i = 0; i < 3; i++) await PublishConfirmedAsync(ch, "", queue);
+        for (int i = 0; i < 3; i++)
+            await PublishConfirmedAsync(ch, "", queue);
         Assert.Equal(3u, await ch.QueueDeleteAsync(queue, cancellationToken: Ct));
 
-        var e = await Assert.ThrowsAsync<ChannelClosedException>(
-            () => ch.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct));
+        var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct)
+        );
         Assert.Equal(404, e.ReplyCode);
     }
 
@@ -94,8 +114,9 @@ public class TopologyTests : LowLevelTest
         string queue = await TempQueueAsync(ch);
         await PublishConfirmedAsync(ch, "", queue);
 
-        var e = await Assert.ThrowsAsync<ChannelClosedException>(
-            () => ch.QueueDeleteAsync(queue, ifEmpty: true, cancellationToken: Ct));
+        var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.QueueDeleteAsync(queue, ifEmpty: true, cancellationToken: Ct)
+        );
 
         Assert.Equal(406, e.ReplyCode);
     }
@@ -147,15 +168,30 @@ public class TopologyTests : LowLevelTest
         string exchange = ExchangeName("headers");
         await ch.ExchangeDeclareAsync(exchange, "headers", durable: false, cancellationToken: Ct);
         string queue = await TempQueueAsync(ch);
-        await ch.QueueBindAsync(queue, exchange, arguments: new Dictionary<string, object?>
-        {
-            ["x-match"] = "all", ["kind"] = "a", ["level"] = 2,
-        }, cancellationToken: Ct);
+        await ch.QueueBindAsync(
+            queue,
+            exchange,
+            arguments: new Dictionary<string, object?>
+            {
+                ["x-match"] = "all",
+                ["kind"] = "a",
+                ["level"] = 2,
+            },
+            cancellationToken: Ct
+        );
 
-        await PublishConfirmedAsync(ch, exchange, "", properties: Headers(("kind", "a"), ("level",
-            2)));
-        await PublishConfirmedAsync(ch, exchange, "", properties: Headers(("kind", "a"), ("level",
-            3)));
+        await PublishConfirmedAsync(
+            ch,
+            exchange,
+            "",
+            properties: Headers(("kind", "a"), ("level", 2))
+        );
+        await PublishConfirmedAsync(
+            ch,
+            exchange,
+            "",
+            properties: Headers(("kind", "a"), ("level", 3))
+        );
 
         Assert.Equal(1u, await MessageCountAsync(ch, queue));
     }
@@ -167,13 +203,19 @@ public class TopologyTests : LowLevelTest
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         string exchange = Broker.Name("deleted");
         await ch.ExchangeDeclareAsync(exchange, "fanout", durable: false, cancellationToken: Ct);
-        await ch.ExchangeDeclareAsync(exchange, "fanout", durable: false, passive: true,
-            cancellationToken: Ct);
+        await ch.ExchangeDeclareAsync(
+            exchange,
+            "fanout",
+            durable: false,
+            passive: true,
+            cancellationToken: Ct
+        );
 
         await ch.ExchangeDeleteAsync(exchange, cancellationToken: Ct);
 
-        var e = await Assert.ThrowsAsync<ChannelClosedException>(() => ch.ExchangeDeclareAsync(
-            exchange, "fanout", passive: true, cancellationToken: Ct));
+        var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.ExchangeDeclareAsync(exchange, "fanout", passive: true, cancellationToken: Ct)
+        );
         Assert.Equal(404, e.ReplyCode);
     }
 
@@ -184,8 +226,9 @@ public class TopologyTests : LowLevelTest
         string exchange = ExchangeName("type");
         await ch.ExchangeDeclareAsync(exchange, "fanout", durable: false, cancellationToken: Ct);
 
-        var e = await Assert.ThrowsAsync<ChannelClosedException>(() => ch.ExchangeDeclareAsync(
-            exchange, "topic", durable: false, cancellationToken: Ct));
+        var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.ExchangeDeclareAsync(exchange, "topic", durable: false, cancellationToken: Ct)
+        );
 
         Assert.Equal(406, e.ReplyCode);
     }

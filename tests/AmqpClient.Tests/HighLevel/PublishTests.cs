@@ -1,5 +1,4 @@
 using System.Text;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -17,15 +16,26 @@ public class PublishTests
         await queue.PublishAndForgetAsync("forget", cancellationToken: Wait.Ct);
         Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
 
-        Assert.Equal((byte)2, (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.DeliveryMode);
-        Assert.Equal((byte)1, (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.DeliveryMode);
-        Assert.Equal((byte)2, (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.DeliveryMode);
+        Assert.Equal(
+            (byte)2,
+            (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.DeliveryMode
+        );
+        Assert.Equal(
+            (byte)1,
+            (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.DeliveryMode
+        );
+        Assert.Equal(
+            (byte)2,
+            (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.DeliveryMode
+        );
     }
 
     [Fact]
     public async Task PublishAsync_does_not_change_the_callers_properties()
     {
-        await using var client = await Clients.StartAsync(options: new ClientOptions { Codecs = Clients.Encrypted(1) });
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         var headers = new Dictionary<string, object?> { ["app"] = "test" };
         var props = new Properties { MessageId = "m1", Headers = headers };
@@ -51,7 +61,11 @@ public class PublishTests
         await queue.PublishAsync("text ✓", cancellationToken: Wait.Ct);
         await queue.PublishAsync(new byte[] { 0, 1, 255 }, cancellationToken: Wait.Ct);
         await queue.PublishAsync(new Order(42, "Grace"), cancellationToken: Wait.Ct);
-        await queue.PublishAsync("<x/>", new Properties { ContentType = "application/xml" }, Wait.Ct);
+        await queue.PublishAsync(
+            "<x/>",
+            new Properties { ContentType = "application/xml" },
+            Wait.Ct
+        );
 
         var text = (await queue.GetAsync(noAck: true, Wait.Ct))!;
         Assert.Equal("text/plain", text.Properties.ContentType);
@@ -63,17 +77,25 @@ public class PublishTests
         Assert.Equal("application/json", json.Properties.ContentType);
         Assert.Equal("""{"orderId":42,"customerName":"Grace"}""", json.BodyString);
         Assert.Equal(new Order(42, "Grace"), json.Parse<Order>());
-        Assert.Equal("application/xml", (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.ContentType);
+        Assert.Equal(
+            "application/xml",
+            (await queue.GetAsync(noAck: true, Wait.Ct))!.Properties.ContentType
+        );
     }
 
     [Fact]
-    public async Task Publishing_an_object_with_an_unknown_content_type_throws_NotSupportedException()
+    public async Task Publishing_an_object_with_an_unknown_content_type_throws()
     {
         await using var client = await Clients.StartAsync();
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
         await Assert.ThrowsAsync<NotSupportedException>(() =>
-            queue.PublishAsync(new Order(1, "x"), new Properties { ContentType = "application/x-unknown" }, Wait.Ct));
+            queue.PublishAsync(
+                new Order(1, "x"),
+                new Properties { ContentType = "application/x-unknown" },
+                Wait.Ct
+            )
+        );
     }
 
     [Fact]
@@ -82,7 +104,8 @@ public class PublishTests
         await using var client = await Clients.StartAsync();
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
-        for (int i = 0; i < 500; i++) await queue.PublishAndForgetAsync(i, cancellationToken: Wait.Ct);
+        for (int i = 0; i < 500; i++)
+            await queue.PublishAndForgetAsync(i, cancellationToken: Wait.Ct);
 
         Assert.True(await Wait.For(client.WaitForConfirmsAsync(Wait.Ct)));
         Assert.Equal(500u, await queue.PurgeAsync(Wait.Ct));
@@ -97,10 +120,18 @@ public class PublishTests
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         byte[] body = Encoding.UTF8.GetBytes("payload");
 
-        var publishers = Enumerable.Range(0, Tasks).Select(_ => Task.Run(async () =>
-        {
-            for (int i = 0; i < PerTask; i++) await queue.PublishAsync(body, cancellationToken: Wait.Ct);
-        }, Wait.Ct));
+        var publishers = Enumerable
+            .Range(0, Tasks)
+            .Select(_ =>
+                Task.Run(
+                    async () =>
+                    {
+                        for (int i = 0; i < PerTask; i++)
+                            await queue.PublishAsync(body, cancellationToken: Wait.Ct);
+                    },
+                    Wait.Ct
+                )
+            );
         await Task.WhenAll(publishers).WaitAsync(TimeSpan.FromSeconds(30), Wait.Ct);
 
         Assert.Equal((uint)(Tasks * PerTask), await queue.PurgeAsync(Wait.Ct));
@@ -110,13 +141,22 @@ public class PublishTests
     public async Task A_nacked_publish_throws_PublishNackedException()
     {
         await using var client = await Clients.StartAsync();
-        var queue = await client.QueueAsync(options: new QueueOptions
-        {
-            Arguments = new Dictionary<string, object?> { ["x-max-length"] = 1, ["x-overflow"] = "reject-publish" },
-        }, cancellationToken: Wait.Ct);
+        var queue = await client.QueueAsync(
+            options: new QueueOptions
+            {
+                Arguments = new Dictionary<string, object?>
+                {
+                    ["x-max-length"] = 1,
+                    ["x-overflow"] = "reject-publish",
+                },
+            },
+            cancellationToken: Wait.Ct
+        );
 
         await queue.PublishAsync("fits", cancellationToken: Wait.Ct);
-        await Assert.ThrowsAsync<PublishNackedException>(() => Wait.For(queue.PublishAsync("overflow", cancellationToken: Wait.Ct)));
+        await Assert.ThrowsAsync<PublishNackedException>(() =>
+            Wait.For(queue.PublishAsync("overflow", cancellationToken: Wait.Ct))
+        );
 
         await queue.PublishAndForgetAsync("overflow", cancellationToken: Wait.Ct);
         Assert.False(await Wait.For(client.WaitForConfirmsAsync(Wait.Ct)));
@@ -131,7 +171,10 @@ public class PublishTests
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
         var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
-            Wait.For(client.PublishAsync("lost", Broker.Name("missing"), "", cancellationToken: Wait.Ct)));
+            Wait.For(
+                client.PublishAsync("lost", Broker.Name("missing"), "", cancellationToken: Wait.Ct)
+            )
+        );
         Assert.Equal(404, error.ReplyCode);
 
         await queue.PublishAsync("next", cancellationToken: Wait.Ct);

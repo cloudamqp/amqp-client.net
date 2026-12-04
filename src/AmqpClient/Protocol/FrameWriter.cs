@@ -7,11 +7,20 @@ namespace CloudAMQP.Amqp.Protocol;
 /// <summary>Writes complete frames into an <see cref="IBufferWriter{T}"/>.</summary>
 internal static class FrameWriter
 {
-    /// <summary>Reserves a method frame. Write the payload after the class and method IDs, then call Finish.</summary>
-    public static Span<byte> BeginMethod(IBufferWriter<byte> output, ushort channel, uint method, int argsSize)
+    /// <summary>
+    /// Reserves a method frame. Write the payload after the class and method IDs, then call Finish.
+    /// </summary>
+    public static Span<byte> BeginMethod(
+        IBufferWriter<byte> output,
+        ushort channel,
+        uint method,
+        int argsSize
+    )
     {
         int payload = 4 + argsSize;
-        Span<byte> span = output.GetSpan(FrameType.Overhead + payload)[..(FrameType.Overhead + payload)];
+        Span<byte> span = output.GetSpan(FrameType.Overhead + payload)[
+            ..(FrameType.Overhead + payload)
+        ];
         span[0] = FrameType.Method;
         BinaryPrimitives.WriteUInt16BigEndian(span[1..], channel);
         BinaryPrimitives.WriteUInt32BigEndian(span[3..], (uint)payload);
@@ -23,16 +32,26 @@ internal static class FrameWriter
     public static void Finish(IBufferWriter<byte> output, int argsSize) =>
         output.Advance(FrameType.Overhead + 4 + argsSize);
 
-    /// <summary>Writes a method frame with no arguments, or only fixed-size ones written by the caller.</summary>
+    /// <summary>
+    /// Writes a method frame with no arguments, or only fixed-size ones written by the caller.
+    /// </summary>
     public static void WriteMethod(IBufferWriter<byte> output, ushort channel, uint method)
     {
         BeginMethod(output, channel, method, 0);
         Finish(output, 0);
     }
 
-    /// <summary>Writes a content header frame. <paramref name="propsSize"/> must come from <see cref="Properties.EncodedSize"/>, or be 2 for null.</summary>
+    /// <summary>
+    /// Writes a content header frame. <paramref name="propsSize"/> must come from <see
+    /// cref="Properties.EncodedSize"/>, or be 2 for null.
+    /// </summary>
     public static void WriteHeader(
-        IBufferWriter<byte> output, ushort channel, long bodySize, Properties? properties, int propsSize)
+        IBufferWriter<byte> output,
+        ushort channel,
+        long bodySize,
+        Properties? properties,
+        int propsSize
+    )
     {
         int payload = 12 + propsSize;
         Span<byte> span = output.GetSpan(FrameType.Overhead + payload);
@@ -55,8 +74,15 @@ internal static class FrameWriter
         output.Advance(FrameType.Overhead + payload);
     }
 
-    /// <summary>Writes the body as one or more body frames, each at most <paramref name="frameMax"/> bytes.</summary>
-    public static void WriteBody(IBufferWriter<byte> output, ushort channel, ReadOnlySpan<byte> body, int frameMax)
+    /// <summary>
+    /// Writes the body as one or more body frames, each at most <paramref name="frameMax"/> bytes.
+    /// </summary>
+    public static void WriteBody(
+        IBufferWriter<byte> output,
+        ushort channel,
+        ReadOnlySpan<byte> body,
+        int frameMax
+    )
     {
         int maxChunk = frameMax - FrameType.Overhead;
         while (!body.IsEmpty)

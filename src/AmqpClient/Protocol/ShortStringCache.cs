@@ -15,9 +15,11 @@ internal sealed class ShortStringCache
     public string Read(ref WireReader reader)
     {
         int length = reader.ReadUInt8();
-        if (length == 0) return "";
+        if (length == 0)
+            return "";
         ReadOnlySpan<byte> bytes = reader.ReadBytes(length);
-        if (bytes.SequenceEqual(_bytes)) return _value;
+        if (bytes.SequenceEqual(_bytes))
+            return _value;
         _bytes = bytes.ToArray();
         _value = Encoding.UTF8.GetString(bytes);
         return _value;

@@ -186,7 +186,7 @@ The broker sets the limit for most of these numbers. Do your own measurements wi
 ```sh
 mise install                                # .NET SDK from mise.toml
 dotnet test --project tests/AmqpClient.Tests # needs a broker on localhost:5672
-dotnet format --verify-no-changes
+dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
 ```
 
 To use a different broker for the tests, set `AMQP_URL`.

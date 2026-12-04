@@ -1,7 +1,5 @@
 using System.Buffers.Binary;
-
 using CloudAMQP.Amqp.Protocol;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -25,22 +23,27 @@ public class PropertiesTests
         return properties;
     }
 
-    private static Properties All() => new()
-    {
-        ContentType = "application/json",
-        ContentEncoding = "gzip",
-        Headers = new Dictionary<string, object?> { ["x-count"] = 3, ["nested"] = new Dictionary<string, object?> { ["a"] = "b" } },
-        DeliveryMode = 2,
-        Priority = 9,
-        CorrelationId = "corr-1",
-        ReplyTo = "amq.rabbitmq.reply-to",
-        Expiration = "60000",
-        MessageId = "msg-ö",
-        Timestamp = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000),
-        Type = "order.created",
-        UserId = "guest",
-        AppId = "tests",
-    };
+    private static Properties All() =>
+        new()
+        {
+            ContentType = "application/json",
+            ContentEncoding = "gzip",
+            Headers = new Dictionary<string, object?>
+            {
+                ["x-count"] = 3,
+                ["nested"] = new Dictionary<string, object?> { ["a"] = "b" },
+            },
+            DeliveryMode = 2,
+            Priority = 9,
+            CorrelationId = "corr-1",
+            ReplyTo = "amq.rabbitmq.reply-to",
+            Expiration = "60000",
+            MessageId = "msg-ö",
+            Timestamp = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000),
+            Type = "order.created",
+            UserId = "guest",
+            AppId = "tests",
+        };
 
     [Fact]
     public void All_13_properties_round_trip()
@@ -51,7 +54,10 @@ public class PropertiesTests
         Assert.Equal(expected.ContentType, actual.ContentType);
         Assert.Equal(expected.ContentEncoding, actual.ContentEncoding);
         Assert.Equal(3, actual.Headers!["x-count"]);
-        Assert.Equal("b", Assert.IsType<Dictionary<string, object?>>(actual.Headers["nested"])["a"]);
+        Assert.Equal(
+            "b",
+            Assert.IsType<Dictionary<string, object?>>(actual.Headers["nested"])["a"]
+        );
         Assert.Equal(expected.DeliveryMode, actual.DeliveryMode);
         Assert.Equal(expected.Priority, actual.Priority);
         Assert.Equal(expected.CorrelationId, actual.CorrelationId);
@@ -129,15 +135,26 @@ public class PropertiesTests
     [Fact]
     public void Encodes_values_in_flag_order()
     {
-        var p = new Properties { ContentType = "t", DeliveryMode = 2, Timestamp = DateTimeOffset.FromUnixTimeSeconds(1) };
+        var p = new Properties
+        {
+            ContentType = "t",
+            DeliveryMode = 2,
+            Timestamp = DateTimeOffset.FromUnixTimeSeconds(1),
+        };
         Assert.Equal("9040" + "0174" + "02" + "0000000000000001", Convert.ToHexString(Encode(p)));
     }
 
     [Fact]
     public void Timestamp_is_truncated_to_seconds()
     {
-        var p = new Properties { Timestamp = new DateTimeOffset(2024, 1, 1, 0, 0, 0, 999, TimeSpan.Zero) };
-        Assert.Equal(new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero), Decode(Encode(p)).Timestamp);
+        var p = new Properties
+        {
+            Timestamp = new DateTimeOffset(2024, 1, 1, 0, 0, 0, 999, TimeSpan.Zero),
+        };
+        Assert.Equal(
+            new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            Decode(Encode(p)).Timestamp
+        );
     }
 
     [Fact]
@@ -189,7 +206,10 @@ public class PropertiesTests
     [Fact]
     public void Headers_with_unsupported_value_throw_before_writing()
     {
-        var p = new Properties { Headers = new Dictionary<string, object?> { ["bad"] = new object() } };
+        var p = new Properties
+        {
+            Headers = new Dictionary<string, object?> { ["bad"] = new object() },
+        };
         Assert.Throws<NotSupportedException>(() => p.EncodedSize());
     }
 }

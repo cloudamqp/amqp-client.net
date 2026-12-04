@@ -23,34 +23,52 @@ public sealed class GzipTransform : IMessageTransform
 
     /// <inheritdoc/>
     public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
-        ReadOnlyMemory<byte> body, MessageContext context, CancellationToken cancellationToken)
+        ReadOnlyMemory<byte> body,
+        MessageContext context,
+        CancellationToken cancellationToken
+    )
     {
         ArgumentNullException.ThrowIfNull(context);
         Properties p = context.Properties;
-        if (p.ContentEncoding is null && CompressAll) p.ContentEncoding = "gzip";
-        if (p.ContentEncoding != "gzip") return ValueTask.FromResult(body);
+        if (p.ContentEncoding is null && CompressAll)
+            p.ContentEncoding = "gzip";
+        if (p.ContentEncoding != "gzip")
+            return ValueTask.FromResult(body);
         var output = new MemoryStream(body.Length / 2 + 64);
-        using (var gzip = new GZipStream(output, Level, leaveOpen: true)) gzip.Write(body.Span);
-        return ValueTask.FromResult<ReadOnlyMemory<byte>>(output.GetBuffer().AsMemory(0, (int)output.Length));
+        using (var gzip = new GZipStream(output, Level, leaveOpen: true))
+            gzip.Write(body.Span);
+        return ValueTask.FromResult<ReadOnlyMemory<byte>>(
+            output.GetBuffer().AsMemory(0, (int)output.Length)
+        );
     }
 
     /// <inheritdoc/>
     public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
-        ReadOnlyMemory<byte> body, MessageContext context, CancellationToken cancellationToken)
+        ReadOnlyMemory<byte> body,
+        MessageContext context,
+        CancellationToken cancellationToken
+    )
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (context.Properties.ContentEncoding != "gzip") return ValueTask.FromResult(body);
+        if (context.Properties.ContentEncoding != "gzip")
+            return ValueTask.FromResult(body);
         using var input = new MemoryStream(body.ToArray(), writable: false);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
-        var output = new MemoryStream((int)Math.Min(Math.Min(body.Length * 4L, MaxDecompressedBytes), Array.MaxLength));
+        var output = new MemoryStream(
+            (int)Math.Min(Math.Min(body.Length * 4L, MaxDecompressedBytes), Array.MaxLength)
+        );
         byte[] buffer = new byte[81_920];
         int read;
         while ((read = gzip.Read(buffer)) > 0)
         {
             if (output.Length + read > MaxDecompressedBytes)
-                throw new MessageDecodeException($"Decompressed body is larger than {MaxDecompressedBytes} bytes");
+                throw new MessageDecodeException(
+                    $"Decompressed body is larger than {MaxDecompressedBytes} bytes"
+                );
             output.Write(buffer, 0, read);
         }
-        return ValueTask.FromResult<ReadOnlyMemory<byte>>(output.GetBuffer().AsMemory(0, (int)output.Length));
+        return ValueTask.FromResult<ReadOnlyMemory<byte>>(
+            output.GetBuffer().AsMemory(0, (int)output.Length)
+        );
     }
 }

@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -14,10 +13,13 @@ public class AesGcmEncryptionTests
 
     private static MessageContext Context(Properties p) => new(p, "ex", "rk");
 
-    private static Properties OverTheWire(Properties p) => PropertiesTests.Decode(PropertiesTests.Encode(p));
+    private static Properties OverTheWire(Properties p) =>
+        PropertiesTests.Decode(PropertiesTests.Encode(p));
 
     private static async Task<(ReadOnlyMemory<byte> Body, Properties Properties)> EncryptAsync(
-        AesGcmEncryption aes, Properties? p = null)
+        AesGcmEncryption aes,
+        Properties? p = null
+    )
     {
         p ??= new Properties { ContentType = "text/plain", MessageId = "m1" };
         ReadOnlyMemory<byte> body = await aes.EncodeAsync(Plaintext, Context(p), Ct);
@@ -38,7 +40,11 @@ public class AesGcmEncryptionTests
     {
         var aes = new AesGcmEncryption("k1", KeyA);
         var p = new Properties();
-        ReadOnlyMemory<byte> body = await aes.EncodeAsync(ReadOnlyMemory<byte>.Empty, Context(p), Ct);
+        ReadOnlyMemory<byte> body = await aes.EncodeAsync(
+            ReadOnlyMemory<byte>.Empty,
+            Context(p),
+            Ct
+        );
         Assert.Equal(28, body.Length);
         Assert.True((await aes.DecodeAsync(body, Context(p), Ct)).IsEmpty);
     }
@@ -85,8 +91,9 @@ public class AesGcmEncryptionTests
         var (body, p) = await EncryptAsync(aes);
         byte[] tampered = body.ToArray();
         tampered[index < 0 ? tampered.Length + index : index] ^= 0x01;
-        var error = await Assert.ThrowsAsync<MessageDecodeException>(
-            () => aes.DecodeAsync(tampered, Context(p), Ct).AsTask());
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(tampered, Context(p), Ct).AsTask()
+        );
         Assert.IsType<AuthenticationTagMismatchException>(error.InnerException);
     }
 
@@ -95,7 +102,9 @@ public class AesGcmEncryptionTests
     {
         var aes = new AesGcmEncryption("k1", KeyA);
         var (_, p) = await EncryptAsync(aes);
-        await Assert.ThrowsAsync<MessageDecodeException>(() => aes.DecodeAsync(new byte[27], Context(p), Ct).AsTask());
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(new byte[27], Context(p), Ct).AsTask()
+        );
     }
 
     [Fact]
@@ -103,7 +112,9 @@ public class AesGcmEncryptionTests
     {
         var (body, p) = await EncryptAsync(new AesGcmEncryption("k1", KeyA));
         var other = new AesGcmEncryption("k1", KeyB);
-        await Assert.ThrowsAsync<MessageDecodeException>(() => other.DecodeAsync(body, Context(p), Ct).AsTask());
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            other.DecodeAsync(body, Context(p), Ct).AsTask()
+        );
     }
 
     [Fact]
@@ -111,7 +122,9 @@ public class AesGcmEncryptionTests
     {
         var (body, p) = await EncryptAsync(new AesGcmEncryption("k1", KeyA));
         var other = new AesGcmEncryption("k2", KeyA);
-        var error = await Assert.ThrowsAsync<MessageDecodeException>(() => other.DecodeAsync(body, Context(p), Ct).AsTask());
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            other.DecodeAsync(body, Context(p), Ct).AsTask()
+        );
         Assert.Contains("k1", error.Message, StringComparison.Ordinal);
     }
 
@@ -127,12 +140,22 @@ public class AesGcmEncryptionTests
         var (body, p) = await EncryptAsync(aes);
         switch (field)
         {
-            case nameof(Properties.ContentType): p.ContentType = "application/json"; break;
-            case nameof(Properties.ContentEncoding): p.ContentEncoding = "gzip"; break;
-            case nameof(Properties.MessageId): p.MessageId = "m2"; break;
-            default: p.Headers![AesGcmEncryption.KeyIdHeader] = "k2"; break;
+            case nameof(Properties.ContentType):
+                p.ContentType = "application/json";
+                break;
+            case nameof(Properties.ContentEncoding):
+                p.ContentEncoding = "gzip";
+                break;
+            case nameof(Properties.MessageId):
+                p.MessageId = "m2";
+                break;
+            default:
+                p.Headers![AesGcmEncryption.KeyIdHeader] = "k2";
+                break;
         }
-        await Assert.ThrowsAsync<MessageDecodeException>(() => aes.DecodeAsync(body, Context(p), Ct).AsTask());
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(body, Context(p), Ct).AsTask()
+        );
     }
 
     [Fact]
@@ -148,17 +171,26 @@ public class AesGcmEncryptionTests
     public async Task Plaintext_is_rejected_by_default()
     {
         var aes = new AesGcmEncryption("k1", KeyA);
-        await Assert.ThrowsAsync<MessageDecodeException>(
-            () => aes.DecodeAsync(Plaintext, Context(new Properties()), Ct).AsTask());
-        var otherHeaders = new Properties { Headers = new Dictionary<string, object?> { ["x"] = 1 } };
-        await Assert.ThrowsAsync<MessageDecodeException>(() => aes.DecodeAsync(Plaintext, Context(otherHeaders), Ct).AsTask());
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(Plaintext, Context(new Properties()), Ct).AsTask()
+        );
+        var otherHeaders = new Properties
+        {
+            Headers = new Dictionary<string, object?> { ["x"] = 1 },
+        };
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(Plaintext, Context(otherHeaders), Ct).AsTask()
+        );
     }
 
     [Fact]
     public async Task Plaintext_passes_through_when_encryption_is_optional()
     {
         var aes = new AesGcmEncryption("k1", KeyA) { RequireEncryption = false };
-        Assert.Equal(Plaintext, (await aes.DecodeAsync(Plaintext, Context(new Properties()), Ct)).ToArray());
+        Assert.Equal(
+            Plaintext,
+            (await aes.DecodeAsync(Plaintext, Context(new Properties()), Ct)).ToArray()
+        );
         var (body, p) = await EncryptAsync(aes);
         Assert.Equal(Plaintext, (await aes.DecodeAsync(body, Context(p), Ct)).ToArray());
     }
@@ -169,10 +201,14 @@ public class AesGcmEncryptionTests
         var aes = new AesGcmEncryption("k1", KeyA) { RequireEncryption = false };
         var (body, p) = await EncryptAsync(aes);
         p.Headers![AesGcmEncryption.AlgorithmHeader] = "rot13";
-        await Assert.ThrowsAsync<MessageDecodeException>(() => aes.DecodeAsync(body, Context(p), Ct).AsTask());
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(body, Context(p), Ct).AsTask()
+        );
         p.Headers[AesGcmEncryption.AlgorithmHeader] = AesGcmEncryption.Algorithm;
         p.Headers.Remove(AesGcmEncryption.KeyIdHeader);
-        await Assert.ThrowsAsync<MessageDecodeException>(() => aes.DecodeAsync(body, Context(p), Ct).AsTask());
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(body, Context(p), Ct).AsTask()
+        );
     }
 
     [Fact]
