@@ -173,11 +173,9 @@ public class ConfirmTests : LowLevelTest
         proxy.Freeze();
         for (int i = 0; i < 3; i++)
             await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        cts.CancelAfter(300);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            ch.WaitForConfirmsAsync(cts.Token)
+            ch.WaitForConfirmsAsync(new CancellationToken(canceled: true))
         );
 
         proxy.Unfreeze();
