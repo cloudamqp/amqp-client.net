@@ -297,6 +297,23 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
+    public async Task LostError_counts_a_nack_that_no_wait_has_returned()
+    {
+        var unreported = new ConfirmTracker();
+        unreported.Register(null);
+        unreported.Settle(1, multiple: false, ack: false);
+        unreported.Close(new ConnectionClosedException("gone"));
+        Assert.IsType<ConnectionClosedException>(unreported.LostError);
+
+        var reported = new ConfirmTracker();
+        reported.Register(null);
+        reported.Settle(1, multiple: false, ack: false);
+        Assert.False(await reported.WaitForAllAsync(Ct));
+        reported.Close(new ConnectionClosedException("gone"));
+        Assert.Null(reported.LostError);
+    }
+
+    [Fact]
     public async Task A_multiple_ack_past_the_last_publish_settles_what_is_pending()
     {
         var (tracker, w) = WithWaiters(2);

@@ -27,14 +27,17 @@ internal sealed class ConfirmTracker
     private readonly record struct Barrier(ulong From, ulong UpTo, ConfirmWaiter Waiter);
 
     /// <summary>
-    /// The close reason if the channel closed with unconfirmed publishes that have no waiter.
+    /// The close reason if the channel closed with unconfirmed publishes that have no waiter, or
+    /// with a nack that no wait has returned.
     /// </summary>
     public Exception? LostError
     {
         get
         {
             lock (_lock)
-                return _closed is not null && _lostOnClose
+                return
+                    _closed is not null
+                    && (_lostOnClose || _nacked.Exists(seq => seq > _reportedUpTo))
                     ? AmqpChannel.ClosedError(_closed)
                     : null;
         }
