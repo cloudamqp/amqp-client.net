@@ -87,6 +87,15 @@ public class FieldTableTests
         Assert.Equal(new DateTimeOffset(utc), RoundTrip(utc));
     }
 
+    [Theory]
+    [InlineData("000001948F9A2C00", 253_402_300_799)]
+    [InlineData("8000000000000000", -62_135_596_800)]
+    public void Timestamp_outside_the_DateTimeOffset_range_is_clamped(string wire, long expected)
+    {
+        byte[] content = [1, (byte)'k', (byte)'T', .. Convert.FromHexString(wire)];
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(expected), FieldTable.Read(content)["k"]);
+    }
+
     [Fact]
     public void Nested_tables_and_arrays_round_trip()
     {

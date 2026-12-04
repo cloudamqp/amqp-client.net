@@ -226,7 +226,7 @@ internal static class FieldTable
             (byte)'f' => reader.ReadSingle(),
             (byte)'d' => reader.ReadDouble(),
             (byte)'D' => ReadDecimal(ref reader),
-            (byte)'T' => DateTimeOffset.FromUnixTimeSeconds(reader.ReadInt64()),
+            (byte)'T' => reader.ReadTimestamp(),
             (byte)'F' => reader.ReadTable(),
             (byte)'A' => ReadArray(ref reader),
             (byte)'x' => reader.ReadLongBytes(),

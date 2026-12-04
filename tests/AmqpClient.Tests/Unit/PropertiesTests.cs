@@ -157,6 +157,18 @@ public class PropertiesTests
         );
     }
 
+    [Theory]
+    [InlineData(1_700_000_000_000, 253_402_300_799)]
+    [InlineData(long.MaxValue, 253_402_300_799)]
+    [InlineData(long.MinValue, -62_135_596_800)]
+    public void Timestamp_outside_the_DateTimeOffset_range_is_clamped(long wire, long expected)
+    {
+        byte[] bytes = new byte[10];
+        BinaryPrimitives.WriteUInt16BigEndian(bytes, 0x0040);
+        BinaryPrimitives.WriteInt64BigEndian(bytes.AsSpan(2), wire);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(expected), Decode(bytes).Timestamp);
+    }
+
     [Fact]
     public void Encoded_size_matches_bytes_written_with_non_ascii()
     {

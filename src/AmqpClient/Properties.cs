@@ -34,7 +34,11 @@ public sealed record Properties
     /// <summary>Application message ID.</summary>
     public string? MessageId { get; set; }
 
-    /// <summary>Message timestamp, second precision on the wire.</summary>
+    /// <summary>
+    /// Message timestamp, second precision on the wire. A received value outside the range of
+    /// <see cref="DateTimeOffset"/>, for example a timestamp in milliseconds, becomes the nearest
+    /// value in that range.
+    /// </summary>
     public DateTimeOffset? Timestamp { get; set; }
 
     /// <summary>Message type name.</summary>
@@ -183,7 +187,7 @@ public sealed record Properties
         if ((flags & MessageIdFlag) != 0)
             p.MessageId = reader.ReadShortString();
         if ((flags & TimestampFlag) != 0)
-            p.Timestamp = DateTimeOffset.FromUnixTimeSeconds(reader.ReadInt64());
+            p.Timestamp = reader.ReadTimestamp();
         if ((flags & TypeFlag) != 0)
             p.Type = reader.ReadShortString();
         if ((flags & UserIdFlag) != 0)

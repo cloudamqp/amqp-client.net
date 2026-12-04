@@ -149,6 +149,8 @@ await foreach (Message m in consumer.ReadAllAsync())
 
 `AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer.
 
+If the client cannot decode the properties of a message, the message arrives with empty `Properties` and with `PropertiesError` set. The body is unchanged and the connection stays open. Check `PropertiesError` before you use the properties. `AmqpClient` rejects such a message without requeue and calls `SubscribeOptions.OnError`.
+
 Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
 
 All public members are thread safe. On 1 channel, synchronous methods (declare, bind, get) run one at a time. Publishes, acks and consumers on 1 channel can run at the same time.

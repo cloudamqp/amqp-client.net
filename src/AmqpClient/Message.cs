@@ -50,6 +50,14 @@ public sealed class Message
     public Properties Properties { get; }
 
     /// <summary>
+    /// Set if the client could not decode the properties, for example because of an unknown header
+    /// type. <see cref="Properties"/> is then empty and the body is as the broker sent it.
+    /// <see cref="AmqpClient"/> rejects such a message without requeue and does not give it to the
+    /// handler.
+    /// </summary>
+    public MessageDecodeException? PropertiesError { get; internal init; }
+
+    /// <summary>
     /// The body. With <see cref="AmqpClient"/> this is the body after decryption and decompression.
     /// The memory belongs to the message and stays valid after the handler returns.
     /// </summary>
@@ -146,6 +154,11 @@ public sealed class ReturnedMessage
 
     /// <summary>Message properties.</summary>
     public Properties Properties { get; }
+
+    /// <summary>
+    /// Set if the client could not decode the properties. <see cref="Properties"/> is then empty.
+    /// </summary>
+    public MessageDecodeException? PropertiesError { get; internal init; }
 
     /// <summary>The raw body.</summary>
     public ReadOnlyMemory<byte> Body { get; }

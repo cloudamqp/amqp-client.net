@@ -1,3 +1,5 @@
+using System.Buffers;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -236,6 +238,32 @@ public class PublishTests : LowLevelTest
         ReturnedMessage r = await Within(returned.Task);
         Assert.Equal(312, r.ReplyCode);
         Assert.Equal("m-2", r.Properties.MessageId);
+    }
+
+    [Fact]
+    public async Task Returned_message_with_undecodable_properties_has_PropertiesError()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        var returned = Signal<ReturnedMessage>();
+        ch.MessageReturned += r => returned.TrySetResult(r);
+        byte[] frames = RawPublisher.PublishFrames(
+            ch.Id,
+            "amq.direct",
+            Broker.Name("nowhere"),
+            mandatory: true,
+            RawPublisher.HeadersFlag,
+            RawPublisher.UndecodableHeaders,
+            "lost"u8.ToArray()
+        );
+
+        await ch.Connection.WriteAsync(frames, static (output, f) => output.Write(f), Ct);
+
+        ReturnedMessage r = await Within(returned.Task);
+        Assert.Equal(312, r.ReplyCode);
+        Assert.IsType<FormatException>(r.PropertiesError?.InnerException);
+        Assert.Equal(new Properties(), r.Properties);
+        Assert.Equal("lost", r.BodyString);
+        Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
     }
 
     [Fact]
