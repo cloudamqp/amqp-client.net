@@ -23,6 +23,20 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task StartAsync_can_be_retried_after_a_cancelled_first_attempt()
+    {
+        await using var client = new AmqpClient(Broker.Uri);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.StartAsync(new CancellationToken(canceled: true))
+        );
+        Assert.False(client.IsStarted);
+
+        await Wait.For(client.StartAsync(Wait.Ct));
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
     public async Task StartAsync_twice_connects_once()
     {
         await using var proxy = new TcpProxy();

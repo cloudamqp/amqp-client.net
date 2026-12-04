@@ -74,7 +74,15 @@ public sealed partial class AmqpClient : IAsyncDisposable
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
         lock (_lock)
-            return _start ??= StartCoreAsync(cancellationToken);
+        {
+            if (_start is not null)
+                return _start;
+            Task start = StartCoreAsync(cancellationToken);
+            // A start that failed before its first await has already cleared _start
+            if (!start.IsFaulted && !start.IsCanceled)
+                _start = start;
+            return start;
+        }
     }
 
     private async Task StartCoreAsync(CancellationToken cancellationToken)
