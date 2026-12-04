@@ -1,0 +1,208 @@
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.Unit;
+
+public class ConfirmTrackerTests
+{
+    private static (ConfirmTracker Tracker, ConfirmWaiter[] Waiters) WithWaiters(int count)
+    {
+        var tracker = new ConfirmTracker();
+        var waiters = new ConfirmWaiter[count];
+        for (int i = 0; i < count; i++)
+        {
+            waiters[i] = new ConfirmWaiter(tracker);
+            Assert.Equal((ulong)i + 1, tracker.Register(waiters[i]));
+        }
+        return (tracker, waiters);
+    }
+
+    [Fact]
+    public async Task Single_ack_settles_only_that_publish()
+    {
+        var (tracker, w) = WithWaiters(2);
+        tracker.Settle(1, multiple: false, ack: true);
+        Assert.True(await w[0].Task);
+        Assert.False(w[1].Task.IsCompleted);
+        Assert.Equal(1, tracker.Outstanding);
+    }
+
+    [Fact]
+    public async Task Multiple_ack_settles_every_publish_up_to_the_tag()
+    {
+        var (tracker, w) = WithWaiters(4);
+        tracker.Settle(3, multiple: true, ack: true);
+        Assert.True(await w[0].Task);
+        Assert.True(await w[1].Task);
+        Assert.True(await w[2].Task);
+        Assert.False(w[3].Task.IsCompleted);
+        Assert.Equal(1, tracker.Outstanding);
+    }
+
+    [Fact]
+    public async Task Nack_gives_the_waiter_false()
+    {
+        var (tracker, w) = WithWaiters(2);
+        tracker.Settle(2, multiple: true, ack: false);
+        Assert.False(await w[0].Task);
+        Assert.False(await w[1].Task);
+    }
+
+    [Fact]
+    public async Task Out_of_order_acks_settle_the_right_waiters()
+    {
+        var (tracker, w) = WithWaiters(3);
+        ValueTask<bool> all = tracker.WaitForAllAsync();
+        tracker.Settle(3, multiple: false, ack: true);
+        tracker.Settle(1, multiple: false, ack: true);
+        Assert.True(await w[0].Task);
+        Assert.True(await w[2].Task);
+        Assert.False(w[1].Task.IsCompleted);
+        Assert.False(all.IsCompleted);
+        tracker.Settle(2, multiple: false, ack: false);
+        Assert.False(await w[1].Task);
+        Assert.True(await all);
+        Assert.Equal(0, tracker.Outstanding);
+    }
+
+    [Fact]
+    public async Task Multiple_ack_after_out_of_order_ack_skips_the_settled_tag()
+    {
+        var (tracker, w) = WithWaiters(3);
+        tracker.Settle(2, multiple: false, ack: true);
+        tracker.Settle(3, multiple: true, ack: true);
+        Assert.True(await w[0].Task);
+        Assert.True(await w[1].Task);
+        Assert.True(await w[2].Task);
+        Assert.Equal(0, tracker.Outstanding);
+    }
+
+    [Fact]
+    public async Task Multiple_ack_covers_publishes_without_a_waiter()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        tracker.Register(null);
+        var waiter = new ConfirmWaiter(tracker);
+        tracker.Register(waiter);
+        tracker.Settle(3, multiple: true, ack: true);
+        Assert.True(await waiter.Task);
+        Assert.Equal(0, tracker.Outstanding);
+        Assert.True(await tracker.WaitForAllAsync());
+    }
+
+    [Fact]
+    public async Task Wait_for_all_completes_at_once_when_nothing_is_outstanding()
+    {
+        var tracker = new ConfirmTracker();
+        ValueTask<bool> all = tracker.WaitForAllAsync();
+        Assert.True(all.IsCompleted);
+        Assert.True(await all);
+    }
+
+    [Fact]
+    public async Task Wait_for_all_is_true_when_every_publish_is_acked()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        tracker.Register(null);
+        ValueTask<bool> all = tracker.WaitForAllAsync();
+        tracker.Settle(1, multiple: false, ack: true);
+        Assert.False(all.IsCompleted);
+        tracker.Settle(2, multiple: false, ack: true);
+        Assert.True(await all);
+    }
+
+    [Fact]
+    public async Task Wait_for_all_is_false_when_a_publish_without_waiter_was_nacked()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        tracker.Register(null);
+        tracker.Settle(1, multiple: false, ack: false);
+        ValueTask<bool> all = tracker.WaitForAllAsync();
+        tracker.Settle(2, multiple: false, ack: true);
+        Assert.False(await all);
+    }
+
+    [Fact]
+    public async Task Wait_for_all_ignores_nacks_already_reported_to_a_waiter()
+    {
+        var (tracker, w) = WithWaiters(1);
+        tracker.Settle(1, multiple: false, ack: false);
+        Assert.False(await w[0].Task);
+        Assert.True(await tracker.WaitForAllAsync());
+    }
+
+    [Fact]
+    public async Task A_nack_is_reported_by_one_barrier_only()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        tracker.Settle(1, multiple: false, ack: false);
+        Assert.False(await tracker.WaitForAllAsync());
+        tracker.Register(null);
+        ValueTask<bool> second = tracker.WaitForAllAsync();
+        tracker.Settle(2, multiple: false, ack: true);
+        Assert.True(await second);
+    }
+
+    [Fact]
+    public async Task Overlapping_barriers_each_see_nacks_in_their_own_range()
+    {
+        var tracker = new ConfirmTracker();
+        tracker.Register(null);
+        ValueTask<bool> first = tracker.WaitForAllAsync();
+        tracker.Register(null);
+        ValueTask<bool> second = tracker.WaitForAllAsync();
+        tracker.Settle(2, multiple: false, ack: false);
+        Assert.False(first.IsCompleted);
+        tracker.Settle(1, multiple: false, ack: true);
+        Assert.True(await first);
+        Assert.False(await second);
+    }
+
+    [Fact]
+    public async Task Close_fails_waiters_and_barriers_and_later_calls_throw()
+    {
+        var (tracker, w) = WithWaiters(2);
+        ValueTask<bool> all = tracker.WaitForAllAsync();
+        tracker.Close(new IOException("socket gone"));
+
+        var error = await Assert.ThrowsAsync<ConnectionClosedException>(async () => await w[0].Task);
+        Assert.Contains("socket gone", error.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ConnectionClosedException>(async () => await w[1].Task);
+        await Assert.ThrowsAsync<ConnectionClosedException>(async () => await all);
+        Assert.Throws<ConnectionClosedException>(() => tracker.Register(null));
+        await Assert.ThrowsAsync<ConnectionClosedException>(async () => await tracker.WaitForAllAsync());
+        Assert.Equal(0, tracker.Outstanding);
+        tracker.Close(new IOException("second close is ignored"));
+    }
+
+    [Fact]
+    public async Task Waiter_returns_to_the_pool_after_its_result_is_read()
+    {
+        var tracker = new ConfirmTracker();
+        ConfirmWaiter waiter = tracker.RentWaiter();
+        tracker.Register(waiter);
+        tracker.Settle(1, multiple: false, ack: true);
+        Assert.True(await waiter.Task);
+
+        Assert.Same(waiter, tracker.RentWaiter());
+        tracker.Register(waiter);
+        ValueTask<bool> second = waiter.Task;
+        Assert.False(second.IsCompleted);
+        tracker.Settle(2, multiple: false, ack: false);
+        Assert.False(await second);
+    }
+
+    [Fact]
+    public async Task Barrier_waiter_is_pooled_too()
+    {
+        var tracker = new ConfirmTracker();
+        Assert.True(await tracker.WaitForAllAsync());
+        ConfirmWaiter reused = tracker.RentWaiter();
+        tracker.Register(reused);
+        tracker.Settle(1, multiple: false, ack: true);
+        Assert.True(await reused.Task);
+    }
+}
