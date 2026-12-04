@@ -132,6 +132,27 @@ keys.CurrentKeyId = "key-2027-01"; // new messages use the new key; old messages
 
 Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If the client cannot decrypt, decompress or deserialize a message, it rejects the message without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
 
+## Native AOT and trimming
+
+The library is compatible with trimming and Native AOT. Strings and bytes need no setup.
+
+A trimmed app or a Native AOT app turns off reflection in System.Text.Json. In such an app, the client can publish and parse an object only if you give it a source-generated `JsonSerializerContext` that has the type:
+
+```csharp
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)] // camelCase, as without a context
+[JsonSerializable(typeof(Order))]
+partial class AppJsonContext : JsonSerializerContext;
+
+var codecs = new MessageCodecs()
+    .AddSerializer(new JsonMessageSerializer(AppJsonContext.Default.Options));
+
+await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
+```
+
+Add each type that you publish or parse to the context, also the request and reply types of RPC. If the context does not have the type, `PublishAsync` throws `NotSupportedException` and `Parse<T>` throws `MessageDecodeException`.
+
+A `Message` from the low-level API has no client. In such an app, its `Parse<T>` can read only strings and bytes. To read an object, deserialize `msg.Body` with your context.
+
 ## Low-level API
 
 ```csharp
@@ -194,6 +215,7 @@ The broker sets the limit for most of these numbers. Do your own measurements wi
 ```sh
 mise install                                # .NET SDK from mise.toml
 dotnet test --project tests/AmqpClient.Tests # needs a broker on localhost:5672
+dotnet run --project tests/AmqpClient.AotCheck # the client without reflection-based JSON, needs a broker
 dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
 ```
 

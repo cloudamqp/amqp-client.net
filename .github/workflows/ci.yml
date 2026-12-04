@@ -37,3 +37,5 @@ jobs:
         run: >-
           dotnet test -c Release --no-build --project tests/AmqpClient.Tests --
           --coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml
+      - name: Run without reflection-based JSON, as in trimmed and Native AOT apps
+        run: dotnet run -c Release --no-build --project tests/AmqpClient.AotCheck
