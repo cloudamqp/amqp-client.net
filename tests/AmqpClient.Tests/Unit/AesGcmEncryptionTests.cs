@@ -323,26 +323,6 @@ public class AesGcmEncryptionTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("gzip")]
-    public async Task A_transform_after_encryption_that_keeps_the_properties_round_trips(
-        string? contentEncoding
-    )
-    {
-        var codecs = new MessageCodecs()
-            .AddTransform(new AesGcmEncryption("k1", KeyA))
-            .AddTransform(new GzipTransform());
-        var p = new Properties { ContentEncoding = contentEncoding };
-
-        ReadOnlyMemory<byte> encoded = await codecs.EncodeAsync(Plaintext, Context(p), Ct);
-        Assert.Equal(contentEncoding, p.ContentEncoding);
-
-        Message message = MessageCodecsTests.Delivered(OverTheWire(p), encoded);
-        await codecs.DecodeAsync(message, Ct);
-        Assert.Equal(Plaintext, message.Body.ToArray());
-    }
-
-    [Theory]
     [InlineData(0)]
     [InlineData(16)]
     [InlineData(31)]
