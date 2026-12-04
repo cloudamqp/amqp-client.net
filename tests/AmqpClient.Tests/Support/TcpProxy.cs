@@ -22,10 +22,11 @@ public sealed class TcpProxy : IAsyncDisposable
 
     private sealed record Pair(TcpClient Client, TcpClient Server);
 
-    public TcpProxy(string targetHost = "localhost", int targetPort = 5672)
+    public TcpProxy()
     {
-        _targetHost = targetHost;
-        _targetPort = targetPort;
+        var broker = new System.Uri(Broker.Uri);
+        _targetHost = broker.Host;
+        _targetPort = broker.IsDefaultPort ? 5672 : broker.Port;
         _listener.Start();
         _acceptLoop = AcceptLoopAsync();
     }
