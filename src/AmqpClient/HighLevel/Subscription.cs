@@ -183,7 +183,11 @@ public sealed class Subscription : IAsyncDisposable
                 {
                     // After a stop, leave the rest unacked so closing the channel requeues them
                     while (!IsStopped && consumer.Reader.TryRead(out Message? message))
-                        await HandleAsync(message).ConfigureAwait(false);
+                    {
+                        // The broker has requeued an unacked message whose channel closed
+                        if (message.NoAck || !message.Channel.IsClosed)
+                            await HandleAsync(message).ConfigureAwait(false);
+                    }
                     if (IsStopped)
                         return;
                 }
@@ -295,6 +299,8 @@ public sealed class Subscription : IAsyncDisposable
                     )
                         break;
                     if (!consumer.Reader.TryRead(out message))
+                        continue;
+                    if (!message.NoAck && message.Channel.IsClosed)
                         continue;
                     await _client
                         .Codecs.DecodeAsync(message, cancellationToken)

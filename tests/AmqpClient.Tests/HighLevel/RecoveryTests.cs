@@ -528,6 +528,126 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task Messages_buffered_on_a_dead_channel_are_not_handed_to_the_handler()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(names.Queue("stale"), cancellationToken: Wait.Ct);
+        var first = Wait.Signal();
+        var gate = Wait.Signal();
+        int handled = 0;
+        int onDeadChannel = 0;
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                Interlocked.Increment(ref handled);
+                if (m.Channel.IsClosed)
+                    Interlocked.Increment(ref onDeadChannel);
+                first.TrySetResult();
+                await gate.Task;
+            },
+            new SubscribeOptions { Prefetch = 10 },
+            Wait.Ct
+        );
+        for (int i = 0; i < 10; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        await Wait.For(first.Task);
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages_unacknowledged") == 10,
+            "the broker to deliver all ten"
+        );
+
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        gate.TrySetResult();
+
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to get all ten acks"
+        );
+        Assert.Equal(0, onDeadChannel);
+        Assert.Equal(11, handled);
+    }
+
+    [Fact]
+    public async Task A_no_ack_subscription_handles_messages_buffered_on_a_dead_channel()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy);
+        await using var __ = client;
+        var queue = await client.QueueAsync(names.Queue("stale-noack"), cancellationToken: Wait.Ct);
+        var first = Wait.Signal();
+        var gate = Wait.Signal();
+        var bodies = new ConcurrentQueue<string>();
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                bodies.Enqueue(m.BodyString);
+                first.TrySetResult();
+                await gate.Task;
+            },
+            new SubscribeOptions { NoAck = true },
+            Wait.Ct
+        );
+        for (int i = 0; i < 10; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        await Wait.For(first.Task);
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to send all ten"
+        );
+        // The reply comes after the deliveries, so the client has them all when the get returns
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+
+        await CutAsync(proxy, client);
+        gate.TrySetResult();
+
+        await Wait.UntilAsync(() => bodies.Count == 10, "the ten buffered messages");
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => $"m{i}"), bodies);
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_does_not_yield_messages_buffered_on_a_dead_channel()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(
+            names.Queue("consume-stale"),
+            cancellationToken: Wait.Ct
+        );
+        for (int i = 0; i < 10; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        timeout.CancelAfter(Wait.Timeout);
+        int yielded = 0;
+        await foreach (Message message in queue.ConsumeAsync(prefetch: 10, timeout.Token))
+        {
+            Assert.False(message.Channel.IsClosed);
+            if (++yielded == 1)
+            {
+                await Wait.UntilAsync(
+                    async () => await CountAsync(queue, "messages_unacknowledged") == 10,
+                    "the broker to deliver all ten"
+                );
+                await CutAsync(proxy, client);
+                await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+                continue;
+            }
+            await message.AckAsync(Wait.Ct);
+            if (yielded == 11)
+                break;
+        }
+
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+    }
+
+    [Fact]
     public async Task Rpc_calls_and_servers_work_after_a_reconnect()
     {
         await using var names = new Names();
