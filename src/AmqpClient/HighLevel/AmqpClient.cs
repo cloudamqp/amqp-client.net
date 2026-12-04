@@ -462,8 +462,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     internal CancellationToken StoppingToken => _stopping.Token;
 
-    internal TimeSpan ReconnectDelay => _options.ReconnectDelay;
-
     internal sealed class Session(AmqpConnection connection)
     {
         public AmqpConnection Connection { get; } = connection;
@@ -472,5 +470,5 @@ public sealed partial class AmqpClient : IAsyncDisposable
         public RpcClient? Rpc { get; set; }
     }
 
-    private Topology Topology { get; }
+    internal Topology Topology { get; }
 }

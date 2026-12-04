@@ -256,7 +256,7 @@ public sealed partial class AmqpClient
         {
             Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
             await subscription
-                .ResumeAsync(session.Connection, cancellationToken)
+                .ResumeAsync(session.Connection, declare: false, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch

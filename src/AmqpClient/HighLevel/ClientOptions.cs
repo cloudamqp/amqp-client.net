@@ -13,7 +13,8 @@ public sealed record ClientOptions
 
     /// <summary>
     /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
-    /// restored. The client is usable inside the callback. Exceptions are logged.
+    /// restored. A subscription that the broker refused can still be trying to start again. The
+    /// client is usable inside the callback. Exceptions are logged.
     /// </summary>
     /// <remarks>
     /// If the connection drops while the callback runs, client calls inside it throw
@@ -36,8 +37,8 @@ public sealed record ClientOptions
 
     /// <summary>
     /// First reconnect delay. Doubles per failed attempt, with jitter, up to
-    /// <see cref="MaxReconnectDelay"/>. Also the delay before a subscription starts again after
-    /// its channel closed.
+    /// <see cref="MaxReconnectDelay"/>. A subscription waits the same delays between its attempts
+    /// to start again after its channel closed, or after the broker refused it on a reconnect.
     /// </summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 

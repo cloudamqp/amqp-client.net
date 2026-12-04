@@ -225,7 +225,8 @@ internal sealed class Topology(AmqpClient client)
     }
 
     /// <summary>
-    /// Declares everything again on a new connection. A failing item is logged and skipped.
+    /// Declares everything again on a new connection. A failing item is logged and skipped. A
+    /// refused subscription tries again beside the restore.
     /// </summary>
     public async Task RestoreAsync(AmqpClient.Session session, CancellationToken cancellationToken)
     {
@@ -260,10 +261,39 @@ internal sealed class Topology(AmqpClient client)
                 )
                 .ConfigureAwait(false);
         foreach (Subscription s in subscriptions.Where(s => !s.IsStopped))
-            await TryAsync(session, $"subscription on {s.Queue.Name}", _ =>
-                    s.ResumeAsync(session.Connection, cancellationToken)
-                )
-                .ConfigureAwait(false);
+        {
+            try
+            {
+                await s.ResumeAsync(session.Connection, declare: false, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ChannelClosedException e)
+            {
+                _ = s.ResumeLaterAsync(session.Connection, e, restoring: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Declares a recorded queue and its bindings again on <paramref name="channel"/>. Not a
+    /// server-named queue, which would get another name.
+    /// </summary>
+    public async Task RestoreQueueAsync(
+        AmqpQueue queue,
+        AmqpChannel channel,
+        CancellationToken cancellationToken
+    )
+    {
+        List<Binding> bindings;
+        lock (_lock)
+        {
+            if (queue.RequestedName.Length == 0 || !_queues.Contains(queue))
+                return;
+            bindings = _bindings.FindAll(b => b.Queue == queue);
+        }
+        await queue.DeclareAsync(channel, cancellationToken).ConfigureAwait(false);
+        foreach (Binding b in bindings)
+            await BindAsync(channel, b, cancellationToken).ConfigureAwait(false);
     }
 
     internal static Task BindAsync(

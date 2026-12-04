@@ -38,6 +38,15 @@ public class RecoveryTests
         await Wait.UntilAsync(() => client.Connection is null, "the client to notice the cut");
     }
 
+    /// <summary>
+    /// Delays short enough that a subscription the broker keeps refusing stops quickly.
+    /// </summary>
+    private static readonly ClientOptions Quick = new()
+    {
+        ReconnectDelay = TimeSpan.FromMilliseconds(10),
+        MaxReconnectDelay = TimeSpan.FromMilliseconds(40),
+    };
+
     [Fact]
     public async Task The_client_reconnects_after_the_connection_is_cut()
     {
@@ -410,16 +419,14 @@ public class RecoveryTests
         int connects = 0;
         await using var client = await Clients.StartAsync(
             proxy.Uri("?channel_max=2"),
-            Clients.Fast(
-                new ClientOptions
+            Quick with
+            {
+                OnConnected = _ =>
                 {
-                    OnConnected = _ =>
-                    {
-                        Interlocked.Increment(ref connects);
-                        return Task.CompletedTask;
-                    },
-                }
-            )
+                    Interlocked.Increment(ref connects);
+                    return Task.CompletedTask;
+                },
+            }
         );
         await using var direct = await Clients.StartAsync();
         var queue = await direct.QueueAsync(names.Queue("gone"), cancellationToken: Wait.Ct);
@@ -438,6 +445,292 @@ public class RecoveryTests
         await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(subscription.Completion));
         // The restore holds one channel, so the publish channel is the second of two
         await client.PublishAsync("fits", "", queue.Name, cancellationToken: Wait.Ct);
+    }
+
+    [Fact]
+    public async Task An_exclusive_subscription_starts_again_when_the_other_consumer_is_gone()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int refused = 0;
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+            }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("exclusive"), cancellationToken: Wait.Ct);
+        var exclusive = new SubscribeOptions { Exclusive = true };
+        var received = Wait.Signal<string>();
+        var subscription = await queue.SubscribeAsync(
+            m =>
+            {
+                received.TrySetResult(m.BodyString);
+                return Task.CompletedTask;
+            },
+            exclusive,
+            Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(
+            async () => (await direct.PassiveDeclareAsync(queue.Name)).ConsumerCount == 0,
+            "the broker to drop the consumer"
+        );
+        var other = await direct.SubscribeAsync(
+            queue.Name,
+            _ => Task.CompletedTask,
+            exclusive,
+            Wait.Ct
+        );
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 2, "a refused retry");
+        Assert.False(subscription.IsStopped);
+        Assert.Null(subscription.ConsumerTag);
+        await Wait.For(other.CancelAsync());
+        await direct.PublishAsync("after", "", queue.Name, cancellationToken: Wait.Ct);
+
+        Assert.Equal("after", await Wait.For(received.Task));
+        Assert.False(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task A_subscription_on_an_exclusive_queue_starts_again_when_the_queue_is_free()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int refused = 0;
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+            }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var exchange = await client.FanoutExchangeAsync(
+            names.Exchange("locked"),
+            cancellationToken: Wait.Ct
+        );
+        var exclusive = new QueueOptions { Exclusive = true };
+        // Not from names: the broker deletes the queue with its connection
+        var queue = await client.QueueAsync(Broker.Name("locked"), exclusive, Wait.Ct);
+        await queue.BindAsync(exchange, cancellationToken: Wait.Ct);
+        var received = Wait.Signal<string>();
+        var subscription = await queue.SubscribeAsync(
+            m =>
+            {
+                received.TrySetResult(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(queue.Name) is null,
+            "the broker to delete the queue with its connection"
+        );
+        // Stands in for the client's old connection, which the broker has not dropped yet
+        await using var owner = await Clients.StartAsync();
+        await owner.QueueAsync(queue.Name, exclusive, Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 2, "a refused retry");
+        Assert.False(subscription.IsStopped);
+        await Wait.For(owner.StopAsync());
+        await Wait.UntilAsync(
+            () => subscription.ConsumerTag is not null,
+            "the subscription to consume again"
+        );
+        await direct.PublishAsync("after", exchange.Name, cancellationToken: Wait.Ct);
+
+        Assert.Equal("after", await Wait.For(received.Task));
+        Assert.False(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task A_subscription_starts_again_when_its_missing_queue_is_back()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int refused = 0;
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+            }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        // Declared by another client, so this client does not declare it again
+        var queue = await direct.QueueAsync(names.Queue("back"), cancellationToken: Wait.Ct);
+        var received = Wait.Signal<string>();
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            m =>
+            {
+                received.TrySetResult(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 2, "a refused retry");
+        Assert.False(subscription.IsStopped);
+        await direct.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        await direct.PublishAsync("after", "", queue.Name, cancellationToken: Wait.Ct);
+
+        Assert.Equal("after", await Wait.For(received.Task));
+        Assert.False(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task A_subscription_stops_when_the_broker_keeps_refusing_it_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int refused = 0;
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            Quick with
+            {
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+            }
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await direct.QueueAsync(names.Queue("refused"), cancellationToken: Wait.Ct);
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Down = false;
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            Wait.For(subscription.Completion)
+        );
+        Assert.Equal(404, error.ReplyCode);
+        Assert.True(subscription.IsStopped);
+        // The restore and every attempt but the last, which stopped the subscription
+        Assert.Equal(Subscription.ResumeAttempts, Volatile.Read(ref refused));
+        Assert.True(client.IsConnected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_ends_the_retries_of_a_refused_subscription(bool stopClient)
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int refused = 0;
+        // Each retry waits 60 to 100 ms
+        var delay = TimeSpan.FromMilliseconds(100);
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            new ClientOptions
+            {
+                ReconnectDelay = delay,
+                MaxReconnectDelay = delay,
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+            }
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await direct.QueueAsync(names.Queue("stopped"), cancellationToken: Wait.Ct);
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 1, "the refusal");
+        await Wait.For(stopClient ? client.StopAsync() : subscription.CancelAsync());
+        int before = Volatile.Read(ref refused);
+
+        await Wait.For(subscription.Completion);
+        Assert.True(subscription.IsStopped);
+        await Task.Delay(3 * delay, Wait.Ct);
+        // An attempt that was in progress at the stop can still be refused
+        Assert.InRange(Volatile.Read(ref refused), before, before + 1);
+    }
+
+    [Fact]
+    public async Task A_refused_subscription_starts_again_after_another_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int refused = 0;
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+            }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await direct.QueueAsync(names.Queue("again"), cancellationToken: Wait.Ct);
+        var received = Wait.Signal<string>();
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            m =>
+            {
+                received.TrySetResult(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 1, "the refusal");
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await direct.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 3, "a second reconnect");
+        await direct.PublishAsync("after", "", queue.Name, cancellationToken: Wait.Ct);
+
+        Assert.Equal("after", await Wait.For(received.Task));
+        Assert.False(subscription.IsStopped);
+        Assert.Equal(1u, (await client.PassiveDeclareAsync(queue.Name)).ConsumerCount);
     }
 
     [Fact]
@@ -696,8 +989,7 @@ public class RecoveryTests
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
-        var (client, connects) = await ProxiedClientAsync(proxy);
-        await using var __ = client;
+        await using var client = await Clients.StartAsync(proxy.Uri(), Quick);
         await using var direct = await Clients.StartAsync();
         string name = names.Queue("consume-gone");
         await direct.QueueAsync(name, cancellationToken: Wait.Ct);
@@ -724,7 +1016,6 @@ public class RecoveryTests
         proxy.Down = false;
 
         await Assert.ThrowsAsync<ChannelClosedException>(() => consume);
-        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
         Assert.True(client.IsConnected);
     }
 
@@ -1001,7 +1292,7 @@ public class RecoveryTests
     public async Task A_subscription_stops_when_its_queue_is_gone_after_a_channel_close()
     {
         await using var names = new Names();
-        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        await using var client = await Clients.StartAsync(options: Quick);
         var queue = await client.QueueAsync(names.Queue("gone"), cancellationToken: Wait.Ct);
         int handled = 0;
         var subscription = await queue.SubscribeAsync(
@@ -1024,6 +1315,49 @@ public class RecoveryTests
         Assert.Null(subscription.ConsumerTag);
         Assert.True(client.IsConnected);
         Assert.Equal(1, handled);
+    }
+
+    [Fact]
+    public async Task A_subscription_starts_again_when_its_queue_is_back_after_a_channel_close()
+    {
+        await using var names = new Names();
+        int refused = 0;
+        await using var client = await Clients.StartAsync(
+            options: Clients.Fast(
+                new ClientOptions
+                {
+                    Logger = new LogHook("SubscriptionResumeRefused", () =>
+                        Interlocked.Increment(ref refused)
+                    ),
+                }
+            )
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("back"), cancellationToken: Wait.Ct);
+        var received = Wait.Signal<string>();
+        int handled = 0;
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                if (Interlocked.Increment(ref handled) > 1)
+                {
+                    received.TrySetResult(m.BodyString);
+                    return;
+                }
+                await CloseByBrokerAsync(m.Channel);
+                await Mgmt.DeleteQueueAsync(queue.Name);
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 1, "a refused attempt");
+        Assert.False(subscription.IsStopped);
+        await direct.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        await direct.PublishAsync("two", "", queue.Name, cancellationToken: Wait.Ct);
+
+        Assert.Equal("two", await Wait.For(received.Task));
+        Assert.False(subscription.IsStopped);
     }
 
     [Fact]
@@ -1060,7 +1394,7 @@ public class RecoveryTests
     public async Task ConsumeAsync_throws_when_its_queue_is_gone_after_a_channel_close()
     {
         await using var names = new Names();
-        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        await using var client = await Clients.StartAsync(options: Quick);
         var queue = await client.QueueAsync(names.Queue("gone-stream"), cancellationToken: Wait.Ct);
         await queue.PublishAsync("one", cancellationToken: Wait.Ct);
         int received = 0;
