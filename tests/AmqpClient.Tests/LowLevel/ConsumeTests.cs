@@ -1,0 +1,311 @@
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.LowLevel;
+
+public class ConsumeTests : LowLevelTest
+{
+    [Fact]
+    public async Task Prefilled_queue_with_prefetch_1_delivers_every_message()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 1000);
+        await ch.BasicQosAsync(1, cancellationToken: Ct);
+
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+
+        for (int i = 0; i < 1000; i++)
+        {
+            Message msg = await consumer.Reader.ReadAsync(Ct);
+            Assert.Equal(i, BitConverter.ToInt32(msg.Body.Span));
+            Assert.Equal(consumer.Tag, msg.ConsumerTag);
+            await msg.AckAsync(Ct);
+        }
+    }
+
+    [Fact]
+    public async Task Prefetch_limits_unacked_deliveries()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 20);
+        await ch.BasicQosAsync(5, cancellationToken: Ct);
+
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        var held = new List<Message>();
+        for (int i = 0; i < 5; i++)
+            held.Add(await consumer.Reader.ReadAsync(Ct));
+        await Task.Delay(300, Ct);
+
+        Assert.False(consumer.Reader.TryRead(out _));
+        await held[0].AckAsync(Ct);
+        Message next = await consumer.Reader.ReadAsync(Ct);
+        Assert.Equal(5, BitConverter.ToInt32(next.Body.Span));
+        await Task.Delay(200, Ct);
+        Assert.False(consumer.Reader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task Reject_with_requeue_redelivers_with_the_redelivered_flag()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 1);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+
+        Message first = await consumer.Reader.ReadAsync(Ct);
+        Assert.False(first.Redelivered);
+        await first.RejectAsync(requeue: true, Ct);
+        Assert.True(first.IsSettled);
+        Message second = await consumer.Reader.ReadAsync(Ct);
+
+        Assert.True(second.Redelivered);
+        Assert.True(second.DeliveryTag > first.DeliveryTag);
+        await second.NackAsync(requeue: true, Ct);
+        Message third = await consumer.Reader.ReadAsync(Ct);
+        Assert.True(third.Redelivered);
+        await third.AckAsync(Ct);
+        await third.AckAsync(Ct);
+        await third.RejectAsync(cancellationToken: Ct);
+        Assert.False(ch.IsClosed);
+    }
+
+    [Fact]
+    public async Task Nack_and_reject_without_requeue_drop_the_message()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 2);
+
+        await (await ch.BasicGetAsync(queue, cancellationToken: Ct))!.NackAsync(
+            cancellationToken: Ct
+        );
+        await (await ch.BasicGetAsync(queue, cancellationToken: Ct))!.RejectAsync(
+            cancellationToken: Ct
+        );
+
+        Assert.Null(await ch.BasicGetAsync(queue, cancellationToken: Ct));
+        await ch.BasicRecoverAsync(cancellationToken: Ct);
+        Assert.Null(await ch.BasicGetAsync(queue, cancellationToken: Ct));
+    }
+
+    [Fact]
+    public async Task Multiple_ack_settles_every_earlier_delivery()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 10);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        Message last = null!;
+        for (int i = 0; i < 10; i++)
+            last = await consumer.Reader.ReadAsync(Ct);
+
+        await ch.BasicAckAsync(last.DeliveryTag, multiple: true, Ct);
+        await consumer.CancelAsync(Ct);
+        await ch.BasicRecoverAsync(cancellationToken: Ct);
+
+        Assert.Equal(0u, await MessageCountAsync(ch, queue));
+    }
+
+    [Fact]
+    public async Task No_ack_consumer_receives_and_ack_calls_do_nothing()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 3);
+
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
+        for (int i = 0; i < 3; i++)
+        {
+            Message msg = await consumer.Reader.ReadAsync(Ct);
+            Assert.True(msg.NoAck);
+            await msg.AckAsync(Ct);
+            await msg.RejectAsync(true, Ct);
+        }
+        await consumer.CancelAsync(Ct);
+
+        Assert.False(ch.IsClosed);
+        Assert.Equal(0u, await MessageCountAsync(ch, queue));
+    }
+
+    [Fact]
+    public async Task BasicCancelAsync_ends_ReadAllAsync_and_completes_the_consumer()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 3);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            consumerTag: "my-tag",
+            cancellationToken: Ct
+        );
+        Assert.Equal("my-tag", consumer.Tag);
+        int read = 0;
+        Task reading = Task.Run(
+            async () =>
+            {
+                await foreach (Message msg in consumer.ReadAllAsync(Ct))
+                {
+                    await msg.AckAsync(Ct);
+                    if (++read == 3)
+                        await ch.BasicCancelAsync(consumer.Tag, Ct);
+                }
+            },
+            Ct
+        );
+
+        await Within(reading);
+
+        Assert.Equal(3, read);
+        await Within(consumer.Completion);
+        Assert.Equal(
+            0u,
+            (await ch.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct)).ConsumerCount
+        );
+        await consumer.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Deleting_the_queue_faults_the_consumer_with_ConsumerCancelledException()
+    {
+        AmqpConnection conn = await ConnectAsync();
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(ch);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        AmqpChannel other = await conn.OpenChannelAsync(Ct);
+
+        await other.QueueDeleteAsync(queue, cancellationToken: Ct);
+
+        await Assert.ThrowsAsync<ConsumerCancelledException>(() => Within(consumer.Completion));
+        Assert.False(ch.IsClosed);
+        await TempQueueAsync(ch);
+        await consumer.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Multiple_consumers_on_one_channel_get_their_own_messages()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string q1 = await TempQueueAsync(ch);
+        string q2 = await TempQueueAsync(ch);
+        AmqpConsumer c1 = await ch.BasicConsumeAsync(q1, noAck: true, cancellationToken: Ct);
+        AmqpConsumer c2 = await ch.BasicConsumeAsync(q2, noAck: true, cancellationToken: Ct);
+        Assert.NotEqual(c1.Tag, c2.Tag);
+
+        await PublishConfirmedAsync(ch, "", q1, "one"u8.ToArray());
+        await PublishConfirmedAsync(ch, "", q2, "two"u8.ToArray());
+
+        Message m1 = await c1.Reader.ReadAsync(Ct);
+        Message m2 = await c2.Reader.ReadAsync(Ct);
+        Assert.Equal(("one", c1.Tag), (m1.BodyString, m1.ConsumerTag));
+        Assert.Equal(("two", c2.Tag), (m2.BodyString, m2.ConsumerTag));
+        await c1.CancelAsync(Ct);
+        await PublishConfirmedAsync(ch, "", q2, "three"u8.ToArray());
+        Assert.Equal("three", (await c2.Reader.ReadAsync(Ct)).BodyString);
+        await Within(c1.Completion);
+        Assert.False(c2.Completion.IsCompleted);
+    }
+
+    [Fact]
+    public async Task BasicGetAsync_returns_null_when_empty_and_the_remaining_count_otherwise()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+
+        Assert.Null(await ch.BasicGetAsync(queue, cancellationToken: Ct));
+        await FillAsync(ch, queue, 3);
+        Message? msg = await ch.BasicGetAsync(queue, cancellationToken: Ct);
+
+        Assert.NotNull(msg);
+        Assert.Equal(2u, msg.MessageCount);
+        Assert.Null(msg.ConsumerTag);
+        Assert.Equal(queue, msg.RoutingKey);
+        Assert.Equal("", msg.Exchange);
+        await msg.AckAsync(Ct);
+    }
+
+    [Fact]
+    public async Task BasicRecoverAsync_redelivers_unacked_messages()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 1);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        Message first = await consumer.Reader.ReadAsync(Ct);
+
+        await ch.BasicRecoverAsync(requeue: true, Ct);
+
+        Message again = await consumer.Reader.ReadAsync(Ct);
+        Assert.True(again.Redelivered);
+        Assert.Equal(first.Body.ToArray(), again.Body.ToArray());
+        await again.AckAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Closing_the_channel_requeues_unacked_messages_and_faults_its_consumers()
+    {
+        AmqpConnection conn = await ConnectAsync();
+        AmqpChannel setup = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(setup);
+        await FillAsync(setup, queue, 1);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        await consumer.Reader.ReadAsync(Ct); // Completion waits until the buffer is drained
+
+        await Within(ch.CloseAsync());
+
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Within(consumer.Completion));
+        Message? back = await setup.BasicGetAsync(queue, true, Ct);
+        Assert.True(back!.Redelivered);
+    }
+
+    [Fact]
+    public async Task Tx_commit_publishes_and_rollback_discards()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await ch.TxSelectAsync(Ct);
+
+        await ch.BasicPublishAsync("rolled-back"u8.ToArray(), "", queue, cancellationToken: Ct);
+        await ch.TxRollbackAsync(Ct);
+        await ch.BasicPublishAsync("committed"u8.ToArray(), "", queue, cancellationToken: Ct);
+        Assert.Equal(0u, await MessageCountAsync(ch, queue));
+        await ch.TxCommitAsync(Ct);
+
+        Message? msg = await ch.BasicGetAsync(queue, cancellationToken: Ct);
+        Assert.Equal("committed", msg!.BodyString);
+        await msg.AckAsync(Ct);
+        await ch.TxRollbackAsync(Ct);
+        Assert.Null(await ch.BasicGetAsync(queue, true, Ct));
+        await msg.Channel.BasicRecoverAsync(cancellationToken: Ct);
+        Message? back = await ch.BasicGetAsync(queue, true, Ct);
+        Assert.Equal("committed", back!.BodyString);
+    }
+
+    private async Task FillAsync(AmqpChannel ch, string queue, int count)
+    {
+        for (int i = 0; i < count; i++)
+            await ch.BasicPublishAsync(BitConverter.GetBytes(i), "", queue, cancellationToken: Ct);
+        while (await MessageCountAsync(ch, queue) < count)
+            await Task.Delay(20, Ct);
+    }
+
+    [Fact]
+    public async Task BasicGetAsync_with_no_ack_marks_the_message_so_ack_does_nothing()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 1);
+
+        Message msg = (await ch.BasicGetAsync(queue, noAck: true, Ct))!;
+        await msg.AckAsync(Ct);
+
+        Assert.True(msg.NoAck);
+        await ch.BasicQosAsync(1, cancellationToken: Ct);
+        Assert.False(ch.IsClosed, ch.CloseReason?.Message);
+    }
+}

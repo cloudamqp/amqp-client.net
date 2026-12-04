@@ -1,3 +1,202 @@
 # CloudAMQP.AmqpClient
 
-AMQP 0-9-1 client for .NET, for LavinMQ and RabbitMQ.
+AMQP 0-9-1 client for .NET 10, for [LavinMQ](https://lavinmq.com) and RabbitMQ.
+
+The library has 2 layers:
+
+- `AmqpClient` is the high-level API. It reconnects automatically. After a reconnect, it declares the exchanges, queues, bindings and subscriptions again.
+- `AmqpConnection` and `AmqpChannel` are the low-level API. Each method is 1 AMQP method. The low-level API does not reconnect.
+
+The API follows [amqp-client.rb](https://github.com/cloudamqp/amqp-client.rb).
+
+## Install
+
+```sh
+dotnet add package CloudAMQP.AmqpClient
+```
+
+## High-level API
+
+```csharp
+using CloudAMQP.Amqp;
+
+await using var client = new AmqpClient("amqp://guest:guest@localhost");
+await client.StartAsync();
+
+// Named queues are durable. Messages are persistent.
+AmqpQueue queue = await client.QueueAsync("orders");
+
+// The client acks the message when the handler returns.
+// The client rejects and requeues the message when the handler throws.
+await queue.SubscribeAsync(async msg =>
+{
+    Order? order = msg.Parse<Order>();
+    await ShipAsync(order);
+}, new SubscribeOptions { Prefetch = 50, Workers = 4 });
+
+// PublishAsync waits until the broker confirms the message.
+// The client serializes objects to JSON.
+await queue.PublishAsync(new Order(42, "book"));
+
+record Order(int Id, string Item);
+```
+
+### Exchanges and bindings
+
+```csharp
+AmqpExchange events = await client.TopicExchangeAsync("events");
+AmqpQueue audit = await client.QueueAsync("audit");
+await audit.BindAsync(events, "order.*");
+
+await events.PublishAsync("order created", "order.created",
+    new Properties { Headers = new Dictionary<string, object?> { ["tenant"] = "acme" } });
+```
+
+### Publish fast
+
+`PublishAsync` waits for the confirm of 1 message. Concurrent calls share 1 channel, and the broker confirms them independently. Thus many concurrent calls give much higher throughput than 1 call at a time.
+
+`PublishAndForgetAsync` does not wait for a confirm. To wait for all messages, call `WaitForConfirmsAsync`:
+
+```csharp
+for (int i = 0; i < 100_000; i++)
+    await client.PublishAndForgetAsync($"event {i}", "events", "order.created");
+bool allConfirmed = await client.WaitForConfirmsAsync();
+```
+
+### Consume as a stream
+
+```csharp
+await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToken))
+{
+    Console.WriteLine(msg.BodyString);
+    await msg.AckAsync();
+}
+```
+
+When the loop stops, the client cancels the consumer. The broker requeues the unacked messages.
+
+### RPC
+
+```csharp
+await client.RpcServerAsync<int[], int>("sum", numbers => Task.FromResult(numbers!.Sum()));
+
+Message reply = await client.RpcCallAsync("sum", new[] { 1, 2, 3 });
+int sum = reply.Parse<int>(); // 6
+```
+
+RPC uses direct reply-to (`amq.rabbitmq.reply-to`).
+
+### Reconnects
+
+```csharp
+var client = new AmqpClient("amqp://localhost", new ClientOptions
+{
+    Logger = loggerFactory.CreateLogger("amqp"),
+    OnConnected = async c => await c.QueueAsync("work"),
+    MaxRetries = 10,
+    OnFailed = error => Environment.FailFast("Broker unreachable", error),
+});
+```
+
+When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name.
+
+An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
+
+An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
+
+## Encryption
+
+The client can encrypt message bodies, so that the broker keeps only ciphertext on disk. It uses AES-256-GCM:
+
+```csharp
+byte[] key = Convert.FromBase64String(Environment.GetEnvironmentVariable("AMQP_KEY")!); // 32 bytes
+
+var codecs = new MessageCodecs()
+    .AddTransform(new GzipTransform { CompressAll = true }) // compress first
+    .AddTransform(new AesGcmEncryption("key-2026-12", key));
+
+await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
+```
+
+Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The client does not encrypt a message if one of these values contains a newline. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+
+To rotate keys, use a `StaticKeyRing` or your own `IEncryptionKeyProvider`, for example a key management service:
+
+```csharp
+var keys = new StaticKeyRing("key-2026-12", oldKey).Add("key-2027-01", newKey);
+keys.CurrentKeyId = "key-2027-01"; // new messages use the new key; old messages still decrypt
+```
+
+Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If the client cannot decrypt, decompress or deserialize a message, it rejects the message without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
+
+## Low-level API
+
+```csharp
+await using AmqpConnection conn = await AmqpConnection.ConnectAsync("amqp://localhost");
+AmqpChannel ch = await conn.OpenChannelAsync();
+
+QueueDeclareResult q = await ch.QueueDeclareAsync("", durable: false, exclusive: true);
+await ch.BasicPublishConfirmAsync("hello"u8.ToArray(), exchange: "", routingKey: q.QueueName);
+
+Message? msg = await ch.BasicGetAsync(q.QueueName, noAck: true);
+
+await ch.BasicQosAsync(prefetchCount: 100);
+AmqpConsumer consumer = await ch.BasicConsumeAsync(q.QueueName);
+await foreach (Message m in consumer.ReadAllAsync())
+    await m.AckAsync();
+```
+
+`AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer.
+
+Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
+
+All public members are thread safe. On 1 channel, synchronous methods (declare, bind, get) run one at a time. Publishes, acks and consumers on 1 channel can run at the same time.
+
+## Connection URI
+
+`amqp://user:password@host:port/vhost?option=value`. Use `amqps://` for TLS.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `heartbeat` | value from the broker | Heartbeat interval in seconds. Use `0` to turn off heartbeats. If the client gets no data for 2 intervals, it closes the connection. |
+| `frame_max` | 131072 | Maximum frame size in bytes. |
+| `channel_max` | 2048 | Maximum number of channels. |
+| `connection_name` or `name` | process name | Name that the broker management UI shows. |
+| `verify_peer` | `true` | Use `false` to skip TLS certificate verification. |
+| `connect_timeout` | 30 | Seconds for TCP, TLS and the AMQP handshake. |
+| `keepalive` | `60:10:3` | TCP keepalive `idle:interval:count`. Use `0` to turn it off. |
+
+To set client certificates and other options, use `ConnectionOptions`:
+
+```csharp
+var options = ConnectionOptions.Parse("amqps://broker.example.com") with { ClientCertificates = certs };
+```
+
+## Performance
+
+The write path does not allocate memory and does not use locks that wait. 1 writer task sends all the frames that publishers, acks and channels add, and puts them into large socket writes. If more than 4 MiB are not sent yet, publishers wait. The read path parses frames from `System.IO.Pipelines` buffers and reuses the strings for exchange, routing key and consumer tag.
+
+The results below are from `dotnet run -c Release --project benchmarks/AmqpClient.Benchmarks -- throughput`: 100,000 messages of 16 bytes, LavinMQ on localhost, .NET 10, compared with RabbitMQ.Client 7.3.0.
+
+| Scenario | CloudAMQP.AmqpClient | RabbitMQ.Client |
+|---|---|---|
+| Publish, no confirms | 1,780,000 msg/s, 2 B/msg | 328,000 msg/s, 566 B/msg |
+| Publish, confirm each, 64 concurrent | 429,000 msg/s, 14 B/msg | 223,000 msg/s, 1,633 B/msg |
+| Consume and ack | 873,000 msg/s, 273 B/msg | 176,000 msg/s, 1,386 B/msg |
+
+The broker sets the limit for most of these numbers. Do your own measurements with your workload.
+
+## Development
+
+```sh
+mise install                                # .NET SDK from mise.toml
+dotnet test --project tests/AmqpClient.Tests # needs a broker on localhost:5672
+dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
+```
+
+To use a different broker for the tests, set `AMQP_URL`.
+
+## License
+
+Apache 2.0

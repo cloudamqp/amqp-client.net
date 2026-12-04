@@ -1,0 +1,221 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace CloudAMQP.Amqp;
+
+/// <summary>
+/// Turns objects into message bodies and back, selected by the content type property.
+/// </summary>
+public interface IMessageSerializer
+{
+    /// <summary>
+    /// Content type this serializer handles, for example <c>application/json</c>.
+    /// </summary>
+    string ContentType { get; }
+
+    /// <summary>Writes <paramref name="value"/> to <paramref name="output"/>.</summary>
+    void Serialize<T>(T value, IBufferWriter<byte> output);
+
+    /// <summary>Reads a <typeparamref name="T"/> from <paramref name="body"/>.</summary>
+    T? Deserialize<T>(ReadOnlyMemory<byte> body);
+}
+
+/// <summary>
+/// Changes the bytes of a body, for example to compress or encrypt it. Transforms run in the order
+/// they were added on publish, and in reverse order on consume. Each transform reads the properties
+/// to decide whether it applies, and may change them (headers, content encoding).
+/// </summary>
+public interface IMessageTransform
+{
+    /// <summary>Transforms an outgoing body.</summary>
+    ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+        ReadOnlyMemory<byte> body,
+        MessageContext context,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Reverses <see cref="EncodeAsync"/> for an incoming body.</summary>
+    ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
+        ReadOnlyMemory<byte> body,
+        MessageContext context,
+        CancellationToken cancellationToken
+    );
+}
+
+/// <summary>What a transform knows about the message.</summary>
+/// <param name="Properties">Message properties. Changes on publish go to the broker.</param>
+/// <param name="Exchange">Exchange the message is published to or was delivered from.</param>
+/// <param name="RoutingKey">Routing key.</param>
+public sealed record MessageContext(Properties Properties, string Exchange, string RoutingKey);
+
+/// <summary>
+/// The serializers and transforms that <see cref="AmqpClient"/> uses. JSON (System.Text.Json) and
+/// <c>text/plain</c> are registered by default.
+/// </summary>
+public sealed class MessageCodecs
+{
+    // Registration copies and swaps, so publishes and consumes that run at the same time read a
+    // stable snapshot without a lock
+    private readonly object _lock = new();
+    private volatile Dictionary<string, IMessageSerializer> _serializers = new(
+        StringComparer.OrdinalIgnoreCase
+    );
+    private volatile IMessageTransform[] _transforms = [];
+
+    /// <summary>Creates codecs with the JSON and text serializers.</summary>
+    public MessageCodecs()
+    {
+        AddSerializer(new JsonMessageSerializer());
+        AddSerializer(new TextMessageSerializer());
+    }
+
+    internal static MessageCodecs Default { get; } = new();
+
+    /// <summary>
+    /// Content type for objects published without one. Default <c>application/json</c>.
+    /// </summary>
+    public string DefaultContentType { get; set; } = "application/json";
+
+    /// <summary>Registers or replaces the serializer for its content type.</summary>
+    public MessageCodecs AddSerializer(IMessageSerializer serializer)
+    {
+        ArgumentNullException.ThrowIfNull(serializer);
+        lock (_lock)
+        {
+            var serializers = new Dictionary<string, IMessageSerializer>(
+                _serializers,
+                StringComparer.OrdinalIgnoreCase
+            );
+            serializers[serializer.ContentType] = serializer;
+            _serializers = serializers;
+        }
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a transform at the end of the pipeline. Add compression before encryption.
+    /// </summary>
+    public MessageCodecs AddTransform(IMessageTransform transform)
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        lock (_lock)
+            _transforms = [.. _transforms, transform];
+        return this;
+    }
+
+    /// <summary>The transforms, in publish order.</summary>
+    public IReadOnlyList<IMessageTransform> Transforms => _transforms;
+
+    internal ReadOnlyMemory<byte> Serialize<T>(T value, Properties properties)
+    {
+        switch (value)
+        {
+            case null:
+                return ReadOnlyMemory<byte>.Empty;
+            case byte[] bytes:
+                return bytes;
+            case ReadOnlyMemory<byte> memory:
+                return memory;
+            case Memory<byte> memory:
+                return memory;
+            case string text:
+                properties.ContentType ??= "text/plain";
+                return Encoding.UTF8.GetBytes(text);
+        }
+        properties.ContentType ??= DefaultContentType;
+        IMessageSerializer serializer = Find(properties.ContentType)
+            ?? throw new NotSupportedException(
+                $"No serializer for content type '{properties.ContentType}'"
+            );
+        var output = new ArrayBufferWriter<byte>();
+        serializer.Serialize(value, output);
+        return output.WrittenMemory;
+    }
+
+    internal async ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+        ReadOnlyMemory<byte> body,
+        MessageContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        IMessageTransform[] transforms = _transforms;
+        foreach (IMessageTransform transform in transforms)
+            body = await transform
+                .EncodeAsync(body, context, cancellationToken)
+                .ConfigureAwait(false);
+        return body;
+    }
+
+    /// <summary>
+    /// Runs the transforms in reverse on a delivered message and replaces its body.
+    /// </summary>
+    internal async ValueTask DecodeAsync(Message message, CancellationToken cancellationToken)
+    {
+        message.Codecs = this;
+        IMessageTransform[] transforms = _transforms;
+        if (transforms.Length == 0)
+            return;
+        var context = new MessageContext(message.Properties, message.Exchange, message.RoutingKey);
+        ReadOnlyMemory<byte> body = message.Body;
+        try
+        {
+            for (int i = transforms.Length - 1; i >= 0; i--)
+                body = await transforms[i]
+                    .DecodeAsync(body, context, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not (OperationCanceledException or MessageDecodeException))
+        {
+            throw new MessageDecodeException(
+                $"Could not decode message {message.DeliveryTag} "
+                    + $"from exchange '{message.Exchange}': {e.Message}",
+                e
+            );
+        }
+        message.Body = body;
+    }
+
+    internal T? Deserialize<T>(Message message)
+    {
+        if (typeof(T) == typeof(string))
+            return (T)(object)message.BodyString;
+        if (typeof(T) == typeof(byte[]))
+            return (T)(object)message.Body.ToArray();
+        if (typeof(T) == typeof(ReadOnlyMemory<byte>))
+            return (T)(object)message.Body;
+        string contentType = message.Properties.ContentType ?? DefaultContentType;
+        try
+        {
+            IMessageSerializer serializer = Find(contentType)
+                ?? throw new MessageDecodeException(
+                    $"No serializer for content type '{contentType}'"
+                );
+            return serializer.Deserialize<T>(message.Body);
+        }
+        catch (Exception e) when (e is not MessageDecodeException)
+        {
+            throw new MessageDecodeException(
+                $"Could not deserialize {contentType} body as {typeof(T).Name}: {e.Message}",
+                e
+            );
+        }
+    }
+
+    private IMessageSerializer? Find(string contentType)
+    {
+        int semicolon = contentType.IndexOf(';', StringComparison.Ordinal);
+        string key = semicolon < 0 ? contentType : contentType[..semicolon].Trim();
+        if (_serializers.TryGetValue(key, out IMessageSerializer? serializer))
+            return serializer;
+        if (
+            key.EndsWith("+json", StringComparison.OrdinalIgnoreCase)
+            && _serializers.TryGetValue("application/json", out serializer)
+        )
+            return serializer;
+        return null;
+    }
+}

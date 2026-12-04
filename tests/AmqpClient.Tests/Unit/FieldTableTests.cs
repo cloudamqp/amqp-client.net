@@ -1,0 +1,229 @@
+using CloudAMQP.Amqp.Protocol;
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.Unit;
+
+public class FieldTableTests
+{
+    internal static byte[] Encode(IReadOnlyDictionary<string, object?>? table)
+    {
+        byte[] buffer = new byte[FieldTable.Size(table)];
+        int written = FieldTable.Write(buffer, table);
+        Assert.Equal(buffer.Length, written);
+        return buffer;
+    }
+
+    private static object? RoundTrip(object? value) =>
+        FieldTable.Read(Encode(new Dictionary<string, object?> { ["k"] = value }).AsSpan(4))["k"];
+
+    private static string Hex(object? value) =>
+        Convert.ToHexString(Encode(new Dictionary<string, object?> { ["k"] = value }));
+
+    [Fact]
+    public void Primitive_values_round_trip_with_their_dotnet_type()
+    {
+        Assert.Equal(true, RoundTrip(true));
+        Assert.Equal(false, RoundTrip(false));
+        Assert.Equal((sbyte)-5, RoundTrip((sbyte)-5));
+        Assert.Equal((byte)250, RoundTrip((byte)250));
+        Assert.Equal((short)-1234, RoundTrip((short)-1234));
+        Assert.Equal((ushort)65000, RoundTrip((ushort)65000));
+        Assert.Equal(-42, RoundTrip(-42));
+        Assert.Equal(4_000_000_000u, RoundTrip(4_000_000_000u));
+        Assert.Equal(-9_000_000_000L, RoundTrip(-9_000_000_000L));
+        Assert.Equal(1.5f, RoundTrip(1.5f));
+        Assert.Equal(Math.PI, RoundTrip(Math.PI));
+        Assert.Null(RoundTrip(null));
+    }
+
+    [Theory]
+    [InlineData("1.5")]
+    [InlineData("-1.5")]
+    [InlineData("0")]
+    [InlineData("123.4567")]
+    [InlineData("-0.001")]
+    [InlineData("2147483647")]
+    [InlineData("-2147483647")]
+    [InlineData("-2147483648")]
+    [InlineData("0.2147483647")]
+    public void Decimal_round_trips(string text)
+    {
+        decimal value = decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(value, RoundTrip(value));
+    }
+
+    [Theory]
+    [InlineData("2147483648")]
+    [InlineData("-2147483649")]
+    [InlineData("79228162514264337593543950335")]
+    public void Decimal_that_does_not_fit_32_bits_throws(string text)
+    {
+        decimal value = decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Hex(value));
+    }
+
+    [Fact]
+    public void Strings_round_trip_including_non_ascii_and_empty()
+    {
+        Assert.Equal("hello", RoundTrip("hello"));
+        Assert.Equal("räksmörgås 🦐 日本", RoundTrip("räksmörgås 🦐 日本"));
+        Assert.Equal("", RoundTrip(""));
+    }
+
+    [Fact]
+    public void Byte_array_and_memory_decode_as_byte_array()
+    {
+        Assert.Equal(new byte[] { 1, 2, 3 }, RoundTrip(new byte[] { 1, 2, 3 }));
+        Assert.Equal(new byte[] { 9, 8 }, RoundTrip(new ReadOnlyMemory<byte>([9, 8])));
+        Assert.Equal(Array.Empty<byte>(), RoundTrip(Array.Empty<byte>()));
+    }
+
+    [Fact]
+    public void Timestamps_round_trip_at_second_precision()
+    {
+        var offset = new DateTimeOffset(2024, 5, 6, 7, 8, 9, 456, TimeSpan.FromHours(2));
+        Assert.Equal(offset.AddMilliseconds(-456), RoundTrip(offset));
+        var utc = new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        Assert.Equal(new DateTimeOffset(utc), RoundTrip(utc));
+    }
+
+    [Fact]
+    public void Nested_tables_and_arrays_round_trip()
+    {
+        var table = new Dictionary<string, object?>
+        {
+            ["inner"] = new Dictionary<string, object?>
+            {
+                ["x"] = 1,
+                ["deeper"] = new Dictionary<string, object?> { ["y"] = "z" },
+            },
+            ["list"] = new object?[]
+            {
+                1,
+                "two",
+                null,
+                new object?[] { 3L, true },
+                new Dictionary<string, object?> { ["a"] = 1 },
+            },
+            ["ints"] = new List<int> { 1, 2 },
+            ["empty"] = Array.Empty<object?>(),
+        };
+        var decoded = FieldTable.Read(Encode(table).AsSpan(4));
+
+        var inner = Assert.IsType<Dictionary<string, object?>>(decoded["inner"]);
+        Assert.Equal(1, inner["x"]);
+        Assert.Equal("z", Assert.IsType<Dictionary<string, object?>>(inner["deeper"])["y"]);
+        var list = Assert.IsType<object?[]>(decoded["list"]);
+        Assert.Equal(1, list[0]);
+        Assert.Equal("two", list[1]);
+        Assert.Null(list[2]);
+        Assert.Equal(new object?[] { 3L, true }, Assert.IsType<object?[]>(list[3]));
+        Assert.Equal(1, Assert.IsType<Dictionary<string, object?>>(list[4])["a"]);
+        Assert.Equal(new object?[] { 1, 2 }, decoded["ints"]);
+        Assert.Empty(Assert.IsType<object?[]>(decoded["empty"]));
+    }
+
+    [Fact]
+    public void Read_only_dictionary_and_plain_idictionary_both_encode_as_tables()
+    {
+        IDictionary<string, object?> sorted = new SortedList<string, object?> { ["a"] = 1 };
+        var decoded = RoundTrip(sorted);
+        Assert.Equal(1, Assert.IsType<Dictionary<string, object?>>(decoded)["a"]);
+    }
+
+    [Fact]
+    public void Int_boundaries_keep_their_width()
+    {
+        Assert.Equal("00000007016B49" + "7FFFFFFF", Hex(int.MaxValue));
+        Assert.Equal("00000007016B49" + "80000000", Hex(int.MinValue));
+        Assert.Equal("0000000B016B6C" + "0000000080000000", Hex(2147483648L));
+        Assert.Equal("0000000B016B6C" + "FFFFFFFF7FFFFFFF", Hex(-2147483649L));
+        Assert.Equal(int.MaxValue, RoundTrip(int.MaxValue));
+        Assert.Equal(int.MinValue, RoundTrip(int.MinValue));
+        Assert.Equal(2147483648L, RoundTrip(2147483648L));
+        Assert.Equal(-2147483649L, RoundTrip(-2147483649L));
+        Assert.Equal(long.MaxValue, RoundTrip(long.MaxValue));
+        Assert.Equal(long.MinValue, RoundTrip(long.MinValue));
+    }
+
+    [Fact]
+    public void Values_encode_to_the_rabbitmq_type_tags()
+    {
+        Assert.Equal("00000004016B7401", Hex(true));
+        Assert.Equal("00000007016B4900000001", Hex(1));
+        Assert.Equal("0000000A016B5300000003" + "68C3A9", Hex("hé"));
+        Assert.Equal("00000008016B44" + "01" + "0000000F", Hex(1.5m));
+        Assert.Equal("00000008016B44" + "01" + "FFFFFFF1", Hex(-1.5m));
+        Assert.Equal("00000003016B56", Hex(null));
+        Assert.Equal("00000009016B7800000002" + "0102", Hex(new byte[] { 1, 2 }));
+        Assert.Equal(
+            "0000000B016B54" + "0000000065920080",
+            Hex(DateTimeOffset.FromUnixTimeSeconds(1704067200))
+        );
+        Assert.Equal(
+            "00000012016B41" + "0000000B" + "4900000001" + "530000000178",
+            Hex(new object?[] { 1, "x" })
+        );
+        Assert.Equal(
+            "0000000B016B46" + "00000004" + "01617401",
+            Hex(new Dictionary<string, object?> { ["a"] = true })
+        );
+    }
+
+    [Fact]
+    public void Null_and_empty_tables_encode_as_zero_length()
+    {
+        Assert.Equal("00000000", Convert.ToHexString(Encode(null)));
+        Assert.Equal("00000000", Convert.ToHexString(Encode(new Dictionary<string, object?>())));
+        Assert.Empty(FieldTable.Read([]));
+    }
+
+    [Fact]
+    public void Size_equals_bytes_written_for_a_mixed_table()
+    {
+        var table = new Dictionary<string, object?>
+        {
+            ["s"] = "ünïcödé",
+            ["n"] = 1.25m,
+            ["t"] = DateTime.UtcNow,
+            ["a"] = new object?[]
+            {
+                1,
+                new byte[10],
+                new Dictionary<string, object?> { ["x"] = 2.0 },
+            },
+            ["m"] = new ReadOnlyMemory<byte>(new byte[7]),
+            ["ключ"] = (ushort)3,
+        };
+        byte[] buffer = new byte[FieldTable.Size(table) + 100];
+        Assert.Equal(FieldTable.Size(table), FieldTable.Write(buffer, table));
+    }
+
+    [Theory]
+    [InlineData((byte)'Z')]
+    [InlineData((byte)'U')]
+    [InlineData((byte)0)]
+    public void Unknown_type_tag_throws_format_exception(byte tag)
+    {
+        byte[] content = [1, (byte)'k', tag, 0, 0, 0, 0];
+        var error = Assert.Throws<FormatException>(() => FieldTable.Read(content));
+        Assert.Contains($"0x{tag:X2}", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Unsupported_dotnet_type_throws_not_supported()
+    {
+        var table = new Dictionary<string, object?> { ["g"] = Guid.NewGuid() };
+        var error = Assert.Throws<NotSupportedException>(() => FieldTable.Size(table));
+        Assert.Contains("System.Guid", error.Message, StringComparison.Ordinal);
+        Assert.Throws<NotSupportedException>(() => FieldTable.Write(new byte[64], table));
+        Assert.Throws<NotSupportedException>(() => Hex(new object?[] { 1, new object() }));
+    }
+
+    [Fact]
+    public void Key_longer_than_255_bytes_throws_argument_exception()
+    {
+        var table = new Dictionary<string, object?> { [new string('k', 256)] = 1 };
+        Assert.Throws<ArgumentException>(() => FieldTable.Size(table));
+    }
+}

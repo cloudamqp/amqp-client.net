@@ -1,0 +1,278 @@
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.LowLevel;
+
+public class PublishTests : LowLevelTest
+{
+    [Fact]
+    public async Task Empty_body_round_trips()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+
+        await PublishConfirmedAsync(ch, "", queue, []);
+
+        Message? msg = await ch.BasicGetAsync(queue, true, Ct);
+        Assert.NotNull(msg);
+        Assert.Equal(0, msg.Body.Length);
+    }
+
+    [Theory]
+    [InlineData(1, -1)]
+    [InlineData(1, 0)]
+    [InlineData(1, 1)]
+    [InlineData(2, 0)]
+    [InlineData(3, 17)]
+    public async Task Body_around_frame_boundaries_round_trips(int frames, int extra)
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        byte[] body = RandomBytes(frames * (ch.Connection.FrameMax - 8) + extra);
+
+        await PublishConfirmedAsync(ch, "", queue, body);
+
+        Message? msg = await ch.BasicGetAsync(queue, true, Ct);
+        Assert.Equal(body, msg!.Body.ToArray());
+    }
+
+    [Fact]
+    public async Task Multi_megabyte_body_round_trips_through_get_and_consume()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        byte[] body = RandomBytes(8 * 1024 * 1024 + 3);
+
+        await PublishConfirmedAsync(ch, "", queue, body);
+        await PublishConfirmedAsync(ch, "", queue, body);
+
+        Message? got = await ch.BasicGetAsync(queue, true, Ct);
+        Assert.True(body.AsSpan().SequenceEqual(got!.Body.Span));
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
+        Message consumed = await consumer.Reader.ReadAsync(Ct);
+        Assert.True(body.AsSpan().SequenceEqual(consumed.Body.Span));
+    }
+
+    [Fact]
+    public async Task All_properties_round_trip_through_the_broker()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        var sent = new Properties
+        {
+            ContentType = "application/json",
+            ContentEncoding = "gzip",
+            Headers = new Dictionary<string, object?> { ["h"] = "v" },
+            DeliveryMode = 2,
+            Priority = 7,
+            CorrelationId = "corr-1",
+            ReplyTo = "reply-queue",
+            Expiration = "60000",
+            MessageId = "msg-1",
+            Timestamp = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000),
+            Type = "order.created",
+            UserId = Options.User,
+            AppId = "tests",
+        };
+
+        await PublishConfirmedAsync(ch, "", queue, "{}"u8.ToArray(), sent);
+
+        Properties got = (await ch.BasicGetAsync(queue, true, Ct))!.Properties;
+        Assert.Equal(sent.ContentType, got.ContentType);
+        Assert.Equal(sent.ContentEncoding, got.ContentEncoding);
+        Assert.Equal("v", got.Headers!["h"]);
+        Assert.Equal(sent.DeliveryMode, got.DeliveryMode);
+        Assert.True(got.Persistent);
+        Assert.Equal(sent.Priority, got.Priority);
+        Assert.Equal(sent.CorrelationId, got.CorrelationId);
+        Assert.Equal(sent.ReplyTo, got.ReplyTo);
+        Assert.Equal(sent.Expiration, got.Expiration);
+        Assert.Equal(sent.MessageId, got.MessageId);
+        Assert.Equal(sent.Timestamp, got.Timestamp);
+        Assert.Equal(sent.Type, got.Type);
+        Assert.Equal(sent.UserId, got.UserId);
+        Assert.Equal(sent.AppId, got.AppId);
+    }
+
+    [Fact]
+    public async Task No_properties_arrive_as_empty_properties()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+
+        await PublishConfirmedAsync(ch, "", queue);
+
+        Properties got = (await ch.BasicGetAsync(queue, true, Ct))!.Properties;
+        Assert.Equal(new Properties(), got);
+    }
+
+    [Fact]
+    public async Task Headers_with_nested_tables_and_arrays_round_trip()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        var timestamp = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000);
+        var headers = new Dictionary<string, object?>
+        {
+            ["string"] = "text åäö",
+            ["bool"] = true,
+            ["sbyte"] = (sbyte)-5,
+            ["byte"] = (byte)200,
+            ["short"] = (short)-300,
+            ["ushort"] = (ushort)60_000,
+            ["int"] = -70_000,
+            ["uint"] = 4_000_000_000u,
+            ["long"] = long.MinValue,
+            ["float"] = 1.5f,
+            ["double"] = Math.PI,
+            ["decimal"] = 12.345m,
+            ["timestamp"] = timestamp,
+            ["bytes"] = new byte[] { 0, 1, 255 },
+            ["void"] = null,
+            ["array"] = new object?[]
+            {
+                1,
+                "two",
+                null,
+                new object?[] { 3L },
+                new Dictionary<string, object?> { ["k"] = "v" },
+            },
+            ["table"] = new Dictionary<string, object?>
+            {
+                ["inner"] = new Dictionary<string, object?>
+                {
+                    ["deep"] = 42,
+                    ["list"] = new object?[] { true, false },
+                },
+            },
+        };
+
+        await PublishConfirmedAsync(
+            ch,
+            "",
+            queue,
+            properties: new Properties { Headers = headers }
+        );
+
+        IDictionary<string, object?> got = (await ch.BasicGetAsync(queue, true, Ct))!
+            .Properties
+            .Headers!;
+        Assert.Equal(headers.Keys.Order(), got.Keys.Order());
+        foreach (var (key, value) in headers)
+            Assert.Equal(value, got[key]);
+    }
+
+    [Fact]
+    public async Task Publish_to_an_existing_exchange_without_confirms_is_delivered()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
+
+        for (int i = 0; i < 100; i++)
+            await ch.BasicPublishAsync(BitConverter.GetBytes(i), "", queue, cancellationToken: Ct);
+
+        for (int i = 0; i < 100; i++)
+            Assert.Equal(i, BitConverter.ToInt32((await consumer.Reader.ReadAsync(Ct)).Body.Span));
+    }
+
+    [Fact]
+    public async Task Mandatory_publish_to_an_unroutable_key_is_returned_with_312()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        var returned = Signal<ReturnedMessage>();
+        ch.MessageReturned += r => returned.TrySetResult(r);
+        string key = Broker.Name("nowhere");
+
+        await PublishConfirmedAsync(
+            ch,
+            "amq.direct",
+            key,
+            "lost"u8.ToArray(),
+            new Properties { MessageId = "m-1" }
+        );
+        await ch.BasicPublishAsync(
+            "lost"u8.ToArray(),
+            "amq.direct",
+            key,
+            mandatory: true,
+            cancellationToken: Ct
+        );
+
+        ReturnedMessage r = await Within(returned.Task);
+        Assert.Equal(312, r.ReplyCode);
+        Assert.Equal("NO_ROUTE", r.ReplyText);
+        Assert.Equal("amq.direct", r.Exchange);
+        Assert.Equal(key, r.RoutingKey);
+        Assert.Equal("lost", r.BodyString);
+        Assert.Null(r.Properties.MessageId);
+    }
+
+    [Fact]
+    public async Task Mandatory_confirmed_publish_is_returned_and_then_acked()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        var returned = Signal<ReturnedMessage>();
+        ch.MessageReturned += r => returned.TrySetResult(r);
+
+        await ch.BasicPublishConfirmAsync(
+                "lost"u8.ToArray(),
+                "amq.direct",
+                Broker.Name("nowhere"),
+                new Properties { MessageId = "m-2" },
+                mandatory: true,
+                cancellationToken: Ct
+            )
+            .AsTask()
+            .WaitAsync(Timeout, Ct);
+
+        ReturnedMessage r = await Within(returned.Task);
+        Assert.Equal(312, r.ReplyCode);
+        Assert.Equal("m-2", r.Properties.MessageId);
+    }
+
+    [Fact]
+    public async Task Small_frame_max_splits_and_reassembles_a_large_body()
+    {
+        AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 4096 });
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(ch);
+        byte[] body = RandomBytes(1024 * 1024);
+
+        await PublishConfirmedAsync(ch, "", queue, body);
+
+        Assert.Equal(4096, conn.FrameMax);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
+        Message msg = await consumer.Reader.ReadAsync(Ct);
+        Assert.True(body.AsSpan().SequenceEqual(msg.Body.Span));
+    }
+
+    [Fact]
+    public async Task Properties_larger_than_frame_max_are_rejected_before_sending()
+    {
+        AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 4096 });
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        var props = new Properties
+        {
+            Headers = new Dictionary<string, object?> { ["big"] = new string('x', 5000) },
+        };
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", "q", props, cancellationToken: Ct).AsTask()
+        );
+
+        Assert.False(ch.IsClosed);
+        await TempQueueAsync(ch);
+    }
+}

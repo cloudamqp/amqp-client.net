@@ -1,0 +1,217 @@
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.Unit;
+
+public class ConnectionOptionsTests
+{
+    [Fact]
+    public void Plain_uri_gets_defaults()
+    {
+        var o = ConnectionOptions.Parse("amqp://broker.example.com");
+        Assert.Equal("broker.example.com", o.Host);
+        Assert.Equal(5672, o.Port);
+        Assert.False(o.Tls);
+        Assert.Equal("guest", o.User);
+        Assert.Equal("guest", o.Password);
+        Assert.Equal("/", o.VirtualHost);
+        Assert.Null(o.Heartbeat);
+        Assert.Equal(131_072, o.FrameMax);
+        Assert.Equal(2048, o.ChannelMax);
+        Assert.Null(o.ConnectionName);
+        Assert.True(o.VerifyPeer);
+        Assert.Equal(TimeSpan.FromSeconds(30), o.ConnectTimeout);
+        Assert.Equal((60, 10, 3), o.Keepalive);
+    }
+
+    [Fact]
+    public void Amqps_uses_tls_and_port_5671()
+    {
+        var o = ConnectionOptions.Parse("amqps://host");
+        Assert.True(o.Tls);
+        Assert.Equal(5671, o.Port);
+    }
+
+    [Theory]
+    [InlineData("amqp://host:1234", 1234)]
+    [InlineData("amqps://host:5672", 5672)]
+    [InlineData("amqp://host:5671", 5671)]
+    public void Explicit_port_wins(string uri, int port)
+    {
+        Assert.Equal(port, ConnectionOptions.Parse(uri).Port);
+    }
+
+    [Fact]
+    public void User_and_password_are_percent_decoded()
+    {
+        var o = ConnectionOptions.Parse("amqp://us%40er:p%40ss%3Aw%2Fd%20x@host");
+        Assert.Equal("us@er", o.User);
+        Assert.Equal("p@ss:w/d x", o.Password);
+    }
+
+    [Fact]
+    public void User_without_password_keeps_default_password()
+    {
+        var o = ConnectionOptions.Parse("amqp://alice@host");
+        Assert.Equal("alice", o.User);
+        Assert.Equal("guest", o.Password);
+    }
+
+    [Theory]
+    [InlineData("amqp://host", "/")]
+    [InlineData("amqp://host/", "/")]
+    [InlineData("amqp://host/%2f", "/")]
+    [InlineData("amqp://host/%2F", "/")]
+    [InlineData("amqp://host/myvhost", "myvhost")]
+    [InlineData("amqp://host/my%20vhost", "my vhost")]
+    [InlineData("amqp://host/a%2Fb", "a/b")]
+    public void Vhost_comes_from_the_decoded_path(string uri, string vhost)
+    {
+        Assert.Equal(vhost, ConnectionOptions.Parse(uri).VirtualHost);
+    }
+
+    [Fact]
+    public void All_query_parameters_are_read()
+    {
+        var o = ConnectionOptions.Parse(
+            "amqps://h/v?heartbeat=15&frame_max=8192&channel_max=100&connection_name=my%20app"
+                + "&verify_peer=false&connect_timeout=2.5&keepalive=30:5:4&unknown=1"
+        );
+        Assert.Equal(15, o.Heartbeat);
+        Assert.Equal(8192, o.FrameMax);
+        Assert.Equal(100, o.ChannelMax);
+        Assert.Equal("my app", o.ConnectionName);
+        Assert.False(o.VerifyPeer);
+        Assert.Equal(TimeSpan.FromSeconds(2.5), o.ConnectTimeout);
+        Assert.Equal((30, 5, 4), o.Keepalive);
+    }
+
+    [Fact]
+    public void Name_is_an_alias_for_connection_name()
+    {
+        Assert.Equal("svc", ConnectionOptions.Parse("amqp://h?name=svc").ConnectionName);
+    }
+
+    [Theory]
+    [InlineData("false", false)]
+    [InlineData("none", false)]
+    [InlineData("0", false)]
+    [InlineData("true", true)]
+    [InlineData("peer", true)]
+    public void Verify_peer_is_off_only_for_false_none_or_zero(string value, bool expected)
+    {
+        Assert.Equal(
+            expected,
+            ConnectionOptions.Parse($"amqps://h?verify_peer={value}").VerifyPeer
+        );
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("false")]
+    [InlineData("")]
+    public void Keepalive_zero_turns_it_off(string value)
+    {
+        Assert.Null(ConnectionOptions.Parse($"amqp://h?keepalive={value}").Keepalive);
+    }
+
+    [Theory]
+    [InlineData("keepalive=60:10")]
+    [InlineData("keepalive=a:b:c")]
+    [InlineData("heartbeat=abc")]
+    [InlineData("heartbeat=")]
+    [InlineData("frame_max=1.5")]
+    [InlineData("channel_max=99999999999")]
+    public void Invalid_numbers_throw_argument_exception(string query)
+    {
+        Assert.Throws<ArgumentException>(() => ConnectionOptions.Parse($"amqp://h?{query}"));
+    }
+
+    [Theory]
+    [InlineData("http://host")]
+    [InlineData("amqpx://host")]
+    public void Unsupported_scheme_throws(string uri)
+    {
+        var error = Assert.Throws<ArgumentException>(() => ConnectionOptions.Parse(uri));
+        Assert.Contains("scheme", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Relative_uri_throws_without_leaking_the_password()
+    {
+        var error = Assert.Throws<ArgumentException>(() =>
+            ConnectionOptions.Parse("user:secret@host")
+        );
+        Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Null_uri_throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => ConnectionOptions.Parse(null!));
+    }
+
+    [Fact]
+    public void ToString_hides_the_password()
+    {
+        var o = ConnectionOptions.Parse("amqps://bob:hunter2@host/vh");
+        string text = o.ToString();
+        Assert.Equal("amqps://bob@host:5671/vh", text);
+        Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
+        Assert.Equal("amqp://guest@localhost:5672/%2F", new ConnectionOptions().ToString());
+    }
+
+    [Theory]
+    [InlineData("amqp://user:secret@host/vh", "amqp://***@host/vh")]
+    [InlineData("amqps://secret@host", "amqps://***@host")]
+    [InlineData("amqp://host/vh", "amqp://host/vh")]
+    [InlineData("not a uri", "not a uri")]
+    public void Redact_replaces_user_info(string uri, string expected)
+    {
+        Assert.Equal(expected, ConnectionOptions.Redact(uri));
+    }
+
+    [Fact]
+    public void Validate_accepts_defaults()
+    {
+        new ConnectionOptions().Validate();
+        (
+            new ConnectionOptions() with
+            {
+                FrameMax = 4096,
+                ChannelMax = 1,
+                Heartbeat = 0,
+            }
+        ).Validate();
+        (new ConnectionOptions() with { ChannelMax = 65535, Heartbeat = 65535 }).Validate();
+    }
+
+    [Theory]
+    [InlineData(4095, 2048, 60, nameof(ConnectionOptions.FrameMax))]
+    [InlineData(131072, 0, 60, nameof(ConnectionOptions.ChannelMax))]
+    [InlineData(131072, 65536, 60, nameof(ConnectionOptions.ChannelMax))]
+    [InlineData(131072, 2048, -1, nameof(ConnectionOptions.Heartbeat))]
+    [InlineData(131072, 2048, 65536, nameof(ConnectionOptions.Heartbeat))]
+    public void Validate_rejects_out_of_range_values(
+        int frameMax,
+        int channelMax,
+        int heartbeat,
+        string param
+    )
+    {
+        var o = new ConnectionOptions
+        {
+            FrameMax = frameMax,
+            ChannelMax = channelMax,
+            Heartbeat = heartbeat,
+        };
+        var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
+        Assert.Equal(param, error.ParamName);
+    }
+
+    [Fact]
+    public void ToString_brackets_an_IPv6_host() =>
+        Assert.Equal(
+            "amqp://guest@[::1]:5672/%2F",
+            ConnectionOptions.Parse("amqp://[::1]").ToString()
+        );
+}

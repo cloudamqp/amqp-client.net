@@ -1,0 +1,150 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+
+namespace CloudAMQP.Amqp.Tests.Support;
+
+/// <summary>
+/// A TCP proxy in front of the broker, to simulate network failures: <see cref="Cut"/> drops every
+/// connection, <see cref="Down"/> refuses new ones, and <see cref="Freeze"/> stops forwarding while
+/// keeping sockets open (only heartbeats notice).
+/// </summary>
+public sealed class TcpProxy : IAsyncDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly string _targetHost;
+    private readonly int _targetPort;
+    private readonly ConcurrentDictionary<Pair, byte> _pairs = new();
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Task _acceptLoop;
+    private volatile TaskCompletionSource _thawed = Thawed();
+    private int _accepted;
+
+    private sealed record Pair(TcpClient Client, TcpClient Server);
+
+    public TcpProxy(string targetHost = "localhost", int targetPort = 5672)
+    {
+        _targetHost = targetHost;
+        _targetPort = targetPort;
+        _listener.Start();
+        _acceptLoop = AcceptLoopAsync();
+    }
+
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    /// <summary>AMQP URI through the proxy.</summary>
+    public string Uri(string query = "") => $"amqp://guest:guest@127.0.0.1:{Port}/{query}";
+
+    /// <summary>Connections accepted so far.</summary>
+    public int Accepted => Volatile.Read(ref _accepted);
+
+    /// <summary>When true, new connections are accepted and closed right away.</summary>
+    public bool Down { get; set; }
+
+    /// <summary>Closes every proxied connection. New connections still work.</summary>
+    public void Cut()
+    {
+        foreach (Pair pair in _pairs.Keys)
+            Close(pair);
+    }
+
+    /// <summary>Stops forwarding bytes but keeps the sockets open.</summary>
+    public void Freeze()
+    {
+        if (_thawed.Task.IsCompleted)
+            _thawed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>Forwards bytes again.</summary>
+    public void Unfreeze() => _thawed.TrySetResult();
+
+    private static TaskCompletionSource Thawed()
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        tcs.SetResult();
+        return tcs;
+    }
+
+    private async Task AcceptLoopAsync()
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            TcpClient client;
+            try
+            {
+                client = await _listener.AcceptTcpClientAsync(_stop.Token);
+            }
+            catch (Exception) when (_stop.IsCancellationRequested)
+            {
+                return;
+            }
+            Interlocked.Increment(ref _accepted);
+            if (Down)
+            {
+                client.Dispose();
+                continue;
+            }
+            _ = ServeAsync(client);
+        }
+    }
+
+    private async Task ServeAsync(TcpClient client)
+    {
+        var server = new TcpClient();
+        try
+        {
+            await server.ConnectAsync(_targetHost, _targetPort, _stop.Token);
+        }
+        catch (Exception)
+        {
+            client.Dispose();
+            server.Dispose();
+            return;
+        }
+        var pair = new Pair(client, server);
+        _pairs[pair] = 0;
+        await Task.WhenAny(PumpAsync(client, server), PumpAsync(server, client));
+        Close(pair);
+    }
+
+    private async Task PumpAsync(TcpClient from, TcpClient to)
+    {
+        byte[] buffer = new byte[65536];
+        try
+        {
+            NetworkStream input = from.GetStream();
+            NetworkStream output = to.GetStream();
+            while (true)
+            {
+                int read = await input.ReadAsync(buffer, _stop.Token);
+                if (read == 0)
+                    return;
+                await _thawed.Task.WaitAsync(_stop.Token);
+                await output.WriteAsync(buffer.AsMemory(0, read), _stop.Token);
+            }
+        }
+        catch (Exception)
+        {
+            // Either side closed; ServeAsync closes the pair.
+        }
+    }
+
+    private void Close(Pair pair)
+    {
+        if (!_pairs.TryRemove(pair, out _))
+            return;
+        pair.Client.Client.LingerState = new LingerOption(true, 0); // RST, like a dropped network
+        pair.Client.Dispose();
+        pair.Server.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        _listener.Stop();
+        Cut();
+        Unfreeze();
+        await _acceptLoop;
+        _stop.Dispose();
+    }
+}

@@ -1,0 +1,301 @@
+using System.Text.Json;
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.HighLevel;
+
+public class DeclarationTests
+{
+    private static bool Flag(JsonElement e, string name) => e.GetProperty(name).GetBoolean();
+
+    [Fact]
+    public async Task A_named_queue_is_durable_and_not_exclusive_or_auto_delete_by_default()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Queue("durable");
+
+        var queue = await client.QueueAsync(name, cancellationToken: Wait.Ct);
+
+        Assert.Equal(name, queue.Name);
+        JsonElement info = (await Mgmt.QueueAsync(name))!.Value;
+        Assert.True(Flag(info, "durable"));
+        Assert.False(Flag(info, "exclusive"));
+        Assert.False(Flag(info, "auto_delete"));
+    }
+
+    [Fact]
+    public async Task A_server_named_queue_is_exclusive_auto_delete_and_not_durable()
+    {
+        await using var client = await Clients.StartAsync();
+
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        Assert.NotEmpty(queue.Name);
+        JsonElement info = (await Mgmt.QueueAsync(queue.Name))!.Value;
+        Assert.False(Flag(info, "durable"));
+        Assert.True(Flag(info, "exclusive"));
+        Assert.True(Flag(info, "auto_delete"));
+
+        await using var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        var channel = await other.OpenChannelAsync(Wait.Ct);
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            channel.QueueDeclareAsync(
+                queue.Name,
+                durable: false,
+                exclusive: false,
+                autoDelete: true,
+                cancellationToken: Wait.Ct
+            )
+        );
+        Assert.Equal(405, error.ReplyCode); // RESOURCE_LOCKED: exclusive to the client's connection
+    }
+
+    [Fact]
+    public async Task Redeclaring_a_named_queue_with_other_flags_fails_with_precondition_failed()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Queue("flags");
+        await client.QueueAsync(name, cancellationToken: Wait.Ct);
+
+        await using var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        var channel = await other.OpenChannelAsync(Wait.Ct);
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            channel.QueueDeclareAsync(name, durable: false, cancellationToken: Wait.Ct)
+        );
+        Assert.Equal(406, error.ReplyCode);
+    }
+
+    [Fact]
+    public async Task QueueAsync_with_the_same_name_returns_the_same_object()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Queue("same");
+
+        var first = await client.QueueAsync(name, cancellationToken: Wait.Ct);
+        var second = await client.QueueAsync(name, cancellationToken: Wait.Ct);
+        var serverNamed1 = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var serverNamed2 = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        Assert.Same(first, second);
+        Assert.NotSame(serverNamed1, serverNamed2);
+        Assert.NotEqual(serverNamed1.Name, serverNamed2.Name);
+    }
+
+    [Fact]
+    public async Task QueueAsync_after_delete_declares_a_new_queue()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Queue("redeclare");
+        var first = await client.QueueAsync(name, cancellationToken: Wait.Ct);
+        await first.DeleteAsync(cancellationToken: Wait.Ct);
+
+        var second = await client.QueueAsync(name, cancellationToken: Wait.Ct);
+
+        Assert.NotSame(first, second);
+        Assert.NotNull(await Mgmt.QueueAsync(name));
+    }
+
+    [Theory]
+    [InlineData("direct")]
+    [InlineData("fanout")]
+    [InlineData("topic")]
+    [InlineData("headers")]
+    public async Task Typed_exchange_helpers_declare_durable_exchanges_of_their_type(string type)
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Exchange(type);
+
+        AmqpExchange exchange = type switch
+        {
+            "direct" => await client.DirectExchangeAsync(name, cancellationToken: Wait.Ct),
+            "fanout" => await client.FanoutExchangeAsync(name, cancellationToken: Wait.Ct),
+            "topic" => await client.TopicExchangeAsync(name, cancellationToken: Wait.Ct),
+            _ => await client.HeadersExchangeAsync(name, cancellationToken: Wait.Ct),
+        };
+
+        Assert.Equal(name, exchange.Name);
+        Assert.Equal(type, exchange.Type);
+        JsonElement info = (await Mgmt.ExchangeAsync(name))!.Value;
+        Assert.Equal(type, info.GetProperty("type").GetString());
+        Assert.True(Flag(info, "durable"));
+        Assert.Same(exchange, await client.ExchangeAsync(name, type, cancellationToken: Wait.Ct));
+    }
+
+    [Fact]
+    public async Task Typed_exchange_helpers_default_to_the_built_in_exchanges()
+    {
+        await using var client = await Clients.StartAsync();
+
+        Assert.Equal(
+            "amq.direct",
+            (await client.DirectExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
+        Assert.Equal(
+            "amq.fanout",
+            (await client.FanoutExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
+        Assert.Equal(
+            "amq.topic",
+            (await client.TopicExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
+        Assert.Equal(
+            "amq.headers",
+            (await client.HeadersExchangeAsync(cancellationToken: Wait.Ct)).Name
+        );
+    }
+
+    [Fact]
+    public async Task DefaultExchange_routes_by_queue_name()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        await client.DefaultExchange.PublishAsync("hello", queue.Name, cancellationToken: Wait.Ct);
+
+        Assert.Equal("", client.DefaultExchange.Name);
+        Assert.Equal("hello", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
+    }
+
+    [Fact]
+    public async Task Bind_routes_messages_to_the_queue_and_unbind_stops_it()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("bind"),
+            cancellationToken: Wait.Ct
+        );
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        await queue.BindAsync(exchange, "key", cancellationToken: Wait.Ct);
+        await exchange.PublishAsync("routed", "key", cancellationToken: Wait.Ct);
+        await exchange.PublishAsync("other key", "nope", cancellationToken: Wait.Ct);
+        Assert.Equal("routed", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+
+        await queue.UnbindAsync(exchange, "key", cancellationToken: Wait.Ct);
+        await exchange.PublishAsync("dropped", "key", cancellationToken: Wait.Ct);
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task Client_BindAsync_and_UnbindAsync_work_by_name()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string exchange = names.Exchange("bind-by-name");
+        await client.FanoutExchangeAsync(exchange, cancellationToken: Wait.Ct);
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        await client.BindAsync(queue.Name, exchange, cancellationToken: Wait.Ct);
+        await client.PublishAsync("one", exchange, cancellationToken: Wait.Ct);
+        await client.UnbindAsync(queue.Name, exchange, cancellationToken: Wait.Ct);
+        await client.PublishAsync("two", exchange, cancellationToken: Wait.Ct);
+
+        Assert.Equal("one", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task Exchange_to_exchange_bindings_route_and_unbind()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var source = await client.TopicExchangeAsync(
+            names.Exchange("e2e-src"),
+            cancellationToken: Wait.Ct
+        );
+        var destination = await client.FanoutExchangeAsync(
+            names.Exchange("e2e-dst"),
+            cancellationToken: Wait.Ct
+        );
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        await queue.BindAsync(destination, cancellationToken: Wait.Ct);
+
+        await destination.BindAsync(source, "orders.*", cancellationToken: Wait.Ct);
+        await source.PublishAsync("match", "orders.created", cancellationToken: Wait.Ct);
+        await source.PublishAsync("no match", "users.created", cancellationToken: Wait.Ct);
+        Assert.Equal("match", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+
+        await destination.UnbindAsync(source.Name, "orders.*", cancellationToken: Wait.Ct);
+        await source.PublishAsync("after unbind", "orders.created", cancellationToken: Wait.Ct);
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task Purge_and_delete_return_message_counts()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("counts"), cancellationToken: Wait.Ct);
+        for (int i = 0; i < 3; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+
+        Assert.Equal(3u, await queue.PurgeAsync(Wait.Ct));
+        Assert.Equal(0u, await client.PurgeQueueAsync(queue.Name, Wait.Ct));
+
+        for (int i = 0; i < 2; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        Assert.Equal(2u, await queue.DeleteAsync(cancellationToken: Wait.Ct));
+        Assert.Null(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
+    public async Task DeleteAsync_on_an_exchange_removes_it()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("delete"),
+            cancellationToken: Wait.Ct
+        );
+
+        await exchange.DeleteAsync(cancellationToken: Wait.Ct);
+
+        Assert.Null(await Mgmt.ExchangeAsync(exchange.Name));
+        Assert.NotSame(
+            exchange,
+            await client.DirectExchangeAsync(exchange.Name, cancellationToken: Wait.Ct)
+        );
+    }
+
+    [Fact]
+    public async Task Declaring_with_conflicting_flags_throws_and_the_client_keeps_working()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Queue("conflict");
+        await using (var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct))
+        {
+            var channel = await other.OpenChannelAsync(Wait.Ct);
+            await channel.QueueDeclareAsync(name, durable: false, cancellationToken: Wait.Ct);
+        }
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            client.QueueAsync(name, cancellationToken: Wait.Ct)
+        );
+        Assert.Equal(406, error.ReplyCode);
+
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        Assert.NotEmpty(queue.Name);
+    }
+
+    [Fact]
+    public async Task Concurrent_QueueAsync_calls_for_one_name_return_one_object()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Queue("same");
+
+        AmqpQueue[] queues = await Task.WhenAll(
+            Enumerable.Range(0, 8).Select(_ => client.QueueAsync(name, cancellationToken: Wait.Ct))
+        );
+
+        Assert.All(queues, q => Assert.Same(queues[0], q));
+    }
+}

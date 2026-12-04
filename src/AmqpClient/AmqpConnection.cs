@@ -1,0 +1,456 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipelines;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
+
+namespace CloudAMQP.Amqp;
+
+/// <summary>
+/// A low-level AMQP 0-9-1 connection. Maps 1:1 to the protocol and does not reconnect. Use
+/// <see cref="AmqpClient"/> for automatic recovery and a higher-level API.
+/// </summary>
+/// <remarks>All members are thread safe.</remarks>
+public sealed partial class AmqpConnection : IAsyncDisposable
+{
+    private readonly ConnectionOptions _options;
+    private readonly Socket _socket;
+    private readonly Stream _stream;
+    private readonly PipeReader _reader;
+    private readonly Pipe _outgoing;
+    private readonly object _writeGate = new();
+    private readonly object _channelsLock = new();
+    private Task _pendingFlush = Task.CompletedTask;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly TaskCompletionSource _completion = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly TaskCompletionSource _closeOk = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private AmqpChannel?[] _channels = [];
+    private Exception? _closeReason;
+    private Task _readLoop = Task.CompletedTask;
+    private Task _writeLoop = Task.CompletedTask;
+    private Task _heartbeatLoop = Task.CompletedTask;
+    private long _lastReadTicks;
+    private long _lastWriteTicks;
+    private volatile bool _blocked;
+
+    private AmqpConnection(ConnectionOptions options, Socket socket, Stream stream)
+    {
+        _options = options;
+        _socket = socket;
+        _stream = stream;
+        _reader = PipeReader.Create(
+            stream,
+            new StreamPipeReaderOptions(
+                bufferSize: 65_536,
+                minimumReadSize: 16_384,
+                leaveOpen: true
+            )
+        );
+        _outgoing = new Pipe(
+            new PipeOptions(
+                pauseWriterThreshold: options.MaxPendingWriteBytes,
+                resumeWriterThreshold: options.MaxPendingWriteBytes / 2,
+                minimumSegmentSize: 16_384,
+                useSynchronizationContext: false
+            )
+        );
+    }
+
+    /// <summary>Server properties from connection.start, for example product and version.</summary>
+    public IReadOnlyDictionary<string, object?> ServerProperties { get; private set; } =
+        new Dictionary<string, object?>();
+
+    /// <summary>Negotiated maximum frame size in bytes.</summary>
+    public int FrameMax { get; private set; }
+
+    /// <summary>Negotiated maximum channel ID.</summary>
+    public int ChannelMax { get; private set; }
+
+    /// <summary>Negotiated heartbeat interval in seconds. 0 means off.</summary>
+    public int Heartbeat { get; private set; }
+
+    /// <summary>The settings this connection uses.</summary>
+    public ConnectionOptions Options => _options;
+
+    /// <summary>True once the connection is closed for any reason.</summary>
+    public bool IsClosed => Volatile.Read(ref _closeReason) is not null;
+
+    /// <summary>
+    /// True while the broker blocks publishing, for example on low disk or memory.
+    /// </summary>
+    public bool IsBlocked => _blocked;
+
+    /// <summary>
+    /// Completes when the connection closes. Faults with <see cref="ConnectionClosedException"/>
+    /// unless the client closed it.
+    /// </summary>
+    public Task Completion => _completion.Task;
+
+    /// <summary>
+    /// Raised when the broker blocks publishing. The argument is the reason. Runs on the thread
+    /// pool.
+    /// </summary>
+    public event Action<string>? Blocked;
+
+    /// <summary>Raised when the broker unblocks publishing. Runs on the thread pool.</summary>
+    public event Action? Unblocked;
+
+    /// <summary>
+    /// Connects to the broker at <paramref name="uri"/>, for example
+    /// <c>amqp://guest:guest@localhost/</c>.
+    /// </summary>
+    public static Task<AmqpConnection> ConnectAsync(
+        string uri,
+        CancellationToken cancellationToken = default
+    ) => ConnectAsync(ConnectionOptions.Parse(uri), cancellationToken);
+
+    /// <summary>Connects to the broker with <paramref name="options"/>.</summary>
+    public static async Task<AmqpConnection> ConnectAsync(
+        ConnectionOptions options,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(options.ConnectTimeout);
+        Socket socket = CreateSocket(options);
+        Stream? stream = null;
+        try
+        {
+            await socket
+                .ConnectAsync(options.Host, options.Port, timeout.Token)
+                .ConfigureAwait(false);
+            stream = new NetworkStream(socket, ownsSocket: true);
+            if (options.Tls)
+                stream = await AuthenticateTlsAsync(stream, options, timeout.Token)
+                    .ConfigureAwait(false);
+            var connection = new AmqpConnection(options, socket, stream);
+            await connection.HandshakeAsync(timeout.Token).ConfigureAwait(false);
+            connection.Start();
+            return connection;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            Dispose(socket, stream);
+            throw new TimeoutException(
+                $"Could not connect to {options} within {options.ConnectTimeout.TotalSeconds}s"
+            );
+        }
+        catch
+        {
+            Dispose(socket, stream);
+            throw;
+        }
+    }
+
+    private static void Dispose(Socket socket, Stream? stream)
+    {
+        stream?.Dispose();
+        socket.Dispose();
+    }
+
+    private static Socket CreateSocket(ConnectionOptions options)
+    {
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        if (options.Keepalive is var (idle, interval, count))
+        {
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, idle);
+            socket.SetSocketOption(
+                SocketOptionLevel.Tcp,
+                SocketOptionName.TcpKeepAliveInterval,
+                interval
+            );
+            socket.SetSocketOption(
+                SocketOptionLevel.Tcp,
+                SocketOptionName.TcpKeepAliveRetryCount,
+                count
+            );
+        }
+        return socket;
+    }
+
+    private static async Task<Stream> AuthenticateTlsAsync(
+        Stream stream,
+        ConnectionOptions options,
+        CancellationToken cancellationToken
+    )
+    {
+        var ssl = new SslStream(stream, leaveInnerStreamOpen: false);
+#pragma warning disable CA5359 // Skipping verification is opt-in: VerifyPeer = false
+        var auth = new SslClientAuthenticationOptions
+        {
+            TargetHost = options.Host,
+            ClientCertificates = options.ClientCertificates,
+            RemoteCertificateValidationCallback = options.CertificateValidation
+                ?? (options.VerifyPeer ? null : static (_, _, _, _) => true),
+        };
+#pragma warning restore CA5359
+        await ssl.AuthenticateAsClientAsync(auth, cancellationToken).ConfigureAwait(false);
+        return ssl;
+    }
+
+    private void Start()
+    {
+        _lastReadTicks = Environment.TickCount64;
+        _lastWriteTicks = Environment.TickCount64;
+        _readLoop = Task.Run(ReadLoopAsync);
+        _writeLoop = Task.Run(WriteLoopAsync);
+        if (Heartbeat > 0)
+            _heartbeatLoop = Task.Run(HeartbeatLoopAsync);
+    }
+
+    /// <summary>Opens a new channel with the lowest free ID.</summary>
+    public async Task<AmqpChannel> OpenChannelAsync(CancellationToken cancellationToken = default)
+    {
+        AmqpChannel channel = AllocateChannel();
+        try
+        {
+            await channel.OpenAsync(cancellationToken).ConfigureAwait(false);
+            return channel;
+        }
+        catch (OperationCanceledException) when (channel.IsClosed)
+        {
+            // Aborted after channel.open was sent; the ID is released on the broker's close-ok
+            throw;
+        }
+        catch
+        {
+            ReleaseChannel(channel);
+            throw;
+        }
+    }
+
+    private AmqpChannel AllocateChannel()
+    {
+        lock (_channelsLock)
+        {
+            ThrowIfClosed();
+            for (int id = 1; id < _channels.Length; id++)
+            {
+                if (_channels[id] is null)
+                {
+                    var channel = new AmqpChannel(this, (ushort)id);
+                    _channels[id] = channel;
+                    return channel;
+                }
+            }
+        }
+        throw new AmqpException($"All {ChannelMax} channels are in use");
+    }
+
+    internal void ReleaseChannel(AmqpChannel channel)
+    {
+        lock (_channelsLock)
+        {
+            if (ReferenceEquals(_channels[channel.Id], channel))
+                _channels[channel.Id] = null;
+        }
+    }
+
+    private AmqpChannel? GetChannel(ushort id)
+    {
+        AmqpChannel?[] channels = Volatile.Read(ref _channels);
+        return id < channels.Length ? channels[id] : null;
+    }
+
+    /// <summary>Sends connection.update-secret, for example to refresh an OAuth token.</summary>
+    public async Task UpdateSecretAsync(
+        string secret,
+        string reason,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(secret);
+        ArgumentNullException.ThrowIfNull(reason);
+        await _updateSecretLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await UpdateSecretCoreAsync(secret, reason, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _updateSecretLock.Release();
+        }
+    }
+
+    private async Task UpdateSecretCoreAsync(
+        string secret,
+        string reason,
+        CancellationToken cancellationToken
+    )
+    {
+        _updateSecretOk = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        int size =
+            WireWriter.LongStringSize(secret) + WireWriter.ShortStringSize(reason, nameof(reason));
+        if (FrameMax > 0 && size + 4 + FrameType.Overhead > FrameMax)
+            throw new ArgumentException(
+                $"The secret is {size} bytes with the reason, more than frame_max {FrameMax}",
+                nameof(secret)
+            );
+        await WriteAsync(
+                (secret, reason, size),
+                static (output, s) =>
+                {
+                    var w = new WireWriter(
+                        FrameWriter.BeginMethod(output, 0, Method.ConnectionUpdateSecret, s.size)
+                    );
+                    w.WriteLongString(s.secret);
+                    w.WriteShortString(s.reason);
+                    FrameWriter.Finish(output, s.size);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        await _updateSecretOk.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private TaskCompletionSource? _updateSecretOk;
+
+    // One update-secret at a time: the broker's reply carries nothing to match it to a request
+    private readonly SemaphoreSlim _updateSecretLock = new(1, 1);
+
+    /// <summary>
+    /// Closes the connection gracefully. Waits for the broker's close-ok, at most 5 seconds.
+    /// </summary>
+    public async Task CloseAsync(string reason = "", ushort code = 200)
+    {
+        if (IsClosed)
+        {
+            await _completion
+                .Task.ContinueWith(static _ => { }, TaskScheduler.Default)
+                .ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            if (!_blocked)
+            {
+                await WriteCloseAsync(reason, code).ConfigureAwait(false);
+                await _closeOk.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e) when (e is AmqpException or TimeoutException or IOException)
+        {
+            // The connection is going away either way; close the socket below.
+        }
+        Shutdown(null);
+        await Task.WhenAll(_readLoop, _writeLoop, _heartbeatLoop).ConfigureAwait(false);
+    }
+
+    private ValueTask WriteCloseAsync(string reason, ushort code)
+    {
+        int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
+        return WriteAsync(
+            (reason, code, size),
+            static (output, s) =>
+            {
+                var w = new WireWriter(
+                    FrameWriter.BeginMethod(output, 0, Method.ConnectionClose, s.size)
+                );
+                w.WriteUInt16(s.code);
+                w.WriteShortString(s.reason);
+                w.WriteUInt32(0);
+                FrameWriter.Finish(output, s.size);
+            },
+            CancellationToken.None
+        );
+    }
+
+    /// <summary>Closes the connection.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        await CloseAsync().ConfigureAwait(false);
+        _shutdown.Dispose();
+    }
+
+    /// <summary>
+    /// The one shutdown path. Marks the connection closed, fails every channel and stops the loops.
+    /// A null reason means the client closed the connection.
+    /// </summary>
+    internal void Shutdown(Exception? reason)
+    {
+        Exception closed = reason
+            ?? new ConnectionClosedException("Connection closed by the client");
+        if (Interlocked.CompareExchange(ref _closeReason, closed, null) is not null)
+            return;
+        AmqpChannel?[] channels;
+        lock (_channelsLock)
+            channels = _channels;
+        foreach (AmqpChannel? channel in channels)
+            channel?.OnConnectionClosed(closed);
+        _closeOk.TrySetResult();
+        _updateSecretOk?.TrySetException(closed);
+        _shutdown.Cancel();
+        _outgoing.Writer.CancelPendingFlush();
+        _outgoing.Reader.CancelPendingRead();
+        try
+        {
+            _socket.Shutdown(SocketShutdown.Both);
+        }
+        catch (Exception e) when (e is SocketException or ObjectDisposedException)
+        {
+            Trace.WriteLine($"amqp: socket shutdown failed: {e.Message}");
+        }
+        _stream.Dispose();
+        if (reason is null)
+            _completion.TrySetResult();
+        else
+            _completion.TrySetException(reason);
+    }
+
+    internal void ThrowIfClosed()
+    {
+        Exception? reason = Volatile.Read(ref _closeReason);
+        if (reason is not null)
+            throw Closed(reason);
+    }
+
+    internal static Exception Closed(Exception reason) =>
+        reason switch
+        {
+            ConnectionClosedException c when c.ReplyCode != 0 => new ConnectionClosedException(
+                c.ReplyCode,
+                c.ReplyText,
+                c.ClassId,
+                c.MethodId
+            ),
+            AmqpException a => new ConnectionClosedException(a.Message, a),
+            _ => new ConnectionClosedException($"Connection closed: {reason.Message}", reason),
+        };
+
+    internal Exception? CloseReason => Volatile.Read(ref _closeReason);
+
+    private void RaiseBlocked(string reason)
+    {
+        _blocked = true;
+        Action<string>? handler = Blocked;
+        if (handler is not null)
+            ThreadPool.QueueUserWorkItem(static s => s.handler(s.reason), (handler, reason), false);
+    }
+
+    private void RaiseUnblocked()
+    {
+        _blocked = false;
+        Action? handler = Unblocked;
+        if (handler is not null)
+            ThreadPool.QueueUserWorkItem(static h => h(), handler, false);
+    }
+
+    internal static ReadOnlySpan<byte> ProtocolHeader => "AMQP\0\0\x09\x01"u8;
+
+    internal static ArrayPool<byte> Pool => ArrayPool<byte>.Shared;
+}
