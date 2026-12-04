@@ -89,12 +89,20 @@ public sealed class Subscription : IAsyncDisposable
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            bool stopped;
             lock (_lock)
             {
-                if (_current.Task.IsCompleted)
-                    _current = NewCurrent();
-                _current.SetResult(consumer);
+                // CancelAsync stops, then reads _current under this lock: one side sees the other
+                stopped = IsStopped;
+                if (!stopped)
+                {
+                    if (_current.Task.IsCompleted)
+                        _current = NewCurrent();
+                    _current.SetResult(consumer);
+                }
             }
+            if (stopped)
+                await channel.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -288,8 +296,10 @@ public sealed class Subscription : IAsyncDisposable
     /// </summary>
     public async Task CancelAsync()
     {
-        Task<AmqpConsumer> current = _current.Task;
         Stop(null);
+        Task<AmqpConsumer> current;
+        lock (_lock)
+            current = _current.Task;
         if (current.IsCompletedSuccessfully)
         {
             AmqpConsumer consumer = current.Result;

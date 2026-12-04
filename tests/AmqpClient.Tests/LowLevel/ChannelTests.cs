@@ -168,4 +168,24 @@ public class ChannelTests : LowLevelTest
         Assert.Equal(first.Id, reopened.Id);
         await TempQueueAsync(reopened);
     }
+
+    [Fact]
+    public async Task Arguments_larger_than_frame_max_throw_and_keep_the_channel()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        var arguments = new Dictionary<string, object?> { ["big"] = new string('x', 200_000) };
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ch.QueueDeclareAsync(
+                "",
+                durable: false,
+                exclusive: true,
+                arguments: arguments,
+                cancellationToken: Ct
+            )
+        );
+
+        Assert.False(ch.IsClosed);
+        await TempQueueAsync(ch);
+    }
 }

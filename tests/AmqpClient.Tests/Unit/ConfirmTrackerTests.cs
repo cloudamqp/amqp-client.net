@@ -222,4 +222,20 @@ public class ConfirmTrackerTests
         forget.Close(new ConnectionClosedException("gone"));
         Assert.IsType<ConnectionClosedException>(forget.LostError);
     }
+
+    [Fact]
+    public async Task A_multiple_ack_past_the_last_publish_settles_what_is_pending()
+    {
+        var (tracker, w) = WithWaiters(2);
+
+        await Task.Run(
+                () => tracker.Settle(ulong.MaxValue, multiple: true, ack: true),
+                TestContext.Current.CancellationToken
+            )
+            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.True(await w[0].Task);
+        Assert.True(await w[1].Task);
+        Assert.Equal(0, tracker.Outstanding);
+    }
 }

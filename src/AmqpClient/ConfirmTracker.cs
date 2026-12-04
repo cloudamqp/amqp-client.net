@@ -81,7 +81,9 @@ internal sealed class ConfirmTracker
         {
             if (multiple)
             {
-                for (ulong seq = _lowestUnconfirmed; seq <= tag; seq++)
+                // Capped at the last publish, so a bad tag can't make this loop run forever
+                ulong upTo = Math.Min(tag, _nextSeq - 1);
+                for (ulong seq = _lowestUnconfirmed; seq <= upTo; seq++)
                     SettleOne(seq, ack);
             }
             else

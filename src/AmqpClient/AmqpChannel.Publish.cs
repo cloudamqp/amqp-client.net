@@ -173,6 +173,16 @@ public sealed partial class AmqpChannel
             method == Expected || (Alternative != 0 && method == Alternative);
     }
 
+    // The broker closes the whole connection on an oversized frame, so refuse it here
+    private void ThrowIfOverFrameMax(int argsSize)
+    {
+        int frameMax = Connection.FrameMax;
+        if (frameMax > 0 && argsSize + 4 + FrameType.Overhead > frameMax)
+            throw new ArgumentException(
+                $"Method arguments are {argsSize} bytes, more than frame_max {frameMax}"
+            );
+    }
+
     internal ValueTask SendAsync<TState>(
         uint method,
         int argsSize,
@@ -182,6 +192,7 @@ public sealed partial class AmqpChannel
     )
     {
         ThrowIfClosed();
+        ThrowIfOverFrameMax(argsSize);
         return Connection.WriteAsync(
             (this, method, argsSize, state, args),
             static (output, s) =>
@@ -224,6 +235,7 @@ public sealed partial class AmqpChannel
     )
     {
         ThrowIfClosed();
+        ThrowIfOverFrameMax(argsSize);
         await _rpcLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         var pending = new PendingRpc(reply, alternative, consumer);
         try
