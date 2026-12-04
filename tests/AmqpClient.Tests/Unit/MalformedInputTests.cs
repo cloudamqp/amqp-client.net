@@ -125,7 +125,7 @@ public class MalformedInputTests
         // A start-ok larger than the socket buffers: the client is still writing when the RST comes
         ConnectionOptions options = ConnectionOptions.Parse($"amqp://127.0.0.1:{port}/") with
         {
-            Password = new string('x', 16 * 1024 * 1024),
+            Password = new string('x', 8 * 1024 * 1024),
         };
 
         var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
@@ -169,6 +169,8 @@ public class MalformedInputTests
     {
         var ct = TestContext.Current.CancellationToken;
         var listener = new TcpListener(IPAddress.Loopback, 0);
+        // A small receive buffer, so that a large write from the client blocks
+        listener.Server.ReceiveBufferSize = 4096;
         listener.Start();
         Task served = Task.Run(
             async () =>
