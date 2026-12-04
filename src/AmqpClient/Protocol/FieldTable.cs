@@ -78,7 +78,7 @@ internal static class FieldTable
             short or ushort => 2,
             int or uint or float => 4,
             long or double or DateTimeOffset or DateTime => 8,
-            decimal => 5,
+            decimal m => DecimalSize(m, out _),
             byte[] b => 4 + b.Length,
             ReadOnlyMemory<byte> m => 4 + m.Length,
             IReadOnlyDictionary<string, object?> t => Size(t),
@@ -148,7 +148,9 @@ internal static class FieldTable
                 break;
             case decimal m:
                 writer.WriteUInt8((byte)'D');
-                WriteDecimal(ref writer, m);
+                DecimalSize(m, out int mantissa);
+                writer.WriteUInt8(m.Scale);
+                writer.WriteInt32(mantissa);
                 break;
             case DateTimeOffset t:
                 writer.WriteUInt8((byte)'T');
@@ -192,21 +194,23 @@ internal static class FieldTable
         writer.PatchUInt32(lengthPosition, (uint)(writer.Position - lengthPosition - 4));
     }
 
-    private static void WriteDecimal(ref WireWriter writer, decimal value)
+    /// <summary>
+    /// Encoded size of a decimal: a scale byte and a 32-bit mantissa. Throws if the value needs a
+    /// larger mantissa.
+    /// </summary>
+    private static int DecimalSize(decimal value, out int mantissa)
     {
         Span<int> bits = stackalloc int[4];
         decimal.GetBits(value, bits);
-        byte scale = (byte)((bits[3] >> 16) & 0xFF);
-        bool negative = bits[3] < 0;
-        long mantissa = negative ? -(long)(uint)bits[0] : (uint)bits[0];
-        if (bits[1] != 0 || bits[2] != 0 || mantissa is < int.MinValue or > int.MaxValue)
+        long unscaled = bits[3] < 0 ? -(long)(uint)bits[0] : (uint)bits[0];
+        if (bits[1] != 0 || bits[2] != 0 || unscaled is < int.MinValue or > int.MaxValue)
             throw new ArgumentOutOfRangeException(
                 nameof(value),
                 value,
                 "Decimal does not fit AMQP decimal"
             );
-        writer.WriteUInt8(scale);
-        writer.WriteInt32((int)mantissa);
+        mantissa = (int)unscaled;
+        return 5;
     }
 
     private static object? ReadValue(ref WireReader reader)
