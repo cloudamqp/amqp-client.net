@@ -69,6 +69,8 @@ internal sealed class Topology(AmqpClient client)
                     SameArguments(x, y),
                 (byte[] x, byte[] y) => x.AsSpan().SequenceEqual(y),
                 (ReadOnlyMemory<byte> x, ReadOnlyMemory<byte> y) => x.Span.SequenceEqual(y.Span),
+                (byte[] x, ReadOnlyMemory<byte> y) => x.AsSpan().SequenceEqual(y.Span),
+                (ReadOnlyMemory<byte> x, byte[] y) => x.Span.SequenceEqual(y),
                 (IEnumerable x, IEnumerable y)
                     when a is not (string or byte[]) && b is not (string or byte[]) =>
                     x.Cast<object?>()
@@ -150,13 +152,14 @@ internal sealed class Topology(AmqpClient client)
     {
         lock (_lock)
         {
-            string name = subscription.Queue.Name;
+            AmqpQueue queue = subscription.Queue;
             if (
                 _subscriptions.Remove(subscription)
-                && !_subscriptions.Exists(s => s.Queue.Name == name)
-                && _queues.Exists(q => q.Name == name && q.AutoDelete)
+                && queue.AutoDelete
+                && !_subscriptions.Exists(s => s.Queue == queue)
+                && _queues.Remove(queue)
             )
-                RemoveQueue(name);
+                _bindings.RemoveAll(b => b.Queue == queue);
         }
     }
 

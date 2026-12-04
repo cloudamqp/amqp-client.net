@@ -32,6 +32,8 @@ public class ClientTopologyTests
                     Binding(new Dictionary<string, object?> { ["k"] = new List<object?> { "a" } })
                 )
         );
+        Assert.True(Binding(new byte[] { 1, 2 }).SameAs(Binding(new ReadOnlyMemory<byte>([1, 2]))));
+        Assert.True(Binding(new ReadOnlyMemory<byte>([1, 2])).SameAs(Binding(new byte[] { 1, 2 })));
         Assert.False(Binding(new byte[] { 1, 2 }).SameAs(Binding(new byte[] { 1, 3 })));
         Assert.False(
             Binding(new List<object?> { "a" }).SameAs(Binding(new List<object?> { "a", "b" }))
