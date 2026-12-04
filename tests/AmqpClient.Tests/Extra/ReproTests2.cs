@@ -110,13 +110,9 @@ public class ReproTests2
         await queue.PublishAsync("one");
         await queue.PublishAsync("two");
         await Task.Delay(1500, Ct);
-        uint unacked = (uint)
-            (await Mgmt.QueueAsync(queue.Name))!
-                .Value.GetProperty("messages_unacknowledged")
-                .GetInt32();
         Assert.True(
             errors >= 1,
-            $"OnError calls={errors}, handled={handled}, unacked={unacked}, "
+            $"OnError calls={errors}, handled={handled}, "
                 + $"IsStopped={sub.IsStopped}, Completion={sub.Completion.Status}"
         );
     }
