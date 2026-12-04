@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+
 using CloudAMQP.Amqp.Tests.Support;
+
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;

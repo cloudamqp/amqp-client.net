@@ -1,4 +1,5 @@
 using CloudAMQP.Amqp.Tests.Support;
+
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;

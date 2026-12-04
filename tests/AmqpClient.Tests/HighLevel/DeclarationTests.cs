@@ -1,4 +1,5 @@
 using System.Text.Json;
+
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
