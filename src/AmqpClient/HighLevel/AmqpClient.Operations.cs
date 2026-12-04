@@ -263,9 +263,13 @@ public sealed partial class AmqpClient
         CancellationToken cancellationToken = default
     )
     {
-        AmqpChannel channel = await OpsChannelAsync(cancellationToken).ConfigureAwait(false);
-        Message? message = await channel
-            .BasicGetAsync(queue, noAck, cancellationToken)
+        Message? message = null;
+        await WithOpsChannelAsync(
+                async ch =>
+                    message = await ch.BasicGetAsync(queue, noAck, cancellationToken)
+                        .ConfigureAwait(false),
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (message is null)
             return null;
@@ -453,12 +457,26 @@ public sealed partial class AmqpClient
         Topology.RemoveExchange(exchange);
     }
 
+    private readonly SemaphoreSlim _opsLock = new(1, 1);
+
+    /// <summary>
+    /// Runs one call at a time on the ops channel. Callers wait here and not on the channel, so a
+    /// call that makes the broker close the channel fails alone and the next call gets a new one.
+    /// </summary>
     private async Task WithOpsChannelAsync(
         Func<AmqpChannel, Task> action,
         CancellationToken cancellationToken
     )
     {
-        AmqpChannel channel = await OpsChannelAsync(cancellationToken).ConfigureAwait(false);
-        await action(channel).ConfigureAwait(false);
+        await _opsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            AmqpChannel channel = await OpsChannelAsync(cancellationToken).ConfigureAwait(false);
+            await action(channel).ConfigureAwait(false);
+        }
+        finally
+        {
+            _opsLock.Release();
+        }
     }
 }

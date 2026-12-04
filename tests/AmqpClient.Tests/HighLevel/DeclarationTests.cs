@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -283,6 +284,125 @@ public class DeclarationTests
 
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         Assert.NotEmpty(queue.Name);
+    }
+
+    /// <summary>A queue that is not durable, so the default declare of its name fails.</summary>
+    private static async Task<string> NonDurableQueueAsync(Names names)
+    {
+        string name = names.Queue("conflict");
+        await using var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        var channel = await other.OpenChannelAsync(Wait.Ct);
+        await channel.QueueDeclareAsync(name, durable: false, cancellationToken: Wait.Ct);
+        return name;
+    }
+
+    [Fact]
+    public async Task One_failing_declare_does_not_fail_unrelated_concurrent_declares()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string conflict = await NonDurableQueueAsync(names);
+        var declares = new List<Task<AmqpQueue>>();
+        Task<AmqpQueue>? failing = null;
+
+        for (int i = 0; i < 20; i++)
+        {
+            declares.Add(client.QueueAsync(names.Queue("ok"), cancellationToken: Wait.Ct));
+            if (i == 3)
+                failing = client.QueueAsync(conflict, cancellationToken: Wait.Ct);
+        }
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(failing!));
+        Assert.Equal(406, error.ReplyCode);
+        Assert.Contains(conflict, error.ReplyText, StringComparison.Ordinal);
+        foreach (AmqpQueue queue in await Wait.For(Task.WhenAll(declares)))
+            Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
+    public async Task Concurrent_calls_that_fail_each_get_their_own_error()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string conflict = await NonDurableQueueAsync(names);
+        string missing = names.Queue("missing");
+        var source = await client.TempQueueAsync();
+        await source.PublishAsync("hello", cancellationToken: Wait.Ct);
+        var declares = new List<Task<AmqpQueue>>();
+
+        Task<AmqpQueue> conflicting = client.QueueAsync(conflict, cancellationToken: Wait.Ct);
+        for (int i = 0; i < 5; i++)
+            declares.Add(client.QueueAsync(names.Queue("ok"), cancellationToken: Wait.Ct));
+        Task<Message?> notFound = client.GetAsync(missing, noAck: true, Wait.Ct);
+        for (int i = 0; i < 5; i++)
+            declares.Add(client.QueueAsync(names.Queue("ok"), cancellationToken: Wait.Ct));
+        Task<Message?> found = source.GetAsync(noAck: true, Wait.Ct);
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(conflicting));
+        Assert.Equal(406, error.ReplyCode);
+        Assert.Contains(conflict, error.ReplyText, StringComparison.Ordinal);
+        error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(notFound));
+        Assert.Equal(404, error.ReplyCode);
+        Assert.Contains(missing, error.ReplyText, StringComparison.Ordinal);
+        await Wait.For(Task.WhenAll(declares));
+        Assert.Equal("hello", (await Wait.For(found))!.BodyString);
+    }
+
+    [Fact]
+    public async Task Calls_that_wait_behind_a_failing_call_run_once()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var queues = new List<AmqpQueue>();
+        for (int i = 0; i < 8; i++)
+        {
+            queues.Add(await client.TempQueueAsync());
+            for (int m = 0; m <= i; m++)
+                await queues[i].PublishAsync("m", cancellationToken: Wait.Ct);
+        }
+
+        var purges = new List<Task<uint>>();
+        Task<uint>? failing = null;
+
+        for (int i = 0; i < queues.Count; i++)
+        {
+            purges.Add(queues[i].PurgeAsync(Wait.Ct));
+            if (i == 1)
+                failing = client.PurgeQueueAsync(names.Queue("missing"), Wait.Ct);
+        }
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(failing!));
+        Assert.Equal(404, error.ReplyCode);
+        uint[] purged = await Wait.For(Task.WhenAll(purges));
+        Assert.Equal([1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u], purged);
+    }
+
+    [Fact]
+    public async Task A_cancelled_call_does_not_fail_the_calls_that_wait_behind_it()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        await client.QueueAsync(cancellationToken: Wait.Ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+
+        proxy.Freeze();
+        Task<AmqpQueue> cancelled = client.QueueAsync(
+            names.Queue("cancelled"),
+            cancellationToken: cancel.Token
+        );
+        Task<AmqpQueue>[] waiting =
+        [
+            .. Enumerable
+                .Range(0, 5)
+                .Select(_ => client.QueueAsync(names.Queue("ok"), cancellationToken: Wait.Ct)),
+        ];
+        await cancel.CancelAsync();
+        proxy.Unfreeze();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(cancelled));
+        foreach (AmqpQueue queue in await Wait.For(Task.WhenAll(waiting)))
+            Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
     }
 
     [Fact]
