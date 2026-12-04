@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
@@ -25,7 +26,10 @@ public interface IEncryptionKeyProvider
 /// </summary>
 public sealed class StaticKeyRing : IEncryptionKeyProvider
 {
-    private readonly Dictionary<string, ReadOnlyMemory<byte>> _keys = new(StringComparer.Ordinal);
+    // Concurrent, because keys can be added while publishers and consumers read them
+    private readonly ConcurrentDictionary<string, ReadOnlyMemory<byte>> _keys = new(
+        StringComparer.Ordinal
+    );
 
     /// <summary>Creates a key ring with one key, which becomes the current key.</summary>
     public StaticKeyRing(string keyId, ReadOnlyMemory<byte> key)
@@ -35,7 +39,13 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
     }
 
     /// <inheritdoc/>
-    public string CurrentKeyId { get; set; }
+    public string CurrentKeyId
+    {
+        get => Volatile.Read(ref _currentKeyId);
+        set => Volatile.Write(ref _currentKeyId, value);
+    }
+
+    private string _currentKeyId = "";
 
     /// <summary>
     /// Adds a key for decryption. Set <see cref="CurrentKeyId"/> to encrypt with it.
@@ -113,6 +123,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
             .GetKeyAsync(keyId, cancellationToken)
             .ConfigureAwait(false);
         Properties p = context.Properties;
+        RefuseNewlines(keyId, p);
         var headers = p.Headers is null
             ? new Dictionary<string, object?>()
             : new Dictionary<string, object?>(p.Headers);
@@ -187,4 +198,22 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
         Encoding.UTF8.GetBytes(
             $"{Algorithm}\n{keyId}\n{p.ContentType}\n{p.ContentEncoding}\n{p.MessageId}"
         );
+
+    // Fields are joined with newlines, so a newline in one would let two property sets collide
+    private static void RefuseNewlines(string keyId, Properties p)
+    {
+        foreach (
+            (string name, string? value) in (ReadOnlySpan<(string, string?)>)
+                [
+                    ("Key ID", keyId),
+                    (nameof(p.ContentType), p.ContentType),
+                    (nameof(p.ContentEncoding), p.ContentEncoding),
+                    (nameof(p.MessageId), p.MessageId),
+                ]
+        )
+        {
+            if (value?.Contains('\n', StringComparison.Ordinal) == true)
+                throw new ArgumentException($"{name} contains a newline, which encryption refuses");
+        }
+    }
 }

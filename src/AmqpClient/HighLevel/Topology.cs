@@ -80,12 +80,22 @@ internal sealed class Topology(AmqpClient client)
             _exchanges[exchange.Name] = exchange;
     }
 
-    public void Add(AmqpQueue queue)
+    /// <summary>
+    /// Adds the queue, or returns the queue already added with the same requested name.
+    /// </summary>
+    public AmqpQueue AddOrGet(AmqpQueue queue)
     {
         lock (_lock)
         {
+            if (queue.RequestedName.Length > 0)
+            {
+                AmqpQueue? existing = _queues.Find(q => q.RequestedName == queue.RequestedName);
+                if (existing is not null)
+                    return existing;
+            }
             if (!_queues.Contains(queue))
                 _queues.Add(queue);
+            return queue;
         }
     }
 

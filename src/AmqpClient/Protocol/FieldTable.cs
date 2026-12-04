@@ -249,10 +249,10 @@ internal static class FieldTable
     private static object?[] ReadArray(ref WireReader reader)
     {
         int length = checked((int)reader.ReadUInt32());
-        int end = reader.Position + length;
+        var content = new WireReader(reader.ReadBytes(length));
         var values = new List<object?>();
-        while (reader.Position < end)
-            values.Add(ReadValue(ref reader));
+        while (content.Remaining > 0)
+            values.Add(ReadValue(ref content));
         return values.ToArray();
     }
 

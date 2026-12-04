@@ -82,7 +82,12 @@ public sealed partial class AmqpClient : IAsyncDisposable
         Volatile.Write(ref _started, 1);
         try
         {
-            Session session = await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            // StopAsync cancels a first connect that is still in progress
+            using var connect = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _stopping.Token
+            );
+            Session session = await ConnectAsync(connect.Token).ConfigureAwait(false);
             _supervisor = Task.Run(() => SuperviseAsync(session), CancellationToken.None);
         }
         catch
@@ -100,14 +105,27 @@ public sealed partial class AmqpClient : IAsyncDisposable
         if (_stopping.IsCancellationRequested)
             return;
         await _stopping.CancelAsync().ConfigureAwait(false);
+        // Inside OnConnected, start or the supervisor waits on this call, so waiting back deadlocks
+        bool inCallback = InOnConnected.Value;
+        Task? start;
+        lock (_lock)
+            start = _start;
+        if (start is not null && !inCallback)
+        {
+            // WhenAny ignores its failure, which already went to the StartAsync caller
+            await Task.WhenAny(start).ConfigureAwait(false);
+        }
         foreach (Subscription subscription in Topology.Subscriptions())
             subscription.Stop(null);
         Session? session = _session;
         if (session is not null)
             await session.Connection.CloseAsync().ConfigureAwait(false);
         _ready.TrySetException(new ConnectionClosedException("The client is stopped"));
-        await _supervisor.ConfigureAwait(false);
+        if (!inCallback)
+            await _supervisor.ConfigureAwait(false);
     }
+
+    private static readonly AsyncLocal<bool> InOnConnected = new();
 
     /// <summary>Stops the client.</summary>
     public async ValueTask DisposeAsync()
@@ -147,6 +165,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     {
         if (_options.OnConnected is not { } onConnected)
             return;
+        InOnConnected.Value = true;
         try
         {
             await onConnected(this).ConfigureAwait(false);

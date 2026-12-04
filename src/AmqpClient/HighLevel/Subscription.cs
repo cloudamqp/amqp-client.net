@@ -201,7 +201,16 @@ public sealed class Subscription : IAsyncDisposable
     private void Report(Message message, Exception error)
     {
         Log.HandlerFailed(_client.Logger, error, Queue.Name, message.DeliveryTag);
-        _options.OnError?.Invoke(message, error);
+        try
+        {
+            _options.OnError?.Invoke(message, error);
+        }
+#pragma warning disable CA1031 // A failing OnError must not skip the settle or stop the worker
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            Log.OnErrorFailed(_client.Logger, e, Queue.Name);
+        }
     }
 
     private async Task SettleAsync(ValueTask settle)

@@ -284,4 +284,18 @@ public class DeclarationTests
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         Assert.NotEmpty(queue.Name);
     }
+
+    [Fact]
+    public async Task Concurrent_QueueAsync_calls_for_one_name_return_one_object()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        string name = names.Queue("same");
+
+        AmqpQueue[] queues = await Task.WhenAll(
+            Enumerable.Range(0, 8).Select(_ => client.QueueAsync(name, cancellationToken: Wait.Ct))
+        );
+
+        Assert.All(queues, q => Assert.Same(queues[0], q));
+    }
 }

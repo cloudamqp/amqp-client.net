@@ -80,4 +80,12 @@ public class MalformedInputTests
             .ThrowsAsync<AmqpProtocolException>(() => AmqpConnection.ConnectAsync(options, ct))
             .WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
+
+    [Fact]
+    public void An_array_element_that_ends_after_the_array_is_an_error()
+    {
+        // A 2-byte array that holds an 'I' value, which needs 5 bytes
+        byte[] content = [1, (byte)'a', (byte)'A', 0, 0, 0, 2, (byte)'I', 0, 0, 0, 7];
+        Assert.ThrowsAny<ArgumentException>(() => FieldTable.Read(content));
+    }
 }

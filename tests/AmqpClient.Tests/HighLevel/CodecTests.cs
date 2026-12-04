@@ -241,4 +241,26 @@ public class CodecTests
         }
         Assert.Equal("not encrypted", (await RawGetAsync(dlq.Name)).BodyString);
     }
+
+    [Fact]
+    public async Task GetAsync_drops_a_message_it_cannot_decode()
+    {
+        await using var names = new Names();
+        await using var plain = await Clients.StartAsync();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var queue = await plain.QueueAsync(names.Queue("undecodable"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("not encrypted", cancellationToken: Wait.Ct);
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            client.GetAsync(queue.Name, cancellationToken: Wait.Ct)
+        );
+
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("messages").GetInt32() == 0,
+            "the broker to drop the message"
+        );
+    }
 }

@@ -273,4 +273,16 @@ public class AesGcmEncryptionTests
         key[0] ^= 0xFF;
         Assert.Equal(copy, (await ring.GetKeyAsync("k", Ct)).ToArray());
     }
+
+    [Fact]
+    public async Task Encryption_refuses_an_authenticated_property_with_a_newline()
+    {
+        // The associated data joins fields with newlines, so a newline would make it ambiguous
+        var aes = new AesGcmEncryption("k1", KeyA);
+        var p = new Properties { ContentType = "a\nb" };
+
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await aes.EncodeAsync(Plaintext, Context(p), Ct)
+        );
+    }
 }

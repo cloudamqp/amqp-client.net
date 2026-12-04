@@ -344,4 +344,32 @@ public class SubscribeTests
             )
         );
     }
+
+    [Fact]
+    public async Task A_throwing_OnError_does_not_stop_the_subscription()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        var handled = Wait.Signal<string>();
+        await queue.SubscribeAsync(
+            m =>
+            {
+                if (m.BodyString == "bad")
+                    throw new InvalidOperationException("boom");
+                handled.TrySetResult(m.BodyString);
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions
+            {
+                RequeueOnReject = false,
+                OnError = (_, _) => throw new InvalidOperationException("OnError failed"),
+            },
+            Wait.Ct
+        );
+
+        await queue.PublishAsync("bad", cancellationToken: Wait.Ct);
+        await queue.PublishAsync("good", cancellationToken: Wait.Ct);
+
+        Assert.Equal("good", await Wait.For(handled.Task));
+    }
 }

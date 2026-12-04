@@ -29,8 +29,7 @@ public sealed partial class AmqpClient
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.Add(queue);
-        return queue;
+        return Topology.AddOrGet(queue);
     }
 
     /// <summary>Declares an exchange of any type and returns it. Durable by default.</summary>
@@ -268,8 +267,18 @@ public sealed partial class AmqpClient
         Message? message = await channel
             .BasicGetAsync(queue, noAck, cancellationToken)
             .ConfigureAwait(false);
-        if (message is not null)
+        if (message is null)
+            return null;
+        try
+        {
             await Codecs.DecodeAsync(message, cancellationToken).ConfigureAwait(false);
+        }
+        catch (MessageDecodeException)
+        {
+            // Retrying won't help, so drop or dead-letter it, like a subscription does
+            await message.RejectAsync(requeue: false, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
         return message;
     }
 

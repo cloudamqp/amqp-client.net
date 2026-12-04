@@ -159,4 +159,48 @@ public class LifecycleTests
 
         Assert.True(client.IsConnected);
     }
+
+    [Fact]
+    public async Task StopAsync_during_the_first_connect_leaves_the_client_disconnected()
+    {
+        await using var proxy = new TcpProxy();
+        proxy.Freeze();
+        await using var client = new AmqpClient(proxy.Uri());
+        Task start = client.StartAsync(Wait.Ct);
+        await Wait.UntilAsync(() => proxy.Accepted == 1, "the first connect");
+
+        await Wait.For(client.StopAsync());
+        proxy.Unfreeze();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(start));
+        Assert.Null(client.Connection);
+    }
+
+    [Fact]
+    public async Task StopAsync_inside_OnConnected_after_a_reconnect_completes()
+    {
+        await using var proxy = new TcpProxy();
+        int connects = 0;
+        var stopped = Wait.Signal();
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = async c =>
+                    {
+                        if (Interlocked.Increment(ref connects) != 2)
+                            return;
+                        await c.StopAsync();
+                        stopped.TrySetResult();
+                    },
+                }
+            )
+        );
+
+        proxy.Cut();
+
+        await Wait.For(stopped.Task);
+        Assert.False(client.IsStarted);
+    }
 }

@@ -40,4 +40,7 @@ internal static partial class Log
 
     [LoggerMessage(9, LogLevel.Debug, "Could not settle message on {Queue}: {Reason}")]
     public static partial void SettleFailed(ILogger logger, string queue, string reason);
+
+    [LoggerMessage(10, LogLevel.Error, "OnError callback for queue {Queue} failed")]
+    public static partial void OnErrorFailed(ILogger logger, Exception error, string queue);
 }
