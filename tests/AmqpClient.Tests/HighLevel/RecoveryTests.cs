@@ -403,6 +403,152 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task The_last_cancel_during_the_restore_deletes_the_auto_delete_queues()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        Subscription[] subscriptions = [];
+        // The binding fails after the restore has declared the queues again
+        var logger = new LogHook("RestoreFailed", () =>
+        {
+            foreach (Subscription subscription in subscriptions)
+                subscription.CancelAsync();
+        });
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { Logger = logger }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var missing = await direct.FanoutExchangeAsync(
+            names.Exchange("missing"),
+            cancellationToken: Wait.Ct
+        );
+        var exchange = await client.FanoutExchangeAsync(
+            names.Exchange("stale"),
+            cancellationToken: Wait.Ct
+        );
+        var serverNamed = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var named = await client.QueueAsync(
+            names.Queue("stale"),
+            new QueueOptions { AutoDelete = true },
+            Wait.Ct
+        );
+        await named.BindAsync(missing.Name, cancellationToken: Wait.Ct);
+        await named.BindAsync(exchange, cancellationToken: Wait.Ct);
+        subscriptions =
+        [
+            await serverNamed.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct),
+            await named.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct),
+        ];
+        string oldName = serverNamed.Name;
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(named.Name) is null,
+            "the broker to delete the queue"
+        );
+        await missing.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.All(subscriptions, s => Assert.True(s.IsStopped));
+        Assert.NotEqual(oldName, serverNamed.Name);
+        Assert.Null(await Mgmt.QueueAsync(serverNamed.Name));
+        Assert.Null(await Mgmt.QueueAsync(named.Name));
+        Assert.DoesNotContain(await Mgmt.ExchangeSourceBindingsAsync(exchange.Name), b =>
+            b.GetProperty("destination").GetString() == named.Name
+        );
+    }
+
+    [Fact]
+    public async Task A_refused_delete_of_a_stale_auto_delete_queue_does_not_fail_the_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var options = new QueueOptions { AutoDelete = true };
+        Subscription[] subscriptions = [];
+        var logger = new LogHook("RestoreFailed", () =>
+        {
+            foreach (Subscription subscription in subscriptions)
+                subscription.CancelAsync();
+        });
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { Logger = logger }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var missing = await direct.FanoutExchangeAsync(
+            names.Exchange("missing"),
+            cancellationToken: Wait.Ct
+        );
+        var inUse = await client.QueueAsync(names.Queue("in-use"), options, Wait.Ct);
+        var stale = await client.QueueAsync(names.Queue("stale"), options, Wait.Ct);
+        await inUse.BindAsync(missing.Name, cancellationToken: Wait.Ct);
+        await missing.DeleteAsync(cancellationToken: Wait.Ct);
+        subscriptions =
+        [
+            await inUse.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct),
+            await stale.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct),
+        ];
+        await direct.SubscribeAsync(
+            inUse.Name,
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Equal(2, proxy.Accepted);
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(stale.Name) is null,
+            "the client to delete the queue after the refused delete"
+        );
+        Assert.NotNull(await Mgmt.QueueAsync(inUse.Name));
+        Assert.NotSame(inUse, await client.QueueAsync(inUse.Name, options, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task A_queue_that_the_restore_could_not_declare_again_is_not_deleted()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        Subscription? subscription = null;
+        var logger = new LogHook("RestoreFailed", () => subscription!.CancelAsync());
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { Logger = logger }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(
+            names.Queue("taken"),
+            new QueueOptions { AutoDelete = true },
+            Wait.Ct
+        );
+        subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(queue.Name) is null,
+            "the broker to delete the queue"
+        );
+        await direct.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.True(subscription.IsStopped);
+        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
     public async Task A_subscription_that_fails_to_resume_does_not_leak_a_channel()
     {
         await using var names = new Names();

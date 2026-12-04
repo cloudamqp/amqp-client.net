@@ -225,7 +225,9 @@ internal sealed class Topology(AmqpClient client)
     }
 
     /// <summary>
-    /// Declares everything again on a new connection. A failing item is logged and skipped.
+    /// Declares everything again on a new connection. A failing item is logged and skipped. An
+    /// auto-delete queue that lost its last subscription in the meantime is deleted at the end if
+    /// it is unused, because the broker deletes such a queue only after it had a consumer.
     /// </summary>
     public async Task RestoreAsync(AmqpClient.Session session, CancellationToken cancellationToken)
     {
@@ -251,8 +253,13 @@ internal sealed class Topology(AmqpClient client)
                     x.DeclareAsync(ch, cancellationToken)
                 )
                 .ConfigureAwait(false);
+        var declared = new List<AmqpQueue>();
         foreach (AmqpQueue q in queues)
-            await TryAsync(session, $"queue {q.Name}", ch => q.DeclareAsync(ch, cancellationToken))
+            await TryAsync(session, $"queue {q.Name}", async ch =>
+                {
+                    await q.DeclareAsync(ch, cancellationToken).ConfigureAwait(false);
+                    declared.Add(q);
+                })
                 .ConfigureAwait(false);
         foreach (Binding b in bindings)
             await TryAsync(session, $"binding {b.Source} -> {b.DestinationName}", ch =>
@@ -264,6 +271,30 @@ internal sealed class Topology(AmqpClient client)
                     s.ResumeAsync(session.Connection, cancellationToken)
                 )
                 .ConfigureAwait(false);
+
+        AmqpQueue[] stale;
+        lock (_lock)
+            stale = [.. declared.Where(q => q.AutoDelete && !_queues.Contains(q))];
+        foreach (AmqpQueue q in stale)
+        {
+            try
+            {
+                await session
+                    .Ops.QueueDeleteAsync(
+                        q.Name,
+                        ifUnused: true,
+                        cancellationToken: cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (ChannelClosedException)
+            {
+                // The queue is in use and stays
+                session.Ops = await session
+                    .Connection.OpenChannelAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
     }
 
     internal static Task BindAsync(
