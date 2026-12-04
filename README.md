@@ -149,7 +149,7 @@ await foreach (Message m in consumer.ReadAllAsync())
     await m.AckAsync();
 ```
 
-`AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer.
+After a cancel, `AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer. When the channel or the connection closes, the consumer drops the buffered messages that need an ack, because the broker delivers them again, and `Completion` fails immediately. A no-ack consumer keeps its buffered messages.
 
 Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
 
