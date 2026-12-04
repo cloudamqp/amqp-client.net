@@ -105,20 +105,20 @@ internal static class Mgmt
     {
         var http = new HttpClient
         {
-            BaseAddress = new Uri("http://localhost:15672/api/"),
+            BaseAddress = new Uri(Broker.MgmtUri, "api/"),
             Timeout = TimeSpan.FromSeconds(10),
         };
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Basic",
-            Convert.ToBase64String("guest:guest"u8.ToArray())
-        );
+        http.DefaultRequestHeaders.Authorization = Broker.MgmtAuthorization;
         return http;
     }
 
     private static string Path(string kind, string name) =>
-        $"{kind}/%2F/{Uri.EscapeDataString(name)}";
+        $"{kind}/{Broker.MgmtVhost}/{Uri.EscapeDataString(name)}";
 
     public static Task<JsonElement?> QueueAsync(string name) => GetAsync(Path("queues", name));
+
+    public static async Task<int> UnackedAsync(string queue) =>
+        (await QueueAsync(queue))!.Value.GetProperty("messages_unacknowledged").GetInt32();
 
     public static Task<JsonElement?> ExchangeAsync(string name) =>
         GetAsync(Path("exchanges", name));

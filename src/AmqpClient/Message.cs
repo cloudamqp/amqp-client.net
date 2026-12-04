@@ -50,6 +50,16 @@ public sealed class Message
     public Properties Properties { get; }
 
     /// <summary>
+    /// Set if the client could not decode the headers, for example because they are nested too
+    /// deep. <see cref="Properties"/> then has null headers and every other property as sent. If
+    /// the properties are broken outside the headers table, <see cref="Properties"/> is empty. The
+    /// body is as the broker sent it. <see cref="AmqpClient"/> rejects such a message without
+    /// requeue and does not give it to the handler. In no-ack mode there is nothing to reject:
+    /// the broker has already removed the message.
+    /// </summary>
+    public MessageDecodeException? PropertiesError { get; internal init; }
+
+    /// <summary>
     /// The body. With <see cref="AmqpClient"/> this is the body after decryption and decompression.
     /// The memory belongs to the message and stays valid after the handler returns.
     /// </summary>
@@ -74,7 +84,9 @@ public sealed class Message
 
     /// <summary>
     /// Deserializes the body by its content type, with the serializers registered on the client.
-    /// Without a client, JSON with System.Text.Json defaults.
+    /// Without a client, JSON with the web defaults of System.Text.Json (camelCase). In a trimmed
+    /// or Native AOT app that reads only strings and bytes: deserialize <see cref="Body"/> with a
+    /// source-generated context for other types.
     /// </summary>
     public T? Parse<T>() => (Codecs ?? MessageCodecs.Default).Deserialize<T>(this);
 
@@ -146,6 +158,13 @@ public sealed class ReturnedMessage
 
     /// <summary>Message properties.</summary>
     public Properties Properties { get; }
+
+    /// <summary>
+    /// Set if the client could not decode the headers. <see cref="Properties"/> then has null
+    /// headers and every other property as sent, or is empty if the properties are broken outside
+    /// the headers table.
+    /// </summary>
+    public MessageDecodeException? PropertiesError { get; internal init; }
 
     /// <summary>The raw body.</summary>
     public ReadOnlyMemory<byte> Body { get; }

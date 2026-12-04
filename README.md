@@ -76,6 +76,14 @@ await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToke
 
 When the loop stops, the client cancels the consumer. The broker requeues the unacked messages.
 
+### Stop
+
+`StopAsync` and `DisposeAsync` cancel the subscriptions first. Then they wait until the running handlers return and the client acks their messages. Then they close the connection. The wait has a time limit, `ClientOptions.StopTimeout`. The default is 30 seconds. After that time the client closes the connection, and the broker delivers the messages of the unfinished handlers again. From the first call to `StopAsync`, new subscriptions fail with `ConnectionClosedException`.
+
+`Subscription.CancelAsync` stops 1 subscription in the same way, without a time limit. A handler can call it to stop its own subscription, for example after 10 messages. The call then returns immediately, and the subscription stops when the handler returns.
+
+The client cannot wait for the body of a `ConsumeAsync` loop. Ack the message before you stop the client.
+
 ### RPC
 
 ```csharp
@@ -99,13 +107,19 @@ var client = new AmqpClient("amqp://localhost", new ClientOptions
 });
 ```
 
-When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name.
+When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name. Bindings and subscriptions on the queue follow it to the new name, also those made with the old name, such as `client.SubscribeAsync(queue.Name, ...)`. The broker deletes an auto-delete queue when its last consumer is cancelled, so the client does not declare such a queue again after its last subscription has stopped. To use it again, call `QueueAsync` again.
+
+If a subscription cannot start again after a reconnect, for example because its queue is gone, `Subscription.Completion` fails with `ChannelClosedException`, and a `ConsumeAsync` loop throws it.
+
+After `MaxRetries` failed attempts, the client stops. Operations fail with `ConnectionClosedException`. `Subscription.Completion` fails with the same exception, and a `ConsumeAsync` loop throws it. Then the client calls `OnFailed`.
 
 If the broker closes only the channel of a subscription (for example on a consumer timeout), the client starts the subscription again on a new channel after `ClientOptions.ReconnectDelay`. If that fails with a channel error (for example because the queue is gone), the subscription stops and `Subscription.Completion` fails with the error.
 
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
 
 An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
+
+The `OnConnected` callback runs after every connect. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
 
 ## Encryption
 
@@ -121,7 +135,9 @@ var codecs = new MessageCodecs()
 await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
 ```
 
-Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The client does not encrypt a message if one of these values contains a newline. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+
+Add the encryption after the compression, because ciphertext does not compress. A transform that you add after the encryption must not change the authenticated values. If it does, for example a `GzipTransform` with `CompressAll` that sets the content encoding, the publish fails with `InvalidOperationException`.
 
 To rotate keys, use a `StaticKeyRing` or your own `IEncryptionKeyProvider`, for example a key management service:
 
@@ -131,6 +147,27 @@ keys.CurrentKeyId = "key-2027-01"; // new messages use the new key; old messages
 ```
 
 Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If the client cannot decrypt, decompress or deserialize a message, it rejects the message without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
+
+## Native AOT and trimming
+
+The library is compatible with trimming and Native AOT. Strings and bytes need no setup.
+
+A trimmed app or a Native AOT app turns off reflection in System.Text.Json. In such an app, the client can publish and parse an object only if you give it a source-generated `JsonSerializerContext` that has the type:
+
+```csharp
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)] // camelCase, as without a context
+[JsonSerializable(typeof(Order))]
+partial class AppJsonContext : JsonSerializerContext;
+
+var codecs = new MessageCodecs()
+    .AddSerializer(new JsonMessageSerializer(AppJsonContext.Default.Options));
+
+await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
+```
+
+Add each type that you publish or parse to the context, also the request and reply types of RPC. If the context does not have the type, `PublishAsync` throws `NotSupportedException` and `Parse<T>` throws `MessageDecodeException`.
+
+A `Message` from the low-level API has no client. In such an app, its `Parse<T>` can read only strings and bytes. To read an object, deserialize `msg.Body` with your context.
 
 ## Low-level API
 
@@ -150,6 +187,8 @@ await foreach (Message m in consumer.ReadAllAsync())
 ```
 
 After a cancel, `AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer. When the channel or the connection closes, the consumer drops the buffered messages that need an ack, because the broker delivers them again, and `Completion` fails immediately. A no-ack consumer keeps its buffered messages.
+
+If the client cannot decode the headers of a message, for example because they are nested more than 32 levels deep, the message arrives with `PropertiesError` set and with `Properties.Headers` null. The other properties and the body are unchanged, and the connection stays open. If the properties are broken outside the headers table, `Properties` is empty. Check `PropertiesError` before you use the properties. A subscription of `AmqpClient` rejects such a message without requeue and calls `SubscribeOptions.OnError`. `GetAsync` rejects it and throws `MessageDecodeException`. `RpcCallAsync` throws that exception for a reply whose headers cannot be decoded. A reply that is broken outside the headers table has no correlation ID, so the call ends with its timeout. With `NoAck`, or `GetAsync(noAck: true)`, the broker has already removed the message, so there is nothing to reject and the message is not dead-lettered. The client reports the error in the same way.
 
 Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
 
@@ -194,10 +233,11 @@ The broker sets the limit for most of these numbers. Do your own measurements wi
 ```sh
 mise install                                # .NET SDK from mise.toml
 dotnet test --project tests/AmqpClient.Tests # needs a broker on localhost:5672
+dotnet run --project tests/AmqpClient.AotCheck # the client without reflection-based JSON, needs a broker
 dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
 ```
 
-To use a different broker for the tests, set `AMQP_URL`.
+To use a different broker for the tests, set `AMQP_URL` and `AMQP_MGMT_URL` (the management API, `http://localhost:15672/` by default).
 
 ## License
 

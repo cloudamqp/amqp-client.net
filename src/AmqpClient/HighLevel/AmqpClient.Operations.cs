@@ -149,12 +149,17 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Waits until every message published so far is confirmed. False if the broker nacked any.
     /// </summary>
+    /// <remarks>
+    /// A nack is reported by every call that covers it, until one of them has returned false. A
+    /// canceled call does not count, so the next call reports the nack.
+    /// </remarks>
     /// <exception cref="ChannelClosedException">
-    /// The publish channel closed before the broker confirmed every message. The exception comes
-    /// once. The next call waits on the new channel.
+    /// The publish channel closed before the broker confirmed every message, or before a call
+    /// reported a nack. The exception comes once. The next call waits on the new channel.
     /// </exception>
     /// <exception cref="ConnectionClosedException">
-    /// The connection closed before the broker confirmed every message.
+    /// The connection closed before the broker confirmed every message, or before a call reported
+    /// a nack.
     /// </exception>
     public async Task<bool> WaitForConfirmsAsync(CancellationToken cancellationToken = default)
     {
@@ -244,9 +249,29 @@ public sealed partial class AmqpClient
         if (options.Workers < 1)
             throw new ArgumentOutOfRangeException(nameof(options), "Workers must be at least 1");
         var subscription = new Subscription(this, queue, handler, options);
-        Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
-        await subscription.ResumeAsync(session.Connection, cancellationToken).ConfigureAwait(false);
+        Topology.Starting(queue);
+        try
+        {
+            Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
+            await subscription
+                .ResumeAsync(session.Connection, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            Topology.NotStarted(queue);
+            throw;
+        }
         Topology.Add(subscription);
+        // A stop takes its list of subscriptions after it sets these, so one side sees the other
+        bool stopped;
+        lock (_lock)
+            stopped = _stop is not null || _stopping.IsCancellationRequested;
+        if (stopped)
+        {
+            subscription.Stop(null);
+            throw new ConnectionClosedException("The client is stopped");
+        }
         subscription.StartWorkers();
         return subscription;
     }
@@ -263,9 +288,13 @@ public sealed partial class AmqpClient
         CancellationToken cancellationToken = default
     )
     {
-        AmqpChannel channel = await OpsChannelAsync(cancellationToken).ConfigureAwait(false);
-        Message? message = await channel
-            .BasicGetAsync(queue, noAck, cancellationToken)
+        Message? message = null;
+        await WithOpsChannelAsync(
+                async ch =>
+                    message = await ch.BasicGetAsync(queue, noAck, cancellationToken)
+                        .ConfigureAwait(false),
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (message is null)
             return null;
@@ -453,12 +482,33 @@ public sealed partial class AmqpClient
         Topology.RemoveExchange(exchange);
     }
 
+    private readonly SemaphoreSlim _opsLock = new(1, 1);
+
+    /// <summary>
+    /// Runs one call at a time on the ops channel. Callers wait here and not on the channel, so a
+    /// call that makes the broker close the channel fails alone and the next call gets a new one.
+    /// </summary>
     private async Task WithOpsChannelAsync(
         Func<AmqpChannel, Task> action,
         CancellationToken cancellationToken
     )
     {
-        AmqpChannel channel = await OpsChannelAsync(cancellationToken).ConfigureAwait(false);
-        await action(channel).ConfigureAwait(false);
+        while (true)
+        {
+            // Taken before the lock: a caller that holds the lock must not wait for a reconnect
+            AmqpChannel channel = await OpsChannelAsync(cancellationToken).ConfigureAwait(false);
+            await _opsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (channel.IsClosed)
+                    continue;
+                await action(channel).ConfigureAwait(false);
+                return;
+            }
+            finally
+            {
+                _opsLock.Release();
+            }
+        }
     }
 }

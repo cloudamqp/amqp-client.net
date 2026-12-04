@@ -1,3 +1,4 @@
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -137,6 +138,28 @@ public class ConsumeTests
     }
 
     [Fact]
+    public async Task GetAsync_drops_a_message_with_undecodable_properties()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        await RawPublisher.PublishAsync(
+            queue.Name,
+            RawPublisher.HeadersFlag,
+            RawPublisher.UndecodableHeaders,
+            "bad"u8.ToArray(),
+            Wait.Ct
+        );
+        await queue.PublishAsync("good", cancellationToken: Wait.Ct);
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            queue.GetAsync(cancellationToken: Wait.Ct)
+        );
+
+        Assert.Equal("good", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+    }
+
+    [Fact]
     public async Task GetAsync_without_noAck_needs_a_settle()
     {
         await using var client = await Clients.StartAsync();
@@ -154,11 +177,7 @@ public class ConsumeTests
         await second.AckAsync(Wait.Ct);
         Assert.Null(await queue.GetAsync(cancellationToken: Wait.Ct));
         await Wait.UntilAsync(
-            async () =>
-                await ReadyAsync(queue) == 0
-                && (await Mgmt.QueueAsync(queue.Name))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 0,
+            async () => await ReadyAsync(queue) == 0 && await Mgmt.UnackedAsync(queue.Name) == 0,
             "an empty queue"
         );
     }
