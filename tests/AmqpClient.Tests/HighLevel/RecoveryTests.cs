@@ -246,6 +246,42 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task By_name_bind_and_subscribe_follow_a_server_named_queue_across_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("by-name"),
+            cancellationToken: Wait.Ct
+        );
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        await client.BindAsync(queue.Name, exchange.Name, "key", cancellationToken: Wait.Ct);
+        var received = new ConcurrentQueue<string>();
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            m =>
+            {
+                received.Enqueue(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
+        string oldName = queue.Name;
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await direct.PublishAsync("after", exchange.Name, "key", cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(() => received.Contains("after"), "the message after the reconnect");
+        Assert.NotEqual(oldName, queue.Name);
+        Assert.Same(queue, subscription.Queue);
+        Assert.False(subscription.IsStopped);
+    }
+
+    [Fact]
     public async Task A_publish_waits_for_the_reconnect_while_the_broker_is_unreachable()
     {
         await using var names = new Names();

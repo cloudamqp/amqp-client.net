@@ -68,10 +68,14 @@ internal sealed class Topology(AmqpClient client)
             return _exchanges.GetValueOrDefault(name);
     }
 
+    /// <summary>
+    /// Finds a queue by its current name, which for a server-named queue is the name the broker
+    /// gave it last.
+    /// </summary>
     public AmqpQueue? FindQueue(string name)
     {
         lock (_lock)
-            return name.Length == 0 ? null : _queues.Find(q => q.RequestedName == name);
+            return name.Length == 0 ? null : _queues.Find(q => q.Name == name);
     }
 
     public void Add(AmqpExchange exchange)
