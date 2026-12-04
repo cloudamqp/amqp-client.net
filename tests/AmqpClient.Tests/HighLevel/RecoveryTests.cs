@@ -596,7 +596,7 @@ public class RecoveryTests
         string name = names.Queue("unexpected");
         await client.QueueAsync(name, cancellationToken: Wait.Ct);
         await Mgmt.DeleteQueueAsync(name);
-        await direct.QueueAsync(name, new QueueOptions { Durable = false }, Wait.Ct);
+        await direct.QueueAsync(name, new QueueOptions { AutoDelete = true }, Wait.Ct);
 
         proxy.Cut();
         await Wait.UntilAsync(() => connects() == 2, "a reconnect");
@@ -676,8 +676,7 @@ public class RecoveryTests
             Wait.Ct
         );
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue.Name))?.GetProperty("consumers").GetInt32() == 1,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "consumers") == 1,
             "the consumer"
         );
 
@@ -711,7 +710,7 @@ public class RecoveryTests
             Wait.Ct
         );
         await Wait.UntilAsync(
-            async () => (await Mgmt.QueueAsync(name))?.GetProperty("consumers").GetInt32() == 1,
+            async () => await Mgmt.QueueCountAsync(name, "consumers") == 1,
             "the consumer"
         );
 
@@ -861,7 +860,7 @@ public class RecoveryTests
         proxy.Down = true;
         await CutAsync(proxy, client);
         await Mgmt.DeleteQueueAsync(name);
-        await direct.QueueAsync(name, new QueueOptions { Durable = false }, Wait.Ct);
+        await direct.QueueAsync(name, new QueueOptions { AutoDelete = true }, Wait.Ct);
         waiting = client.QueueAsync(cancellationToken: Wait.Ct);
 
         proxy.Down = false;
@@ -979,7 +978,7 @@ public class RecoveryTests
 
         await Wait.UntilAsync(() => channels.Count == 2, "the redelivery on a new channel");
         await Wait.UntilAsync(
-            async () => await CountAsync(queue, "messages") == 0,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "messages") == 0,
             "the broker to get the ack"
         );
         Assert.True(channels.First().IsClosed);
@@ -988,7 +987,7 @@ public class RecoveryTests
         Assert.False(subscription.IsStopped);
         Assert.NotNull(subscription.ConsumerTag);
         await Wait.For(subscription.CancelAsync());
-        Assert.Equal(0, await CountAsync(queue, "consumers"));
+        Assert.Equal(0u, (await client.PassiveDeclareAsync(queue.Name)).ConsumerCount);
         Assert.True(channels.Last().IsClosed);
     }
 
@@ -1113,11 +1112,11 @@ public class RecoveryTests
         proxy.Down = false;
 
         await Wait.UntilAsync(
-            async () => await CountAsync(queue, "messages") == 0,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "messages") == 0,
             "the broker to get the ack"
         );
         Assert.False(subscription.IsStopped);
-        Assert.Equal(1, await CountAsync(queue, "consumers"));
+        Assert.Equal(1u, (await client.PassiveDeclareAsync(queue.Name)).ConsumerCount);
     }
 
     [Fact]
@@ -1142,7 +1141,7 @@ public class RecoveryTests
         }
 
         Assert.NotSame(channels[0], channels[1]);
-        Assert.Equal(0, await CountAsync(queue, "consumers"));
+        Assert.Equal(0u, (await client.PassiveDeclareAsync(queue.Name)).ConsumerCount);
     }
 
     [Fact]
@@ -1173,7 +1172,7 @@ public class RecoveryTests
             await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
         await Wait.For(first.Task);
         await Wait.UntilAsync(
-            async () => await CountAsync(queue, "messages_unacknowledged") == 10,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "messages_unacknowledged") == 10,
             "the broker to deliver all ten"
         );
 
@@ -1182,7 +1181,7 @@ public class RecoveryTests
         gate.TrySetResult();
 
         await Wait.UntilAsync(
-            async () => await CountAsync(queue, "messages") == 0,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "messages") == 0,
             "the broker to get all ten acks"
         );
         Assert.Equal(0, onDeadChannel);
@@ -1214,7 +1213,7 @@ public class RecoveryTests
             await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
         await Wait.For(first.Task);
         await Wait.UntilAsync(
-            async () => await CountAsync(queue, "messages") == 0,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "messages") == 0,
             "the broker to send all ten"
         );
         // The reply comes after the deliveries, so the client has them all when the get returns
@@ -1250,7 +1249,8 @@ public class RecoveryTests
             if (++yielded == 1)
             {
                 await Wait.UntilAsync(
-                    async () => await CountAsync(queue, "messages_unacknowledged") == 10,
+                    async () =>
+                        await Mgmt.QueueCountAsync(queue.Name, "messages_unacknowledged") == 10,
                     "the broker to deliver all ten"
                 );
                 await CutAsync(proxy, client);
@@ -1328,9 +1328,6 @@ public class RecoveryTests
                 cancellationToken: Wait.Ct
             )
         );
-
-    private static async Task<int> CountAsync(AmqpQueue queue, string property) =>
-        (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty(property).GetInt32();
 
     private static string? Source(JsonElement binding) => binding.GetProperty("source").GetString();
 

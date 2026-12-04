@@ -300,7 +300,7 @@ public class DeclarationTests
         await using (var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct))
         {
             var channel = await other.OpenChannelAsync(Wait.Ct);
-            await channel.QueueDeclareAsync(conflict, durable: false, cancellationToken: Wait.Ct);
+            await channel.QueueDeclareAsync(conflict, autoDelete: true, cancellationToken: Wait.Ct);
         }
         string missing = names.Queue("missing");
         var source = await client.TempQueueAsync();

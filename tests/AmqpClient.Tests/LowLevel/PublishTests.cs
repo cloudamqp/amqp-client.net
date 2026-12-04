@@ -325,6 +325,8 @@ public class PublishTests : LowLevelTest
         await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
         if (confirmMode)
             Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        while (await MessageCountAsync(ch, queue) < 1)
+            await Task.Delay(20, Ct);
         Assert.Equal(1u, await MessageCountAsync(ch, queue));
     }
 
@@ -362,6 +364,8 @@ public class PublishTests : LowLevelTest
         await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
         if (confirmMode)
             Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        while (await MessageCountAsync(ch, queue) < 1)
+            await Task.Delay(20, Ct);
         Assert.Equal(1u, await MessageCountAsync(ch, queue));
     }
 }

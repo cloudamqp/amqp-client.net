@@ -307,9 +307,7 @@ public class CodecTests
         await queue.PublishAsync("two", cancellationToken: Wait.Ct);
 
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(dlq.Name))!.Value.GetProperty("messages_ready").GetInt32()
-                == 2,
+            async () => await Mgmt.QueueCountAsync(dlq.Name, "messages_ready") == 2,
             "two dead-lettered messages"
         );
         Assert.Equal(2, errors.Count);
