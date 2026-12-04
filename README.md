@@ -76,6 +76,14 @@ await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToke
 
 When the loop stops, the client cancels the consumer. The broker requeues the unacked messages.
 
+### Stop
+
+`StopAsync` and `DisposeAsync` cancel the subscriptions first. Then they wait until the running handlers return and the client acks their messages. Then they close the connection. The wait has a time limit, `ClientOptions.StopTimeout`. The default is 30 seconds. After that time the client closes the connection, and the broker delivers the messages of the unfinished handlers again. From the first call to `StopAsync`, new subscriptions fail with `ConnectionClosedException`.
+
+`Subscription.CancelAsync` stops 1 subscription in the same way, without a time limit. A handler can call it to stop its own subscription, for example after 10 messages. The call then returns immediately, and the subscription stops when the handler returns.
+
+The client cannot wait for the body of a `ConsumeAsync` loop. Ack the message before you stop the client.
+
 ### RPC
 
 ```csharp
@@ -100,6 +108,10 @@ var client = new AmqpClient("amqp://localhost", new ClientOptions
 ```
 
 When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name. Bindings and subscriptions on the queue follow it to the new name, also those made with the old name, such as `client.SubscribeAsync(queue.Name, ...)`. The broker deletes an auto-delete queue when its last consumer is cancelled, so the client does not declare such a queue again after its last subscription has stopped. To use it again, call `QueueAsync` again.
+
+If a subscription cannot start again after a reconnect, for example because its queue is gone, `Subscription.Completion` fails with `ChannelClosedException`, and a `ConsumeAsync` loop throws it.
+
+After `MaxRetries` failed attempts, the client stops. Operations fail with `ConnectionClosedException`. `Subscription.Completion` fails with the same exception, and a `ConsumeAsync` loop throws it. Then the client calls `OnFailed`.
 
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
 

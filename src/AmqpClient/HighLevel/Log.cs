@@ -54,4 +54,17 @@ internal static partial class Log
         Exception error,
         int attempt
     );
+
+    [LoggerMessage(12, LogLevel.Error, "OnFailed callback failed")]
+    public static partial void OnFailedFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(
+        13,
+        LogLevel.Warning,
+        "Handlers still running after {Timeout}; closing the connection under them"
+    )]
+    public static partial void StopTimedOut(ILogger logger, TimeSpan timeout);
+
+    [LoggerMessage(14, LogLevel.Error, "A callback on the client's cancellation token failed")]
+    public static partial void CancelCallbackFailed(ILogger logger, Exception error);
 }

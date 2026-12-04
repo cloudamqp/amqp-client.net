@@ -23,7 +23,9 @@ public sealed record ClientOptions
     public Func<AmqpClient, Task>? OnConnected { get; init; }
 
     /// <summary>
-    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached.
+    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached. The
+    /// client is stopped by then, and its subscriptions end with a
+    /// <see cref="ConnectionClosedException"/>. Exceptions are logged.
     /// </summary>
     public Action<Exception>? OnFailed { get; init; }
 
@@ -40,6 +42,16 @@ public sealed record ClientOptions
 
     /// <summary>Longest reconnect delay.</summary>
     public TimeSpan MaxReconnectDelay { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long <see cref="AmqpClient.StopAsync"/> and <see cref="AmqpClient.DisposeAsync"/> wait
+    /// for running subscription handlers before they close the connection. After that the
+    /// connection closes anyway: the handlers still running can't ack, and the broker delivers
+    /// their messages again. <see cref="TimeSpan.Zero"/> does not wait, and
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits without a limit. Other
+    /// negative values are rejected. Default 30 seconds.
+    /// </summary>
+    public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Serializers and transforms (compression, encryption). Default: JSON and text.
@@ -59,6 +71,15 @@ public sealed record ClientOptions
                 nameof(MaxReconnectDelay),
                 MaxReconnectDelay,
                 "Must not be negative"
+            );
+        if (
+            StopTimeout != System.Threading.Timeout.InfiniteTimeSpan
+            && (StopTimeout < TimeSpan.Zero || StopTimeout.TotalMilliseconds > uint.MaxValue - 1)
+        )
+            throw new ArgumentOutOfRangeException(
+                nameof(StopTimeout),
+                StopTimeout,
+                "Must not be negative or longer than about 49.7 days"
             );
     }
 }

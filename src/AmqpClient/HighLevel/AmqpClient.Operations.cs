@@ -263,6 +263,15 @@ public sealed partial class AmqpClient
             throw;
         }
         Topology.Add(subscription);
+        // A stop takes its list of subscriptions after it sets these, so one side sees the other
+        bool stopped;
+        lock (_lock)
+            stopped = _stop is not null || _stopping.IsCancellationRequested;
+        if (stopped)
+        {
+            subscription.Stop(null);
+            throw new ConnectionClosedException("The client is stopped");
+        }
         subscription.StartWorkers();
         return subscription;
     }

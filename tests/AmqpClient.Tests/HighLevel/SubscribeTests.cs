@@ -237,10 +237,7 @@ public class SubscribeTests
             await queue.PublishAsync(i, cancellationToken: Wait.Ct);
         await Wait.For(running.Task);
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue.Name))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 5,
+            async () => await Mgmt.UnackedAsync(queue.Name) == 5,
             "five unacked messages"
         );
 
@@ -254,6 +251,62 @@ public class SubscribeTests
         Assert.Equal(1, Volatile.Read(ref calls));
         Assert.Equal(4u, await queue.PurgeAsync(Wait.Ct));
         await Wait.For(subscription.Completion);
+    }
+
+    [Fact]
+    public async Task CancelAsync_from_inside_the_handler_does_not_deadlock()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        int calls = 0;
+        var subscribed = Wait.Signal<Subscription>();
+        var cancelled = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                Interlocked.Increment(ref calls);
+                await (await subscribed.Task).CancelAsync();
+                cancelled.TrySetResult();
+            },
+            cancellationToken: Wait.Ct
+        );
+        subscribed.SetResult(subscription);
+        for (int i = 0; i < 2; i++)
+            await queue.PublishAsync(i, cancellationToken: Wait.Ct);
+
+        await Wait.For(cancelled.Task);
+        await Wait.For(subscription.Completion);
+
+        Assert.Equal(1, Volatile.Read(ref calls));
+        Assert.Equal(1u, await queue.PurgeAsync(Wait.Ct));
+    }
+
+    [Fact]
+    public async Task DisposeAsync_from_handlers_on_two_workers_does_not_deadlock()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        int running = 0;
+        var subscribed = Wait.Signal<Subscription>();
+        var both = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                if (Interlocked.Increment(ref running) == 2)
+                    both.TrySetResult();
+                await both.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                await (await subscribed.Task).DisposeAsync();
+            },
+            new SubscribeOptions { Workers = 2 },
+            Wait.Ct
+        );
+        subscribed.SetResult(subscription);
+        for (int i = 0; i < 2; i++)
+            await queue.PublishAsync(i, cancellationToken: Wait.Ct);
+
+        await Wait.For(subscription.Completion);
+
+        Assert.Equal(0u, await queue.PurgeAsync(Wait.Ct));
     }
 
     [Fact]
