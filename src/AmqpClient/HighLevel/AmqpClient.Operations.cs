@@ -274,10 +274,13 @@ public sealed partial class AmqpClient
         {
             await Codecs.DecodeAsync(message, cancellationToken).ConfigureAwait(false);
         }
-        catch (MessageDecodeException)
+        catch (Exception e) when (e is MessageDecodeException or OperationCanceledException)
         {
-            // Retrying won't help, so drop or dead-letter it, like a subscription does
-            await message.RejectAsync(requeue: false, CancellationToken.None).ConfigureAwait(false);
+            // Retrying a decode won't help, so drop or dead-letter it, like a subscription does.
+            // A cancelled get puts the message back.
+            await message
+                .RejectAsync(requeue: e is OperationCanceledException, CancellationToken.None)
+                .ConfigureAwait(false);
             throw;
         }
         return message;

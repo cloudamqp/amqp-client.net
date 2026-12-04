@@ -208,8 +208,21 @@ public class MessageCodecsTests
         );
         Message message = Delivered(new Properties(), "x"u8.ToArray());
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            codecs.DecodeAsync(message, new CancellationToken(canceled: true)).AsTask()
+        );
+    }
+
+    [Fact]
+    public async Task A_timeout_inside_a_transform_on_decode_becomes_message_decode_exception()
+    {
+        var codecs = new MessageCodecs().AddTransform(
+            new ThrowingTransform(new TaskCanceledException("key service timed out"))
+        );
+        Message message = Delivered(new Properties(), "x"u8.ToArray());
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
             codecs.DecodeAsync(message, TestContext.Current.CancellationToken).AsTask()
         );
+        Assert.IsType<TaskCanceledException>(error.InnerException);
     }
 
     [Fact]

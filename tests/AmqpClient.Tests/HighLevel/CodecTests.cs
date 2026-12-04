@@ -42,6 +42,25 @@ public class CodecTests
         return (queue, dlq);
     }
 
+    private sealed class DecodeTransform(Func<CancellationToken, Task> decode) : IMessageTransform
+    {
+        public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(body);
+
+        public async ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            await decode(cancellationToken);
+            return body;
+        }
+    }
+
     private static void AssertEncrypted(Message raw, string keyId = "k1")
     {
         Assert.False(Bytes.Contains(raw.Body, Secret));
@@ -262,5 +281,76 @@ public class CodecTests
                 (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("messages").GetInt32() == 0,
             "the broker to drop the message"
         );
+    }
+
+    [Fact]
+    public async Task A_timeout_in_a_transform_dead_letters_the_message_and_the_worker_goes_on()
+    {
+        await using var names = new Names();
+        var codecs = new MessageCodecs().AddTransform(
+            new DecodeTransform(_ => throw new TaskCanceledException("key service timed out"))
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = codecs }
+        );
+        var (queue, dlq) = await DeadLetteredQueueAsync(client, names);
+        int handled = 0;
+        var errors = new ConcurrentQueue<Exception>();
+        var subscription = await queue.SubscribeAsync(
+            _ =>
+            {
+                Interlocked.Increment(ref handled);
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+        await queue.PublishAsync("two", cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(dlq.Name))!.Value.GetProperty("messages_ready").GetInt32()
+                == 2,
+            "two dead-lettered messages"
+        );
+        Assert.Equal(2, errors.Count);
+        Assert.All(errors, e =>
+            Assert.IsType<TaskCanceledException>(
+                Assert.IsType<MessageDecodeException>(e).InnerException
+            )
+        );
+        Assert.Equal(0, Volatile.Read(ref handled));
+        Assert.False(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task GetAsync_cancelled_during_decode_puts_the_message_back()
+    {
+        await using var names = new Names();
+        var decoding = Wait.Signal();
+        var codecs = new MessageCodecs().AddTransform(
+            new DecodeTransform(async ct =>
+            {
+                decoding.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            })
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = codecs }
+        );
+        var queue = await client.QueueAsync(names.Queue("get-cancel"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("back", cancellationToken: Wait.Ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+
+        Task<Message?> get = client.GetAsync(queue.Name, cancellationToken: cancel.Token);
+        await Wait.For(decoding.Task);
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(get));
+        Message again = await RawGetAsync(queue.Name);
+        Assert.Equal("back", again.BodyString);
+        Assert.True(again.Redelivered);
     }
 }
