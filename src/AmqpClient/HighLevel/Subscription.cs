@@ -202,7 +202,9 @@ public sealed class Subscription : IAsyncDisposable
 #pragma warning restore CA1031
         {
             Report(message, e);
-            await SettleAsync(message.RejectAsync(_options.RequeueOnReject)).ConfigureAwait(false);
+            bool requeue =
+                _options.RequeueOnReject && !message.Redelivered && e is not MessageDecodeException;
+            await SettleAsync(message.RejectAsync(requeue)).ConfigureAwait(false);
         }
     }
 

@@ -218,7 +218,8 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Consumes from <paramref name="queue"/> with <paramref name="handler"/>. Messages are
     /// decrypted and decompressed before the handler runs. A message is acked when the handler
-    /// returns, and rejected (requeued by default) when it throws. Messages that can't be decoded
+    /// returns, and rejected when it throws: requeued the first time, then dead-lettered or
+    /// dropped (see <see cref="SubscribeOptions.RequeueOnReject"/>). Messages that can't be decoded
     /// are rejected without requeue.
     /// </summary>
     public Task<Subscription> SubscribeAsync(

@@ -130,6 +130,50 @@ public class RpcTests
     }
 
     [Fact]
+    public async Task A_throwing_server_handler_does_not_requeue_with_custom_options()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-options");
+        int calls = 0;
+        await using var server = await Clients.StartAsync();
+        var dlq = await server.QueueAsync(names.Queue("rpc-dlq"), cancellationToken: Wait.Ct);
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            _ =>
+            {
+                Interlocked.Increment(ref calls);
+                throw new InvalidOperationException("handler failed");
+            },
+            new SubscribeOptions { Prefetch = 5 },
+            new QueueOptions
+            {
+                Arguments = new Dictionary<string, object?>
+                {
+                    ["x-dead-letter-exchange"] = "",
+                    ["x-dead-letter-routing-key"] = dlq.Name,
+                },
+            },
+            Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.RpcCallAsync(
+                queue,
+                new Request(1),
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken: Wait.Ct
+            )
+        );
+
+        await Wait.UntilAsync(
+            async () => await dlq.GetAsync(noAck: true, Wait.Ct) is not null,
+            "the dead-lettered request"
+        );
+        Assert.Equal(1, Volatile.Read(ref calls));
+    }
+
+    [Fact]
     public async Task A_late_reply_after_a_timeout_does_not_break_later_calls()
     {
         await using var names = new Names();

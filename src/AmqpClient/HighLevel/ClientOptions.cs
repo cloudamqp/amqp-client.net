@@ -57,7 +57,10 @@ public sealed record SubscribeOptions
     public bool NoAck { get; init; }
 
     /// <summary>
-    /// Requeue a message when the handler throws. False dead-letters or drops it. Default true.
+    /// Requeue a message the first time its handler throws. A message that fails with
+    /// <see cref="Message.Redelivered"/> set, or that <see cref="Message.Parse{T}"/> can't
+    /// deserialize, is rejected without requeue: the broker dead-letters or drops it. False never
+    /// requeues. Default true.
     /// </summary>
     public bool RequeueOnReject { get; init; } = true;
 

@@ -27,7 +27,7 @@ await client.StartAsync();
 AmqpQueue queue = await client.QueueAsync("orders");
 
 // The client acks the message when the handler returns.
-// The client rejects and requeues the message when the handler throws.
+// When the handler throws, the client requeues the message 1 time. See "Handler errors".
 await queue.SubscribeAsync(async msg =>
 {
     Order? order = msg.Parse<Order>();
@@ -75,6 +75,12 @@ await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToke
 ```
 
 When the loop stops, the client cancels the consumer. The broker requeues the unacked messages.
+
+### Handler errors
+
+When a subscription handler throws, the client logs the error, calls `SubscribeOptions.OnError` and rejects the message. It requeues the message if this was the first delivery. If the message has `Redelivered` set, the client rejects it without requeue, and the broker dead-letters or discards it. Thus a failing message cannot loop forever, but a queue without a dead-letter exchange loses it.
+
+The broker also sets `Redelivered` when it delivers a message again after a connection loss. Such a message gets no second try. If `msg.Parse<T>()` cannot deserialize the body, the client rejects the message without requeue on the first delivery too. With `RequeueOnReject = false`, the client never requeues. To retry in another way, catch the exception in the handler and settle the message there, for example with `msg.RejectAsync(requeue: true)` after a delay.
 
 ### RPC
 
