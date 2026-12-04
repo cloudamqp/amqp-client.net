@@ -1021,6 +1021,32 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task ConsumeAsync_throws_when_its_queue_is_gone_after_a_channel_close()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.QueueAsync(names.Queue("gone-stream"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+        int received = 0;
+        async Task ConsumeAsync()
+        {
+            await foreach (Message m in queue.ConsumeAsync(cancellationToken: Wait.Ct))
+            {
+                received++;
+                await CloseByBrokerAsync(m.Channel);
+                await Mgmt.DeleteQueueAsync(queue.Name);
+            }
+        }
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            Wait.For(ConsumeAsync())
+        );
+
+        Assert.Equal(404, error.ReplyCode);
+        Assert.Equal(1, received);
+    }
+
+    [Fact]
     public async Task A_subscription_survives_a_connection_drop_while_it_waits_to_resume()
     {
         await using var names = new Names();
