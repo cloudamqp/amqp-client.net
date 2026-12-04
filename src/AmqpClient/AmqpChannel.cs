@@ -279,6 +279,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
                 w.WriteShortString(s.q);
                 w.WriteUInt8(Bits(s.noAck));
             }, Method.BasicGetOk, Method.BasicGetEmpty, null, cancellationToken).ConfigureAwait(false);
+        if (result is Message message) message.NoAck = noAck;
         return (Message?)result;
     }
 
@@ -381,7 +382,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         if (reason is not null) throw ClosedError(reason);
     }
 
-    private static Exception ClosedError(Exception reason) => reason switch
+    internal static Exception ClosedError(Exception reason) => reason switch
     {
         ChannelClosedException c when c.ReplyCode != 0 =>
             new ChannelClosedException(c.ChannelId, c.ReplyCode, c.ReplyText, c.ClassId, c.MethodId),

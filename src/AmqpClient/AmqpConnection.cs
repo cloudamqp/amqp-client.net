@@ -177,6 +177,10 @@ public sealed partial class AmqpConnection : IAsyncDisposable
             await channel.OpenAsync(cancellationToken).ConfigureAwait(false);
             return channel;
         }
+        catch (OperationCanceledException) when (channel.IsClosed)
+        {
+            throw; // Aborted after channel.open was sent; the ID is released on the broker's close-ok
+        }
         catch
         {
             ReleaseChannel(channel);
