@@ -12,7 +12,7 @@ public class ConnectionTests : LowLevelTest
     {
         AmqpConnection conn = await ConnectAsync();
 
-        Assert.Equal("LavinMQ", conn.ServerProperties["product"]);
+        Assert.Contains(conn.ServerProperties["product"], new object[] { "LavinMQ", "RabbitMQ" });
         Assert.IsType<string>(conn.ServerProperties["version"]);
         var capabilities = Assert.IsType<Dictionary<string, object?>>(
             conn.ServerProperties["capabilities"]

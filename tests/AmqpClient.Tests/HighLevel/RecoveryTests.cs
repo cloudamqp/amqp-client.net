@@ -78,10 +78,7 @@ public class RecoveryTests
         await direct.PublishAsync("before", "", queue.Name, cancellationToken: Wait.Ct);
         await Wait.UntilAsync(() => received.Count == 1, "the first message");
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue.Name))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 0,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "messages_unacknowledged") == 0,
             "the broker to get the ack"
         );
         string? firstTag = subscription.ConsumerTag;
@@ -393,10 +390,7 @@ public class RecoveryTests
             if (bodies.Count == 2)
                 break;
             await Wait.UntilAsync(
-                async () =>
-                    (await Mgmt.QueueAsync(queue.Name))!
-                        .Value.GetProperty("messages_unacknowledged")
-                        .GetInt32() == 0,
+                async () => await Mgmt.QueueCountAsync(queue.Name, "messages_unacknowledged") == 0,
                 "the broker to get the ack"
             );
             proxy.Cut();

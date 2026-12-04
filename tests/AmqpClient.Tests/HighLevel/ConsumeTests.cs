@@ -4,8 +4,8 @@ namespace CloudAMQP.Amqp.Tests.HighLevel;
 
 public class ConsumeTests
 {
-    private static async Task<uint> ReadyAsync(AmqpQueue queue) =>
-        (uint)(await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("messages_ready").GetInt32();
+    private static async Task<uint> ReadyAsync(AmqpClient client, AmqpQueue queue) =>
+        (await client.PassiveDeclareAsync(queue.Name)).MessageCount;
 
     [Fact]
     public async Task ConsumeAsync_reads_messages_that_are_acked_manually()
@@ -47,11 +47,11 @@ public class ConsumeTests
             break;
         }
 
-        var consumers = (await Mgmt.QueueAsync(queue.Name))!
-            .Value.GetProperty("consumers")
-            .GetInt32();
-        Assert.Equal(0, consumers);
-        await Wait.UntilAsync(async () => await ReadyAsync(queue) == 3, "three requeued messages");
+        Assert.Equal(0u, (await client.PassiveDeclareAsync(queue.Name)).ConsumerCount);
+        await Wait.UntilAsync(
+            async () => await ReadyAsync(client, queue) == 3,
+            "three requeued messages"
+        );
         var first = (await queue.GetAsync(noAck: true, Wait.Ct))!;
         Assert.Equal("m0", first.BodyString);
         Assert.True(first.Redelivered);
@@ -69,10 +69,7 @@ public class ConsumeTests
         {
             await foreach (Message _ in queue.ConsumeAsync(cancellationToken: cts.Token)) { }
         });
-        var consumers = (await Mgmt.QueueAsync(queue.Name))!
-            .Value.GetProperty("consumers")
-            .GetInt32();
-        Assert.Equal(0, consumers);
+        Assert.Equal(0u, (await client.PassiveDeclareAsync(queue.Name)).ConsumerCount);
     }
 
     [Fact]
@@ -155,10 +152,8 @@ public class ConsumeTests
         Assert.Null(await queue.GetAsync(cancellationToken: Wait.Ct));
         await Wait.UntilAsync(
             async () =>
-                await ReadyAsync(queue) == 0
-                && (await Mgmt.QueueAsync(queue.Name))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 0,
+                await ReadyAsync(client, queue) == 0
+                && await Mgmt.QueueCountAsync(queue.Name, "messages_unacknowledged") == 0,
             "an empty queue"
         );
     }

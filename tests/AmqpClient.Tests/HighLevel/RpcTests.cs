@@ -121,8 +121,7 @@ public class RpcTests
         );
 
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue))!.Value.GetProperty("messages").GetInt32() == 0,
+            async () => await Mgmt.QueueCountAsync(queue, "messages") == 0,
             "the rejected request to leave the queue"
         );
         await Task.Delay(200, Wait.Ct);
