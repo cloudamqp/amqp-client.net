@@ -12,6 +12,25 @@ public class RpcTests
 
     private sealed record Response(int Doubled, string Echo);
 
+    private sealed class EncodeTransform(Func<CancellationToken, Task> encode) : IMessageTransform
+    {
+        public async ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            await encode(cancellationToken);
+            return body;
+        }
+
+        public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(body);
+    }
+
     [Fact]
     public async Task RpcCallAsync_gets_the_typed_response_from_RpcServerAsync()
     {
@@ -156,6 +175,86 @@ public class RpcTests
         await Wait.For(stop);
 
         Assert.Equal(42, (await Wait.For(call)).Parse<Response>()!.Doubled);
+    }
+
+    [Fact]
+    public async Task StopAsync_does_not_run_a_callback_left_on_the_token_of_a_reply_publish()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-token");
+        int ran = 0;
+        var codecs = new MessageCodecs().AddTransform(
+            new EncodeTransform(token =>
+            {
+                token.Register(() =>
+                {
+                    Interlocked.Increment(ref ran);
+                    throw new InvalidOperationException("boom");
+                });
+                return Task.CompletedTask;
+            })
+        );
+        await using var server = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = codecs }
+        );
+        await server.RpcServerAsync<string, string>(
+            queue,
+            s => Task.FromResult(s + "!"),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+        Message reply = await client.RpcCallAsync(
+            queue,
+            "hi",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        await Wait.For(server.StopAsync());
+
+        Assert.Equal("hi!", reply.BodyString);
+        Assert.Equal(0, Volatile.Read(ref ran));
+    }
+
+    [Fact]
+    public async Task StopAsync_cancels_a_reply_publish_that_is_in_progress()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-stop-publish");
+        var encoding = Wait.Signal<Task>();
+        var codecs = new MessageCodecs().AddTransform(
+            new EncodeTransform(token =>
+            {
+                Task wait = Task.Delay(Timeout.Infinite, token);
+                encoding.TrySetResult(wait);
+                return wait;
+            })
+        );
+        await using var server = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = codecs,
+                StopTimeout = TimeSpan.FromMilliseconds(50),
+            }
+        );
+        await server.RpcServerAsync<string, string>(
+            queue,
+            s => Task.FromResult(s!),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+        await client.PublishAsync(
+            "hi",
+            "",
+            queue,
+            new Properties { ReplyTo = names.Queue("rpc-stop-reply") },
+            Wait.Ct
+        );
+        Task encode = await Wait.For(encoding.Task);
+
+        await Wait.For(server.StopAsync());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(encode));
     }
 
     [Fact]
