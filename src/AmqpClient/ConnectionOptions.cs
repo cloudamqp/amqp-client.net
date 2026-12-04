@@ -116,10 +116,7 @@ public sealed record ConnectionOptions
                 "channel_max" => options with { ChannelMax = ParseInt(key, value) },
                 "connection_name" or "name" => options with { ConnectionName = value },
                 "verify_peer" => options with { VerifyPeer = value is not ("false" or "none" or "0") },
-                "connect_timeout" => options with
-                {
-                    ConnectTimeout = TimeSpan.FromSeconds(double.Parse(value, CultureInfo.InvariantCulture)),
-                },
+                "connect_timeout" => options with { ConnectTimeout = TimeSpan.FromSeconds(ParseSeconds(key, value)) },
                 "keepalive" => options with { Keepalive = ParseKeepalive(value) },
                 _ => options,
             };
@@ -131,6 +128,11 @@ public sealed record ConnectionOptions
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int result)
             ? result
             : throw new ArgumentException($"Invalid value '{value}' for URI parameter {key}");
+
+    private static double ParseSeconds(string key, string value) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double result) && result > 0
+            ? result
+            : throw new ArgumentException($"Invalid value '{value}' for URI parameter {key}, expected positive seconds");
 
     private static (int, int, int)? ParseKeepalive(string value)
     {
@@ -152,7 +154,7 @@ public sealed record ConnectionOptions
 
     internal static string Redact(string uri)
     {
-        int at = uri.IndexOf('@', StringComparison.Ordinal);
+        int at = uri.LastIndexOf('@');
         int scheme = uri.IndexOf("://", StringComparison.Ordinal);
         return at > 0 && scheme > 0 && at > scheme ? string.Concat(uri.AsSpan(0, scheme + 3), "***", uri.AsSpan(at)) : uri;
     }

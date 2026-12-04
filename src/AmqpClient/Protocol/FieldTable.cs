@@ -174,6 +174,7 @@ internal static class FieldTable
     private static decimal ReadDecimal(ref WireReader reader)
     {
         byte scale = reader.ReadUInt8();
+        if (scale > 28) throw new FormatException($"Decimal scale {scale} is over 28");
         int value = reader.ReadInt32();
         return new decimal((int)(uint)Math.Abs((long)value), 0, 0, value < 0, scale);
     }

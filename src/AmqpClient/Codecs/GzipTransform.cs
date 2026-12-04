@@ -42,7 +42,7 @@ public sealed class GzipTransform : IMessageTransform
         if (context.Properties.ContentEncoding != "gzip") return ValueTask.FromResult(body);
         using var input = new MemoryStream(body.ToArray(), writable: false);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
-        var output = new MemoryStream(body.Length * 4);
+        var output = new MemoryStream((int)Math.Min(Math.Min(body.Length * 4L, MaxDecompressedBytes), Array.MaxLength));
         byte[] buffer = new byte[81_920];
         int read;
         while ((read = gzip.Read(buffer)) > 0)

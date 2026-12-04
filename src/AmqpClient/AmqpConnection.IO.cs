@@ -296,13 +296,16 @@ public sealed partial class AmqpConnection
         await _stream.WriteAsync(frames.WrittenMemory, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Limit before frame_max is negotiated, so a bad peer can't make the client buffer gigabytes.</summary>
+    private const uint HandshakeFrameMax = 131_072;
+
     private async Task<byte[]> ReadHandshakeMethodAsync(uint expected, CancellationToken cancellationToken)
     {
         while (true)
         {
             ReadResult result = await _reader.ReadAsync(cancellationToken).ConfigureAwait(false);
             ReadOnlySequence<byte> buffer = result.Buffer;
-            if (FrameReader.TryRead(ref buffer, 0, out byte type, out _, out ReadOnlySequence<byte> payload))
+            if (FrameReader.TryRead(ref buffer, HandshakeFrameMax, out byte type, out _, out ReadOnlySequence<byte> payload))
             {
                 byte[] bytes = payload.ToArray();
                 _reader.AdvanceTo(buffer.Start);
