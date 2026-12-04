@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -143,6 +144,24 @@ public class MessageCodecsTests
             new MessageCodecs().Deserialize<Order>(message)
         );
         Assert.NotNull(error.InnerException);
+    }
+
+    [Fact]
+    public void Json_serializer_with_a_source_generated_context_uses_only_its_types()
+    {
+        var codecs = new MessageCodecs().AddSerializer(
+            new JsonMessageSerializer(OrderJsonContext.Default.Options)
+        );
+        var p = new Properties();
+        ReadOnlyMemory<byte> body = codecs.Serialize(new Order("kiwi", 5), p);
+        Assert.Equal("""{"Name":"kiwi","Count":5}""", Encoding.UTF8.GetString(body.Span));
+        Assert.Equal(new Order("kiwi", 5), codecs.Deserialize<Order>(Delivered(p, body)));
+
+        Assert.Throws<NotSupportedException>(() => codecs.Serialize(1.5, new Properties()));
+        var error = Assert.Throws<MessageDecodeException>(() =>
+            codecs.Deserialize<double>(Delivered(p, "1.5"u8.ToArray()))
+        );
+        Assert.IsType<NotSupportedException>(error.InnerException);
     }
 
     [Fact]
@@ -304,3 +323,6 @@ public class MessageCodecsTests
         Assert.Equal("x"u8.ToArray(), (await encode).ToArray());
     }
 }
+
+[JsonSerializable(typeof(MessageCodecsTests.Order))]
+internal sealed partial class OrderJsonContext : JsonSerializerContext;

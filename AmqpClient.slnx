@@ -6,6 +6,7 @@
     <Project Path="src/AmqpClient/AmqpClient.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/AmqpClient.AotCheck/AmqpClient.AotCheck.csproj" />
     <Project Path="tests/AmqpClient.Tests/AmqpClient.Tests.csproj" />
   </Folder>
 </Solution>
