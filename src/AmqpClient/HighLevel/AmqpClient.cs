@@ -263,13 +263,16 @@ public sealed partial class AmqpClient : IAsyncDisposable
         return null;
     }
 
-    private TimeSpan Backoff(int failures)
+    /// <summary>
+    /// 75 to 125 % of the doubled delay. The cap lowers the upper end, so the jitter stays.
+    /// </summary>
+    internal TimeSpan Backoff(int failures)
     {
-        double ms = Math.Min(
-            _options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, Math.Min(failures, 16)),
+        double longest = Math.Min(
+            _options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, Math.Min(failures, 16)) * 1.25,
             _options.MaxReconnectDelay.TotalMilliseconds
         );
-        return TimeSpan.FromMilliseconds(ms * (0.75 + Random.Shared.NextDouble() * 0.5));
+        return TimeSpan.FromMilliseconds(longest * (0.6 + Random.Shared.NextDouble() * 0.4));
     }
 
     /// <summary>Returns the current session, waiting for a reconnect if needed.</summary>
