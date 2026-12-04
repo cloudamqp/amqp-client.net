@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
 
@@ -19,21 +20,24 @@ internal sealed class ConfirmTracker
     private readonly ConcurrentQueue<ConfirmWaiter> _pool = new();
     private ulong _nextSeq = 1;
     private ulong _lowestUnconfirmed = 1;
-    private ulong _lastBarrierUpTo;
+    private ulong _reportedUpTo;
     private Exception? _closed;
     private bool _lostOnClose;
 
     private readonly record struct Barrier(ulong From, ulong UpTo, ConfirmWaiter Waiter);
 
     /// <summary>
-    /// The close reason if the channel closed with unconfirmed publishes that have no waiter.
+    /// The close reason if the channel closed with unconfirmed publishes that have no waiter, or
+    /// with a nack that no wait has returned.
     /// </summary>
     public Exception? LostError
     {
         get
         {
             lock (_lock)
-                return _closed is not null && _lostOnClose
+                return
+                    _closed is not null
+                    && (_lostOnClose || _nacked.Exists(seq => seq > _reportedUpTo))
                     ? AmqpChannel.ClosedError(_closed)
                     : null;
         }
@@ -107,22 +111,34 @@ internal sealed class ConfirmTracker
     }
 
     /// <summary>
-    /// Waits until every publish so far is confirmed. False if any publish without its own waiter
-    /// was nacked.
+    /// Waits until every publish so far is confirmed. False if a publish without its own waiter was
+    /// nacked and no earlier call returned false for it. A canceled call returns nothing, so the
+    /// next call reports the nack.
     /// </summary>
-    public ValueTask<bool> WaitForAllAsync()
+    public async ValueTask<bool> WaitForAllAsync(CancellationToken cancellationToken)
     {
+        Barrier barrier;
         lock (_lock)
         {
             if (_closed is not null)
                 throw AmqpChannel.ClosedError(_closed);
-            ulong upTo = _nextSeq - 1;
-            var barrier = new Barrier(_lastBarrierUpTo, upTo, RentWaiter());
-            _lastBarrierUpTo = upTo;
+            barrier = new Barrier(_reportedUpTo, _nextSeq - 1, RentWaiter());
             _barriers.Add(barrier);
             CompleteBarriers();
-            return barrier.Waiter.Task;
         }
+        bool allAcked = await barrier
+            .Waiter.Task.AsTask()
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        lock (_lock)
+        {
+            _reportedUpTo = Math.Max(_reportedUpTo, barrier.UpTo);
+            ulong keep = _reportedUpTo;
+            foreach (Barrier pending in _barriers)
+                keep = Math.Min(keep, pending.From);
+            _nacked.RemoveAll(seq => seq <= keep);
+        }
+        return allAcked;
     }
 
     private void CompleteBarriers()
@@ -137,8 +153,6 @@ internal sealed class ConfirmTracker
                 !_nacked.Exists(seq => seq > barrier.From && seq <= barrier.UpTo)
             );
         }
-        if (_barriers.Count == 0)
-            _nacked.RemoveAll(seq => seq <= _lastBarrierUpTo);
     }
 
     /// <summary>Fails every waiter. Later registrations throw.</summary>

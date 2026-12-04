@@ -149,12 +149,17 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Waits until every message published so far is confirmed. False if the broker nacked any.
     /// </summary>
+    /// <remarks>
+    /// A nack is reported by every call that covers it, until one of them has returned false. A
+    /// canceled call does not count, so the next call reports the nack.
+    /// </remarks>
     /// <exception cref="ChannelClosedException">
-    /// The publish channel closed before the broker confirmed every message. The exception comes
-    /// once. The next call waits on the new channel.
+    /// The publish channel closed before the broker confirmed every message, or before a call
+    /// reported a nack. The exception comes once. The next call waits on the new channel.
     /// </exception>
     /// <exception cref="ConnectionClosedException">
-    /// The connection closed before the broker confirmed every message.
+    /// The connection closed before the broker confirmed every message, or before a call reported
+    /// a nack.
     /// </exception>
     public async Task<bool> WaitForConfirmsAsync(CancellationToken cancellationToken = default)
     {

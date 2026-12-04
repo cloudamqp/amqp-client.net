@@ -204,4 +204,33 @@ public class PublishTests
         );
         Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
     }
+
+    [Fact]
+    public async Task WaitForConfirmsAsync_throws_when_the_channel_closed_with_an_unreported_nack()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(
+            options: new QueueOptions
+            {
+                Arguments = new Dictionary<string, object?>
+                {
+                    ["x-max-length"] = 1,
+                    ["x-overflow"] = "reject-publish",
+                },
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAndForgetAsync("fits", cancellationToken: Wait.Ct);
+        await queue.PublishAndForgetAsync("overflow", cancellationToken: Wait.Ct);
+        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            Wait.For(
+                client.PublishAsync("lost", Broker.Name("missing"), "", cancellationToken: Wait.Ct)
+            )
+        );
+
+        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            client.WaitForConfirmsAsync(Wait.Ct)
+        );
+        Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
+    }
 }

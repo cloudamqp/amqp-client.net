@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -158,6 +159,27 @@ public class ConfirmTests : LowLevelTest
 
         await ch.QueuePurgeAsync(queue, Ct);
         await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
+        Assert.True(await ch.WaitForConfirmsAsync(Ct));
+    }
+
+    [Fact]
+    public async Task WaitForConfirmsAsync_returns_false_for_a_nack_that_a_canceled_call_missed()
+    {
+        await using var proxy = new TcpProxy();
+        AmqpConnection conn = await ConnectAsync(ConnectionOptions.Parse(proxy.Uri()));
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(ch, RejectPublish());
+        await ch.ConfirmSelectAsync(Ct);
+        proxy.Freeze();
+        for (int i = 0; i < 3; i++)
+            await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ch.WaitForConfirmsAsync(new CancellationToken(canceled: true))
+        );
+
+        proxy.Unfreeze();
+        Assert.False(await ch.WaitForConfirmsAsync(Ct));
         Assert.True(await ch.WaitForConfirmsAsync(Ct));
     }
 
