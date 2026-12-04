@@ -246,6 +246,199 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task By_name_bind_and_subscribe_follow_a_server_named_queue_across_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var exchange = await client.DirectExchangeAsync(
+            names.Exchange("by-name"),
+            cancellationToken: Wait.Ct
+        );
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        await client.BindAsync(queue.Name, exchange.Name, "key", cancellationToken: Wait.Ct);
+        var received = new ConcurrentQueue<string>();
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            m =>
+            {
+                received.Enqueue(m.BodyString);
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
+        string oldName = queue.Name;
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await direct.PublishAsync("after", exchange.Name, "key", cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(() => received.Contains("after"), "the message after the reconnect");
+        Assert.NotEqual(oldName, queue.Name);
+        Assert.Same(queue, subscription.Queue);
+        Assert.False(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task Queues_the_broker_auto_deleted_are_not_declared_again_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var serverNamed = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var named = await client.QueueAsync(
+            names.Queue("auto-delete"),
+            new QueueOptions { AutoDelete = true },
+            Wait.Ct
+        );
+        foreach (AmqpQueue queue in new[] { serverNamed, named })
+        {
+            var subscription = await queue.SubscribeAsync(
+                _ => Task.CompletedTask,
+                cancellationToken: Wait.Ct
+            );
+            await subscription.CancelAsync();
+            await Wait.UntilAsync(
+                async () => await Mgmt.QueueAsync(queue.Name) is null,
+                "the broker to delete the queue"
+            );
+        }
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Null(await Mgmt.QueueAsync(serverNamed.Name));
+        Assert.Null(await Mgmt.QueueAsync(named.Name));
+    }
+
+    [Fact]
+    public async Task Bindings_of_a_queue_the_broker_auto_deleted_are_not_restored()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var options = new QueueOptions { AutoDelete = true };
+        var queue = await client.QueueAsync(names.Queue("auto-delete"), options, Wait.Ct);
+        await queue.BindAsync("amq.fanout", cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+        await subscription.CancelAsync();
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(queue.Name) is null,
+            "the broker to delete the queue"
+        );
+        await direct.QueueAsync(queue.Name, options, Wait.Ct);
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.fanout"
+        );
+    }
+
+    [Fact]
+    public async Task A_subscription_started_during_the_cancel_of_the_last_one_keeps_its_queue()
+    {
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var first = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+        var received = Wait.Signal();
+
+        proxy.Down = true;
+        proxy.Cut();
+        await Wait.UntilAsync(() => client.Connection is null, "the connection loss");
+        Task<Subscription> starting = queue.SubscribeAsync(
+            _ =>
+            {
+                received.TrySetResult();
+                return Task.CompletedTask;
+            },
+            cancellationToken: Wait.Ct
+        );
+        await Wait.For(first.CancelAsync());
+        proxy.Down = false;
+        var second = await Wait.For(starting);
+
+        await queue.PublishAsync("after", cancellationToken: Wait.Ct);
+        await Wait.For(received.Task);
+        Assert.False(second.IsStopped);
+    }
+
+    [Fact]
+    public async Task A_subscription_that_loses_the_race_with_the_last_cancel_forgets_the_queue()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy);
+        await using var __ = client;
+        var options = new QueueOptions { AutoDelete = true };
+        var queue = await client.QueueAsync(names.Queue("auto-delete"), options, Wait.Ct);
+        var first = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+
+        proxy.Freeze();
+        Task<Subscription> starting = queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+        Task cancel = first.CancelAsync();
+        proxy.Unfreeze();
+        await Wait.For(cancel);
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(starting));
+
+        Assert.Equal(404, error.ReplyCode);
+        Assert.NotSame(queue, await client.QueueAsync(queue.Name, options, Wait.Ct));
+        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
+    public async Task A_subscription_that_fails_to_resume_does_not_leak_a_channel()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int connects = 0;
+        await using var client = await Clients.StartAsync(
+            proxy.Uri("?channel_max=2"),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await direct.QueueAsync(names.Queue("gone"), cancellationToken: Wait.Ct);
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => Volatile.Read(ref connects) == 2, "a reconnect");
+
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(subscription.Completion));
+        // The restore holds one channel, so the publish channel is the second of two
+        await client.PublishAsync("fits", "", queue.Name, cancellationToken: Wait.Ct);
+    }
+
+    [Fact]
     public async Task A_publish_waits_for_the_reconnect_while_the_broker_is_unreachable()
     {
         await using var names = new Names();

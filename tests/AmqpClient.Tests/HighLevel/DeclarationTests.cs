@@ -85,6 +85,17 @@ public class DeclarationTests
     }
 
     [Fact]
+    public async Task QueueAsync_with_the_name_of_a_server_named_queue_returns_the_same_object()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        var byName = await client.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
+
+        Assert.Same(queue, byName);
+    }
+
+    [Fact]
     public async Task QueueAsync_after_delete_declares_a_new_queue()
     {
         await using var names = new Names();
