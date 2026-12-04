@@ -69,7 +69,7 @@ public class ConsumeTests
     }
 
     [Fact]
-    public async Task ConsumeAsync_ends_without_an_error_when_the_broker_cancels_the_consumer()
+    public async Task ConsumeAsync_throws_ConsumerCancelledException_when_the_broker_cancels_the_consumer()
     {
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
@@ -90,7 +90,7 @@ public class ConsumeTests
         });
 
         Assert.Equal(["one"], received);
-        Assert.Null(error); // The loop ends quietly; Subscription.Completion is not reachable from ConsumeAsync
+        Assert.IsType<ConsumerCancelledException>(error);
     }
 
     [Fact]

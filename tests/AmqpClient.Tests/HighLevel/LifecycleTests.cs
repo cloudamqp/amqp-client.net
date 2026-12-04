@@ -35,6 +35,20 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task Concurrent_StartAsync_calls_both_wait_for_the_connection()
+    {
+        await using var proxy = new TcpProxy();
+        await using var client = new AmqpClient(proxy.Uri());
+        Task first = client.StartAsync(Wait.Ct);
+        Task second = client.StartAsync(Wait.Ct);
+        await Wait.For(second);
+
+        Assert.True(client.IsConnected);
+        await Wait.For(first);
+        Assert.Equal(1, proxy.Accepted);
+    }
+
+    [Fact]
     public async Task Using_the_client_before_StartAsync_throws_InvalidOperationException()
     {
         await using var client = new AmqpClient(Broker.Uri);

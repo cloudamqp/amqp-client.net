@@ -71,9 +71,10 @@ public sealed class Subscription : IAsyncDisposable
                 _current.SetResult(consumer);
             }
         }
-        catch
+        catch (Exception e)
         {
             await channel.DisposeAsync().ConfigureAwait(false);
+            if (e is ChannelClosedException) Stop(e); // The queue is gone or locked; retrying won't help
             throw;
         }
     }
@@ -199,6 +200,11 @@ public sealed class Subscription : IAsyncDisposable
                 }
                 catch (AmqpException e)
                 {
+                    if (e is ConsumerCancelledException)
+                    {
+                        OnConsumerEnded(e);
+                        throw;
+                    }
                     if (OnConsumerEnded(e)) yield break;
                     break;
                 }
@@ -238,6 +244,9 @@ public sealed class Subscription : IAsyncDisposable
         try
         {
             await _workers.ConfigureAwait(false);
+            // After a broker cancel or a failed resume, nothing else closes the channel.
+            if (error is not null && _current.Task.IsCompletedSuccessfully)
+                await _current.Task.Result.Channel.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {

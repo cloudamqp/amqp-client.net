@@ -32,6 +32,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private Session? _session;
     private Task _supervisor = Task.CompletedTask;
     private int _started;
+    private Task? _start;
+    private Exception? _stopReason;
 
     /// <summary>Creates a client for <paramref name="uri"/>. Call <see cref="StartAsync"/> to connect.</summary>
     public AmqpClient(string uri, ClientOptions? options = null) : this(ConnectionOptions.Parse(uri), options) { }
@@ -66,9 +68,14 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// Connects, then keeps the connection up in the background. Throws if the first connect fails.
     /// Calling it again does nothing.
     /// </summary>
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public Task StartAsync(CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _started, 1) == 1) return;
+        lock (_lock) return _start ??= StartCoreAsync(cancellationToken);
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
+    {
+        Volatile.Write(ref _started, 1);
         try
         {
             Session session = await ConnectAsync(cancellationToken).ConfigureAwait(false);
@@ -77,6 +84,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         catch
         {
             Volatile.Write(ref _started, 0);
+            lock (_lock) _start = null;
             throw;
         }
     }
@@ -156,11 +164,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
                 Log.ConnectionLost(_logger, e.Message);
             }
             if (_stopping.IsCancellationRequested) return;
-            lock (_lock)
-            {
-                _session = null;
-                if (_ready.Task.IsCompleted) _ready = NewReady();
-            }
+            ForgetSession(session);
             Session? next = await ReconnectAsync(failures).ConfigureAwait(false);
             if (next is null) return;
             session = next;
@@ -190,7 +194,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
                 if (_options.MaxRetries is { } max && failures >= max)
                 {
                     Log.GaveUp(_logger, e, failures);
-                    _ready.TrySetException(new ConnectionClosedException($"Gave up after {failures} reconnect attempts", e));
+                    var gaveUp = new ConnectionClosedException($"Gave up after {failures} reconnect attempts", e);
+                    Volatile.Write(ref _stopReason, gaveUp);
+                    _ready.TrySetException(gaveUp);
                     _options.OnFailed?.Invoke(e);
                     await _stopping.CancelAsync().ConfigureAwait(false);
                     return null;
@@ -214,7 +220,25 @@ public sealed partial class AmqpClient : IAsyncDisposable
         if (session is not null && !session.Connection.IsClosed) return ValueTask.FromResult(session);
         if (Volatile.Read(ref _started) == 0)
             throw new InvalidOperationException("Call StartAsync before using the client");
+        if (_stopping.IsCancellationRequested)
+        {
+            throw Volatile.Read(ref _stopReason) is { } reason
+                ? new ConnectionClosedException(reason.Message, reason)
+                : new ConnectionClosedException("The client is stopped");
+        }
+        // The supervisor may not have seen the drop yet; don't hand out the closed session meanwhile.
+        if (session is not null) ForgetSession(session);
         return new ValueTask<Session>(_ready.Task.WaitAsync(cancellationToken));
+    }
+
+    private void ForgetSession(Session closed)
+    {
+        lock (_lock)
+        {
+            if (_session != closed) return;
+            _session = null;
+            if (_ready.Task.IsCompletedSuccessfully) _ready = NewReady();
+        }
     }
 
     /// <summary>The channel for declarations and other synchronous calls. Reopened if the broker closed it.</summary>
