@@ -348,13 +348,15 @@ public class RecoveryTests
     public async Task A_subscription_started_during_the_cancel_of_the_last_one_keeps_its_queue()
     {
         await using var proxy = new TcpProxy();
-        var (client, connects) = await ProxiedClientAsync(proxy);
+        var (client, _) = await ProxiedClientAsync(proxy);
         await using var _ = client;
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         var first = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
         var received = Wait.Signal();
 
-        proxy.Freeze();
+        proxy.Down = true;
+        proxy.Cut();
+        await Wait.UntilAsync(() => client.Connection is null, "the connection loss");
         Task<Subscription> starting = queue.SubscribeAsync(
             _ =>
             {
@@ -363,16 +365,11 @@ public class RecoveryTests
             },
             cancellationToken: Wait.Ct
         );
-        // CancelAsync stops first and then sends the cancel, here after the consume of the second
-        first.Stop(null);
-        proxy.Unfreeze();
+        await Wait.For(first.CancelAsync());
+        proxy.Down = false;
         var second = await Wait.For(starting);
-        await first.CancelAsync();
 
-        proxy.Cut();
-        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
         await queue.PublishAsync("after", cancellationToken: Wait.Ct);
-
         await Wait.For(received.Task);
         Assert.False(second.IsStopped);
     }
