@@ -470,34 +470,44 @@ public class RecoveryTests
     }
 
     [Fact]
-    public async Task A_subscription_resumes_once_when_the_connection_drops_after_a_channel_close()
+    public async Task A_subscription_survives_a_connection_drop_while_it_waits_to_resume()
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
-        var (client, connects) = await ProxiedClientAsync(proxy);
-        await using var _ = client;
+        // The resume on a new channel waits this long, which leaves time to cut the connection
+        var delay = TimeSpan.FromMilliseconds(300);
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            new ClientOptions { ReconnectDelay = delay, MaxReconnectDelay = delay }
+        );
         await using var direct = await Clients.StartAsync();
         var queue = await client.QueueAsync(names.Queue("close-cut"), cancellationToken: Wait.Ct);
         int handled = 0;
         var subscription = await queue.SubscribeAsync(
             async m =>
             {
-                if (Interlocked.Increment(ref handled) > 1)
-                    return;
-                await CloseByBrokerAsync(m.Channel);
-                await CutAsync(proxy, client);
+                if (Interlocked.Increment(ref handled) == 1)
+                    await CloseByBrokerAsync(m.Channel);
             },
             cancellationToken: Wait.Ct
         );
 
         await direct.PublishAsync("one", "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(
+            () => subscription.ConsumerTag is null,
+            "the resume to start waiting"
+        );
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        // Two reconnect attempts take at least 1.5 delays, so the resume has run by then
+        await Wait.UntilAsync(() => proxy.Accepted >= 3, "two failed reconnects");
+        Assert.False(subscription.IsStopped);
+        proxy.Down = false;
 
-        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
         await Wait.UntilAsync(
             async () => await CountAsync(queue, "messages") == 0,
             "the broker to get the ack"
         );
-        Assert.Equal(2, handled);
         Assert.False(subscription.IsStopped);
         Assert.Equal(1, await CountAsync(queue, "consumers"));
     }
