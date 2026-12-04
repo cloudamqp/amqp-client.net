@@ -13,7 +13,6 @@ public sealed class AmqpQueue
 {
     private readonly bool _durable;
     private readonly bool _exclusive;
-    private readonly bool _autoDelete;
     private readonly IReadOnlyDictionary<string, object?>? _arguments;
     private volatile string _name;
 
@@ -26,7 +25,7 @@ public sealed class AmqpQueue
         // Server-named queues are temporary by default; named queues survive restarts.
         _durable = options.Durable ?? !serverNamed;
         _exclusive = options.Exclusive ?? serverNamed;
-        _autoDelete = options.AutoDelete ?? serverNamed;
+        AutoDelete = options.AutoDelete ?? serverNamed;
         _arguments = options.Arguments;
     }
 
@@ -41,6 +40,8 @@ public sealed class AmqpQueue
 
     internal string RequestedName { get; }
 
+    internal bool AutoDelete { get; }
+
     internal async Task DeclareAsync(AmqpChannel channel, CancellationToken cancellationToken)
     {
         QueueDeclareResult result = await channel
@@ -48,7 +49,7 @@ public sealed class AmqpQueue
                 RequestedName,
                 _durable,
                 _exclusive,
-                _autoDelete,
+                AutoDelete,
                 arguments: _arguments,
                 cancellationToken: cancellationToken
             )
@@ -84,7 +85,11 @@ public sealed class AmqpQueue
 
     /// <summary>
     /// Consumes as an async stream. Ack each message yourself. Breaking out of the loop cancels the
-    /// consumer and returns unacked messages to the queue.
+    /// consumer and returns unacked messages to the queue. The stream ends when the client stops.
+    /// It throws the exception that <see cref="Subscription.Completion"/> faults with, for example
+    /// <see cref="ConnectionClosedException"/> when the client gives up reconnecting, or
+    /// <see cref="ChannelClosedException"/> when the consumer cannot start again after its channel
+    /// closed.
     /// </summary>
     public async IAsyncEnumerable<Message> ConsumeAsync(
         ushort prefetch = 20,
@@ -99,6 +104,7 @@ public sealed class AmqpQueue
             Message message in subscription.ReadAllAsync(cancellationToken).ConfigureAwait(false)
         )
             yield return message;
+        await subscription.Completion.ConfigureAwait(false);
     }
 
     /// <summary>Fetches one message, or null if the queue is empty.</summary>

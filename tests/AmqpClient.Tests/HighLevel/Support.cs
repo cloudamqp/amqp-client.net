@@ -144,6 +144,9 @@ internal static class Mgmt
         return count.GetInt32();
     }
 
+    public static Task<int?> UnackedAsync(string queue) =>
+        QueueCountAsync(queue, "messages_unacknowledged");
+
     public static Task<JsonElement?> ExchangeAsync(string name) =>
         GetAsync(Path("exchanges", name));
 

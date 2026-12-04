@@ -15,17 +15,20 @@ internal static class FrameWriter
         ushort channel,
         uint method,
         int argsSize
-    )
+    ) => BeginMethod(output.GetSpan(FrameType.Overhead + 4 + argsSize), channel, method, argsSize);
+
+    /// <summary>
+    /// Writes a method frame at the start of <paramref name="span"/> and returns the part for the
+    /// arguments. The caller advances the output.
+    /// </summary>
+    public static Span<byte> BeginMethod(Span<byte> span, ushort channel, uint method, int argsSize)
     {
         int payload = 4 + argsSize;
-        Span<byte> span = output.GetSpan(FrameType.Overhead + payload)[
-            ..(FrameType.Overhead + payload)
-        ];
         span[0] = FrameType.Method;
         BinaryPrimitives.WriteUInt16BigEndian(span[1..], channel);
         BinaryPrimitives.WriteUInt32BigEndian(span[3..], (uint)payload);
         BinaryPrimitives.WriteUInt32BigEndian(span[7..], method);
-        span[^1] = FrameType.End;
+        span[FrameType.HeaderSize + payload] = FrameType.End;
         return span.Slice(11, argsSize);
     }
 
@@ -42,11 +45,15 @@ internal static class FrameWriter
     }
 
     /// <summary>
-    /// Writes a content header frame. <paramref name="propsSize"/> must come from
+    /// Writes a content header frame at the start of <paramref name="span"/>. The caller advances
+    /// the output. <paramref name="propsSize"/> must come from
     /// <see cref="Properties.EncodedSize"/>, or be 2 for null.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The properties no longer encode to <paramref name="propsSize"/> bytes.
+    /// </exception>
     public static void WriteHeader(
-        IBufferWriter<byte> output,
+        Span<byte> span,
         ushort channel,
         long bodySize,
         Properties? properties,
@@ -54,7 +61,6 @@ internal static class FrameWriter
     )
     {
         int payload = 12 + propsSize;
-        Span<byte> span = output.GetSpan(FrameType.Overhead + payload);
         span[0] = FrameType.Header;
         BinaryPrimitives.WriteUInt16BigEndian(span[1..], channel);
         BinaryPrimitives.WriteUInt32BigEndian(span[3..], (uint)payload);
@@ -69,9 +75,12 @@ internal static class FrameWriter
         {
             var writer = new WireWriter(span.Slice(19, propsSize));
             properties.Encode(ref writer);
+            if (writer.Position != propsSize)
+                throw new InvalidOperationException(
+                    "The properties were changed while the message was published"
+                );
         }
         span[FrameType.HeaderSize + payload] = FrameType.End;
-        output.Advance(FrameType.Overhead + payload);
     }
 
     /// <summary>

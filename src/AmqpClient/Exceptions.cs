@@ -163,7 +163,10 @@ public class PublishNackedException : AmqpException
         : base(message, innerException) { }
 }
 
-/// <summary>A message body could not be decoded, decrypted or deserialized.</summary>
+/// <summary>
+/// The properties of a message could not be decoded, or its body could not be decoded, decrypted
+/// or deserialized.
+/// </summary>
 public class MessageDecodeException : AmqpException
 {
     /// <summary>Creates an exception.</summary>

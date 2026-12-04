@@ -1,3 +1,7 @@
+using System.Buffers;
+using System.Globalization;
+using System.Numerics;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -30,6 +34,54 @@ public class RpcTests
 
         Assert.Equal(new Response(42, "got 21"), reply.Parse<Response>());
         Assert.Equal("application/json", reply.Properties.ContentType);
+    }
+
+    [Fact]
+    public async Task A_reply_to_a_string_request_parses_as_the_response_type()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-types");
+        await using var server = await Clients.StartAsync();
+        await server.RpcServerAsync<string, int>(
+            queue,
+            s => Task.FromResult(s!.Length),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Message reply = await client.RpcCallAsync(
+            queue,
+            "four",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal(4, reply.Parse<int>());
+        Assert.Equal("application/json", reply.Properties.ContentType);
+    }
+
+    [Fact]
+    public async Task A_string_reply_to_an_object_request_is_text_plain()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-text");
+        await using var server = await Clients.StartAsync();
+        await server.RpcServerAsync<Request, string>(
+            queue,
+            r => Task.FromResult($"got {r!.Value}"),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Message reply = await client.RpcCallAsync(
+            queue,
+            new Request(21),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal("got 21", reply.Parse<string>());
+        Assert.Equal("text/plain", reply.Properties.ContentType);
     }
 
     [Fact]
@@ -73,6 +125,40 @@ public class RpcTests
     }
 
     [Fact]
+    public async Task StopAsync_lets_a_running_server_handler_reply()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-stop");
+        await using var server = await Clients.StartAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            async r =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                return new Response(r!.Value * 2, "");
+            },
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+        Task<Message> call = client.RpcCallAsync(
+            queue,
+            new Request(21),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        await Wait.For(running.Task);
+
+        Task stop = server.StopAsync();
+        release.SetResult();
+        await Wait.For(stop);
+
+        Assert.Equal(42, (await Wait.For(call)).Parse<Response>()!.Doubled);
+    }
+
+    [Fact]
     public async Task RpcCallAsync_throws_TimeoutException_when_nobody_replies()
     {
         await using var client = await Clients.StartAsync();
@@ -89,12 +175,14 @@ public class RpcTests
 
         var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
         Assert.Equal((byte)1, request.Properties.DeliveryMode);
-        Assert.NotNull(request.Properties.CorrelationId);
+        Assert.Matches("^[0-9a-f]{32}$", request.Properties.CorrelationId);
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task A_throwing_server_handler_makes_the_caller_time_out()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_throwing_server_handler_makes_the_caller_time_out(bool withOptions)
     {
         await using var names = new Names();
         string queue = names.Queue("rpc-throws");
@@ -107,6 +195,7 @@ public class RpcTests
                 Interlocked.Increment(ref calls);
                 throw new InvalidOperationException("handler failed");
             },
+            withOptions ? new SubscribeOptions() : null,
             cancellationToken: Wait.Ct
         );
         await using var client = await Clients.StartAsync();
@@ -164,6 +253,80 @@ public class RpcTests
         );
 
         Assert.Equal(5, reply.Parse<Response>()!.Doubled);
+    }
+
+    [Fact]
+    public async Task The_next_correlation_id_does_not_follow_from_the_previous_one()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var ids = new List<BigInteger>();
+
+        for (int i = 0; i < 2; i++)
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                client.RpcCallAsync(
+                    queue.Name,
+                    new Request(i),
+                    TimeSpan.FromMilliseconds(100),
+                    cancellationToken: Wait.Ct
+                )
+            );
+            var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+            ids.Add(
+                BigInteger.Parse(
+                    "0" + request.Properties.CorrelationId,
+                    NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture
+                )
+            );
+        }
+
+        Assert.NotEqual(ids[0] + 1, ids[1]);
+    }
+
+    [Fact]
+    public async Task A_reply_with_undecodable_headers_fails_the_call_before_its_timeout()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-bad-reply");
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        AmqpChannel server = await connection.OpenChannelAsync(Wait.Ct);
+        await server.QueueDeclareAsync(queue, cancellationToken: Wait.Ct);
+        AmqpConsumer requests = await server.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Task<Message> call = client.RpcCallAsync(
+            queue,
+            new Request(1),
+            TimeSpan.FromMinutes(1),
+            cancellationToken: Wait.Ct
+        );
+        Message request = await requests.Reader.ReadAsync(Wait.Ct);
+        byte[] reply = RawPublisher.PublishFrames(
+            server.Id,
+            "",
+            request.Properties.ReplyTo!,
+            mandatory: false,
+            RawPublisher.HeadersFlag | RawPublisher.CorrelationIdFlag,
+            [
+                .. RawPublisher.UndecodableHeaders,
+                .. RawPublisher.ShortString(request.Properties.CorrelationId!),
+            ],
+            "{}"u8.ToArray()
+        );
+        await connection.WriteAsync(
+            reply,
+            static (output, frames) => output.Write(frames),
+            Wait.Ct
+        );
+
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() => Wait.For(call));
+        Assert.IsType<FormatException>(error.InnerException);
     }
 
     [Fact]

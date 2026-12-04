@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -146,6 +147,24 @@ public class MessageCodecsTests
     }
 
     [Fact]
+    public void Json_serializer_with_a_source_generated_context_uses_only_its_types()
+    {
+        var codecs = new MessageCodecs().AddSerializer(
+            new JsonMessageSerializer(OrderJsonContext.Default.Options)
+        );
+        var p = new Properties();
+        ReadOnlyMemory<byte> body = codecs.Serialize(new Order("kiwi", 5), p);
+        Assert.Equal("""{"Name":"kiwi","Count":5}""", Encoding.UTF8.GetString(body.Span));
+        Assert.Equal(new Order("kiwi", 5), codecs.Deserialize<Order>(Delivered(p, body)));
+
+        Assert.Throws<NotSupportedException>(() => codecs.Serialize(1.5, new Properties()));
+        var error = Assert.Throws<MessageDecodeException>(() =>
+            codecs.Deserialize<double>(Delivered(p, "1.5"u8.ToArray()))
+        );
+        Assert.IsType<NotSupportedException>(error.InnerException);
+    }
+
+    [Fact]
     public void Message_parse_uses_default_codecs_without_a_client()
     {
         Message message = Delivered(new Properties(), """{"name":"fig","count":9}"""u8.ToArray());
@@ -173,6 +192,28 @@ public class MessageCodecsTests
         await codecs.DecodeAsync(message, ct);
         Assert.Equal("x", message.BodyString);
         Assert.Equal(["decode b", "decode a"], calls);
+    }
+
+    [Fact]
+    public async Task A_transform_after_encryption_may_change_other_properties()
+    {
+        var calls = new List<string>();
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", new byte[32]))
+            .AddTransform(new RecordingTransform("a", calls));
+        var p = new Properties();
+        var ct = TestContext.Current.CancellationToken;
+
+        ReadOnlyMemory<byte> encoded = await codecs.EncodeAsync(
+            "x"u8.ToArray(),
+            new MessageContext(p, "ex", "rk"),
+            ct
+        );
+        Assert.Equal("a", p.Type);
+
+        Message message = Delivered(p, encoded);
+        await codecs.DecodeAsync(message, ct);
+        Assert.Equal("x", message.BodyString);
     }
 
     [Fact]
@@ -208,8 +249,21 @@ public class MessageCodecsTests
         );
         Message message = Delivered(new Properties(), "x"u8.ToArray());
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            codecs.DecodeAsync(message, new CancellationToken(canceled: true)).AsTask()
+        );
+    }
+
+    [Fact]
+    public async Task A_timeout_inside_a_transform_on_decode_becomes_message_decode_exception()
+    {
+        var codecs = new MessageCodecs().AddTransform(
+            new ThrowingTransform(new TaskCanceledException("key service timed out"))
+        );
+        Message message = Delivered(new Properties(), "x"u8.ToArray());
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
             codecs.DecodeAsync(message, TestContext.Current.CancellationToken).AsTask()
         );
+        Assert.IsType<TaskCanceledException>(error.InnerException);
     }
 
     [Fact]
@@ -304,3 +358,6 @@ public class MessageCodecsTests
         Assert.Equal("x"u8.ToArray(), (await encode).ToArray());
     }
 }
+
+[JsonSerializable(typeof(MessageCodecsTests.Order))]
+internal sealed partial class OrderJsonContext : JsonSerializerContext;

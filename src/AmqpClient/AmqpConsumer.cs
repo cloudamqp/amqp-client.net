@@ -12,9 +12,17 @@ namespace CloudAMQP.Amqp;
 /// <see cref="ReadAllAsync"/> or <see cref="Reader"/>.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Deliveries are buffered without a limit. Set a prefetch with
 /// <see cref="AmqpChannel.BasicQosAsync"/> to bound memory; in no-ack mode the broker sends as fast
 /// as it can.
+/// </para>
+/// <para>
+/// When the channel or the connection closes, the consumer drops the buffered messages that need
+/// an ack: the broker delivers them again, and an ack on the closed channel would fail. A no-ack
+/// consumer keeps its buffered messages. After a cancel the channel stays open, and the buffered
+/// messages can still be read and acked.
+/// </para>
 /// </remarks>
 public sealed class AmqpConsumer : IAsyncDisposable
 {
@@ -50,7 +58,7 @@ public sealed class AmqpConsumer : IAsyncDisposable
     public ChannelReader<Message> Reader => _messages.Reader;
 
     /// <summary>
-    /// Completes when the consumer ends and every buffered message is read. Faults with
+    /// Completes when the consumer ends and no buffered message is left to read. Faults with
     /// <see cref="ChannelClosedException"/> or <see cref="ConnectionClosedException"/> if the
     /// channel closes, or <see cref="ConsumerCancelledException"/> if the broker cancels it, for
     /// example because the queue was deleted.
@@ -93,7 +101,15 @@ public sealed class AmqpConsumer : IAsyncDisposable
 
     internal void Deliver(Message message) => _messages.Writer.TryWrite(message);
 
-    internal void Complete(Exception? error = null) => _messages.Writer.TryComplete(error);
+    internal void Complete(Exception? error = null)
+    {
+        _messages.Writer.TryComplete(error);
+        // The broker delivers these again, and an ack on the closed channel would fail
+        if (Channel.IsClosed && !NoAck)
+        {
+            while (_messages.Reader.TryRead(out _)) { }
+        }
+    }
 }
 
 /// <summary>The broker cancelled the consumer, for example because its queue was deleted.</summary>

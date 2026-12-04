@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -32,6 +33,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private Task _supervisor = Task.CompletedTask;
     private int _started;
     private Task? _start;
+    private Task? _stop;
     private Exception? _stopReason;
 
     /// <summary>
@@ -47,6 +49,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         connectionOptions.Validate();
         _connectionOptions = connectionOptions;
         _options = options ?? new ClientOptions();
+        _options.Validate();
         _logger = _options.Logger ?? NullLogger.Instance;
         Codecs = _options.Codecs ?? new MessageCodecs();
         Topology = new Topology(this);
@@ -74,7 +77,15 @@ public sealed partial class AmqpClient : IAsyncDisposable
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
         lock (_lock)
-            return _start ??= StartCoreAsync(cancellationToken);
+        {
+            if (_start is not null)
+                return _start;
+            Task start = StartCoreAsync(cancellationToken);
+            // A start that failed before its first await has already cleared _start
+            if (!start.IsFaulted && !start.IsCanceled)
+                _start = start;
+            return start;
+        }
     }
 
     private async Task StartCoreAsync(CancellationToken cancellationToken)
@@ -99,14 +110,52 @@ public sealed partial class AmqpClient : IAsyncDisposable
         }
     }
 
-    /// <summary>Closes the connection and stops reconnecting. Pending operations fail.</summary>
-    public async Task StopAsync()
+    /// <summary>
+    /// Cancels the subscriptions and waits up to <see cref="ClientOptions.StopTimeout"/> for their
+    /// running handlers, so that the handlers can ack. Then closes the connection and stops
+    /// reconnecting. Pending operations fail, and so does a subscribe from the first call on. Every
+    /// caller waits for the same stop.
+    /// </summary>
+    /// <remarks>
+    /// A subscription handler that starts the stop is not waited for, and neither are the other
+    /// handlers of its subscription. Ack the message first, or the broker delivers it again. When
+    /// the stop is already running, a call from a handler, from
+    /// <see cref="ClientOptions.OnConnected"/> or from <see cref="ClientOptions.OnFailed"/> returns
+    /// at once, because the stop may be waiting for that caller.
+    /// </remarks>
+    public Task StopAsync()
     {
-        if (_stopping.IsCancellationRequested)
-            return;
-        await _stopping.CancelAsync().ConfigureAwait(false);
-        // Inside OnConnected, start or the supervisor waits on this call, so waiting back deadlocks
-        bool inCallback = InOnConnected.Value;
+        bool running;
+        Task stop;
+        lock (_lock)
+        {
+            running = _stop is not null;
+            // Task.Run, so that no part of the stop runs under the lock
+            stop = _stop ??= Task.Run(StopCoreAsync);
+        }
+        return running && !stop.IsCompleted && (Worker.Value is not null || InCallback)
+            ? Task.CompletedTask
+            : stop;
+    }
+
+    private async Task StopCoreAsync()
+    {
+        try
+        {
+            await Task.WhenAll(Array.ConvertAll(Topology.Subscriptions(), s => s.CancelAsync()))
+                .WaitAsync(_options.StopTimeout)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Log.StopTimedOut(_logger, _options.StopTimeout);
+        }
+        // WhenAny ignores the failure of a callback on the token, which is thrown after the cleanup
+        Task cancelled = _stopping.CancelAsync();
+        await Task.WhenAny(cancelled).ConfigureAwait(false);
+        // Inside OnConnected or OnFailed, start or the supervisor waits on this call, so waiting
+        // back deadlocks
+        bool inCallback = InCallback;
         Task? start;
         lock (_lock)
             start = _start;
@@ -115,25 +164,42 @@ public sealed partial class AmqpClient : IAsyncDisposable
             // WhenAny ignores its failure, which already went to the StartAsync caller
             await Task.WhenAny(start).ConfigureAwait(false);
         }
-        foreach (Subscription subscription in Topology.Subscriptions())
-            subscription.Stop(null);
         Session? session = _session;
         if (session is not null)
             await session.Connection.CloseAsync().ConfigureAwait(false);
         _ready.TrySetException(new ConnectionClosedException("The client is stopped"));
         if (!inCallback)
             await _supervisor.ConfigureAwait(false);
+        // A reconnect that was past its last cancellation check has set its session only now
+        if (_session is { } late && late != session)
+            await late.Connection.CloseAsync().ConfigureAwait(false);
+        await cancelled.ConfigureAwait(false);
     }
 
-    private static readonly AsyncLocal<bool> InOnConnected = new();
+    private readonly AsyncLocal<bool> _inOnFailed = new();
 
-    /// <summary>Stops the client.</summary>
+    private bool InCallback => _onConnectedRun.Value?.Value is not null || _inOnFailed.Value;
+
+    /// <summary>
+    /// Stops the client like <see cref="StopAsync"/> and releases its resources when the stop is
+    /// done.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
-        await StopAsync().ConfigureAwait(false);
-        _stopping.Dispose();
-        _channelLock.Dispose();
-        _rpcLock.Dispose();
+        Task stopped = StopAsync();
+        // Not after the await: inside a handler or OnConnected the stop can still be running
+        _ = _stop!.ContinueWith(
+            _ =>
+            {
+                _stopping.Dispose();
+                _channelLock.Dispose();
+                _rpcLock.Dispose();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+        await stopped.ConfigureAwait(false);
     }
 
     private async Task<Session> ConnectAsync(CancellationToken cancellationToken)
@@ -157,15 +223,20 @@ public sealed partial class AmqpClient : IAsyncDisposable
             _ready.TrySetResult(session);
         }
         Log.Connected(_logger, _connectionOptions);
-        await RunOnConnectedAsync().ConfigureAwait(false);
+        await RunOnConnectedAsync(session).ConfigureAwait(false);
         return session;
     }
 
-    private async Task RunOnConnectedAsync()
+    // Holds the session whose OnConnected callback the caller runs in. It flows into everything
+    // the callback starts, and is emptied when the callback returns.
+    private readonly AsyncLocal<StrongBox<Session?>?> _onConnectedRun = new();
+
+    private async Task RunOnConnectedAsync(Session session)
     {
         if (_options.OnConnected is not { } onConnected)
             return;
-        InOnConnected.Value = true;
+        var run = new StrongBox<Session?>(session);
+        _onConnectedRun.Value = run;
         try
         {
             await onConnected(this).ConfigureAwait(false);
@@ -175,6 +246,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
 #pragma warning restore CA1031
         {
             Log.OnConnectedFailed(_logger, e);
+        }
+        finally
+        {
+            run.Value = null;
         }
     }
 
@@ -216,17 +291,22 @@ public sealed partial class AmqpClient : IAsyncDisposable
             {
                 return null;
             }
+#pragma warning disable CA1031 // An exception that escapes would end the supervisor
             catch (Exception e)
-                when (e
-                        is AmqpException
-                            or System.Net.Sockets.SocketException
-                            or System.IO.IOException
-                            or TimeoutException
-                            or System.Security.Authentication.AuthenticationException
-                )
+#pragma warning restore CA1031
             {
                 failures++;
-                Log.ReconnectFailed(_logger, failures, e.Message);
+                if (
+                    e
+                    is AmqpException
+                        or System.Net.Sockets.SocketException
+                        or System.IO.IOException
+                        or TimeoutException
+                        or System.Security.Authentication.AuthenticationException
+                )
+                    Log.ReconnectFailed(_logger, failures, e.Message);
+                else
+                    Log.ReconnectFailedUnexpectedly(_logger, e, failures);
                 if (_options.MaxRetries is { } max && failures >= max)
                 {
                     Log.GaveUp(_logger, e, failures);
@@ -236,8 +316,27 @@ public sealed partial class AmqpClient : IAsyncDisposable
                     );
                     Volatile.Write(ref _stopReason, gaveUp);
                     _ready.TrySetException(gaveUp);
-                    _options.OnFailed?.Invoke(e);
-                    await _stopping.CancelAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await _stopping.CancelAsync().ConfigureAwait(false);
+                    }
+                    catch (AggregateException failure)
+                    {
+                        Log.CancelCallbackFailed(_logger, failure);
+                    }
+                    foreach (Subscription subscription in Topology.Subscriptions())
+                        subscription.Stop(gaveUp);
+                    _inOnFailed.Value = true;
+                    try
+                    {
+                        _options.OnFailed?.Invoke(e);
+                    }
+#pragma warning disable CA1031 // User callback: log and finish the stop
+                    catch (Exception failure)
+#pragma warning restore CA1031
+                    {
+                        Log.OnFailedFailed(_logger, failure);
+                    }
                     return null;
                 }
             }
@@ -245,13 +344,17 @@ public sealed partial class AmqpClient : IAsyncDisposable
         return null;
     }
 
-    private TimeSpan Backoff(int failures)
+    /// <summary>
+    /// 75 to 125 % of the doubled delay. Capped, 60 to 100 % of
+    /// <see cref="ClientOptions.MaxReconnectDelay"/>.
+    /// </summary>
+    internal TimeSpan Backoff(int failures)
     {
-        double ms = Math.Min(
-            _options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, Math.Min(failures, 16)),
+        double longest = Math.Min(
+            _options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, Math.Min(failures, 16)) * 1.25,
             _options.MaxReconnectDelay.TotalMilliseconds
         );
-        return TimeSpan.FromMilliseconds(ms * (0.75 + Random.Shared.NextDouble() * 0.5));
+        return TimeSpan.FromMilliseconds(longest * (0.6 + Random.Shared.NextDouble() * 0.4));
     }
 
     /// <summary>Returns the current session, waiting for a reconnect if needed.</summary>
@@ -262,16 +365,22 @@ public sealed partial class AmqpClient : IAsyncDisposable
             return ValueTask.FromResult(session);
         if (Volatile.Read(ref _started) == 0)
             throw new InvalidOperationException("Call StartAsync before using the client");
-        if (_stopping.IsCancellationRequested)
+        if (!_stopping.IsCancellationRequested)
         {
-            throw Volatile.Read(ref _stopReason) is { } reason
-                ? new ConnectionClosedException(reason.Message, reason)
-                : new ConnectionClosedException("The client is stopped");
+            // The supervisor waits for OnConnected, so a wait for the next session would never end
+            if (_onConnectedRun.Value?.Value is { } own)
+                own.Connection.ThrowIfClosed();
+            // The supervisor may not have seen the drop yet; don't hand out the closed session
+            if (session is not null)
+                ForgetSession(session);
+            // StopAsync fails only the source it finds, so read it before the check
+            Task<Session> ready = _ready.Task;
+            if (!_stopping.IsCancellationRequested)
+                return new ValueTask<Session>(ready.WaitAsync(cancellationToken));
         }
-        // The supervisor may not have seen the drop yet; don't hand out the closed session
-        if (session is not null)
-            ForgetSession(session);
-        return new ValueTask<Session>(_ready.Task.WaitAsync(cancellationToken));
+        throw Volatile.Read(ref _stopReason) is { } reason
+            ? new ConnectionClosedException(reason.Message, reason)
+            : new ConnectionClosedException("The client is stopped");
     }
 
     private void ForgetSession(Session closed)
@@ -348,7 +457,12 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     internal ILogger Logger => _logger;
 
+    /// <summary>The subscription whose worker the caller runs on, or null.</summary>
+    internal AsyncLocal<Subscription?> Worker { get; } = new();
+
     internal CancellationToken StoppingToken => _stopping.Token;
+
+    internal TimeSpan ReconnectDelay => _options.ReconnectDelay;
 
     internal sealed class Session(AmqpConnection connection)
     {

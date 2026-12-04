@@ -1,3 +1,5 @@
+using System.Buffers;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -239,6 +241,32 @@ public class PublishTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Returned_message_with_undecodable_properties_has_PropertiesError()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        var returned = Signal<ReturnedMessage>();
+        ch.MessageReturned += r => returned.TrySetResult(r);
+        byte[] frames = RawPublisher.PublishFrames(
+            ch.Id,
+            "amq.direct",
+            Broker.Name("nowhere"),
+            mandatory: true,
+            RawPublisher.HeadersFlag | RawPublisher.DeliveryModeFlag,
+            [.. RawPublisher.UndecodableHeaders, 2],
+            "lost"u8.ToArray()
+        );
+
+        await ch.Connection.WriteAsync(frames, static (output, f) => output.Write(f), Ct);
+
+        ReturnedMessage r = await Within(returned.Task);
+        Assert.Equal(312, r.ReplyCode);
+        Assert.IsType<FormatException>(r.PropertiesError?.InnerException);
+        Assert.Equal(new Properties { DeliveryMode = 2 }, r.Properties);
+        Assert.Equal("lost", r.BodyString);
+        Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
+    }
+
+    [Fact]
     public async Task Small_frame_max_splits_and_reassembles_a_large_body()
     {
         AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 8192 });
@@ -274,5 +302,66 @@ public class PublishTests : LowLevelTest
 
         Assert.False(ch.IsClosed);
         await TempQueueAsync(ch);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Decimal_header_that_does_not_fit_is_rejected_before_sending(bool confirmMode)
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        if (confirmMode)
+            await ch.ConfirmSelectAsync(Ct);
+        var props = new Properties
+        {
+            Headers = new Dictionary<string, object?> { ["d"] = 1m / 3m },
+        };
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", queue, props, cancellationToken: Ct).AsTask()
+        );
+
+        await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
+        if (confirmMode)
+            Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        Assert.Equal(1u, await MessageCountAsync(ch, queue));
+    }
+
+    [Theory]
+    [InlineData(1, 2, false)]
+    [InlineData(1, 2, true)]
+    [InlineData(2, 1, false)]
+    [InlineData(2, 1, true)]
+    public async Task Headers_that_change_between_sizing_and_writing_send_nothing(
+        int sized,
+        int written,
+        bool confirmMode
+    )
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        if (confirmMode)
+            await ch.ConfirmSelectAsync(Ct);
+        int pass = 0;
+        IEnumerable<object?> Changing()
+        {
+            int count = pass++ == 0 ? sized : written;
+            for (int i = 0; i < count; i++)
+                yield return i;
+        }
+        var props = new Properties
+        {
+            Headers = new Dictionary<string, object?> { ["a"] = Changing() },
+        };
+
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", queue, props, cancellationToken: Ct).AsTask()
+        );
+
+        await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
+        if (confirmMode)
+            Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        Assert.Equal(1u, await MessageCountAsync(ch, queue));
     }
 }

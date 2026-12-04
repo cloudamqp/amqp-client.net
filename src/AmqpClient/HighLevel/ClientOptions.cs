@@ -15,10 +15,17 @@ public sealed record ClientOptions
     /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
     /// restored. The client is usable inside the callback. Exceptions are logged.
     /// </summary>
+    /// <remarks>
+    /// If the connection drops while the callback runs, client calls inside it throw
+    /// <see cref="ConnectionClosedException"/> instead of waiting for the reconnect. The client
+    /// reconnects when the callback returns, and then runs it again.
+    /// </remarks>
     public Func<AmqpClient, Task>? OnConnected { get; init; }
 
     /// <summary>
-    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached.
+    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached. The
+    /// client is stopped by then, and its subscriptions end with a
+    /// <see cref="ConnectionClosedException"/>. Exceptions are logged.
     /// </summary>
     public Action<Exception>? OnFailed { get; init; }
 
@@ -29,7 +36,8 @@ public sealed record ClientOptions
 
     /// <summary>
     /// First reconnect delay. Doubles per failed attempt, with jitter, up to
-    /// <see cref="MaxReconnectDelay"/>.
+    /// <see cref="MaxReconnectDelay"/>. Also the delay before a subscription starts again after
+    /// its channel closed.
     /// </summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 
@@ -37,9 +45,44 @@ public sealed record ClientOptions
     public TimeSpan MaxReconnectDelay { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// How long <see cref="AmqpClient.StopAsync"/> and <see cref="AmqpClient.DisposeAsync"/> wait
+    /// for running subscription handlers before they close the connection. After that the
+    /// connection closes anyway: the handlers still running can't ack, and the broker delivers
+    /// their messages again. <see cref="TimeSpan.Zero"/> does not wait, and
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits without a limit. Other
+    /// negative values are rejected. Default 30 seconds.
+    /// </summary>
+    public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Serializers and transforms (compression, encryption). Default: JSON and text.
     /// </summary>
     public MessageCodecs? Codecs { get; init; }
+
+    internal void Validate()
+    {
+        if (ReconnectDelay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                nameof(ReconnectDelay),
+                ReconnectDelay,
+                "Must not be negative"
+            );
+        if (MaxReconnectDelay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxReconnectDelay),
+                MaxReconnectDelay,
+                "Must not be negative"
+            );
+        if (
+            StopTimeout != System.Threading.Timeout.InfiniteTimeSpan
+            && (StopTimeout < TimeSpan.Zero || StopTimeout.TotalMilliseconds > uint.MaxValue - 1)
+        )
+            throw new ArgumentOutOfRangeException(
+                nameof(StopTimeout),
+                StopTimeout,
+                "Must not be negative or longer than about 49.7 days"
+            );
+    }
 }
 
 /// <summary>Options for <see cref="AmqpClient.SubscribeAsync"/>.</summary>
@@ -57,7 +100,12 @@ public sealed record SubscribeOptions
     public bool NoAck { get; init; }
 
     /// <summary>
-    /// Requeue a message when the handler throws. False dead-letters or drops it. Default true.
+    /// Requeue a message when its handler throws, unless <see cref="Message.Redelivered"/> is set
+    /// or <see cref="Message.Parse{T}"/> can't deserialize it. Then it is rejected without requeue:
+    /// the broker dead-letters or drops it. The broker sets <see cref="Message.Redelivered"/> on
+    /// every message it delivers again, also after a connection loss or a stopped consumer whose
+    /// prefetched messages the handler never saw, so those messages get no second try. False never
+    /// requeues. Default true.
     /// </summary>
     public bool RequeueOnReject { get; init; } = true;
 
@@ -92,6 +140,7 @@ public sealed record QueueOptions
 
     /// <summary>
     /// Deleted when its last consumer is cancelled. Default false, except for server-named queues.
+    /// The client stops restoring the queue and its bindings when its last subscription stops.
     /// </summary>
     public bool? AutoDelete { get; init; }
 

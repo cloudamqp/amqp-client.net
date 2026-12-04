@@ -197,7 +197,17 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 ?? (options.VerifyPeer ? null : static (_, _, _, _) => true),
         };
 #pragma warning restore CA5359
-        await ssl.AuthenticateAsClientAsync(auth, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ssl.AuthenticateAsClientAsync(auth, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException e)
+        {
+            throw new ConnectionClosedException(
+                $"Connection to {options.Host} closed during the TLS handshake: {e.Message}",
+                e
+            );
+        }
         return ssl;
     }
 
