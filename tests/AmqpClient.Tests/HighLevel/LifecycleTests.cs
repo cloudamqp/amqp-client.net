@@ -261,8 +261,7 @@ public class LifecycleTests
             queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct)
         );
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("consumers").GetInt32() == 0,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "consumers") == 0,
             "both consumers to be cancelled"
         );
         Assert.False(stop.IsCompleted);

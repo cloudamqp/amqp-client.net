@@ -68,9 +68,14 @@ public class TopologyTests : LowLevelTest
     {
         AmqpConnection conn = await ConnectAsync();
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
-        string queue = await TempQueueAsync(
-            ch,
-            new Dictionary<string, object?> { ["x-max-length"] = 10 }
+        string queue = Broker.Name("redeclare");
+        await ch.QueueDeclareAsync(
+            queue,
+            false,
+            true,
+            true,
+            arguments: new Dictionary<string, object?> { ["x-max-length"] = 10 },
+            cancellationToken: Ct
         );
 
         var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>

@@ -40,13 +40,7 @@ public class DeclarationTests
         await using var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
         var channel = await other.OpenChannelAsync(Wait.Ct);
         var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
-            channel.QueueDeclareAsync(
-                queue.Name,
-                durable: false,
-                exclusive: false,
-                autoDelete: true,
-                cancellationToken: Wait.Ct
-            )
+            channel.QueueDeclareAsync(queue.Name, passive: true, cancellationToken: Wait.Ct)
         );
         Assert.Equal(405, error.ReplyCode); // RESOURCE_LOCKED: exclusive to the client's connection
     }
@@ -285,7 +279,7 @@ public class DeclarationTests
         await using (var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct))
         {
             var channel = await other.OpenChannelAsync(Wait.Ct);
-            await channel.QueueDeclareAsync(name, durable: false, cancellationToken: Wait.Ct);
+            await channel.QueueDeclareAsync(name, autoDelete: true, cancellationToken: Wait.Ct);
         }
 
         var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
@@ -306,7 +300,7 @@ public class DeclarationTests
         await using (var other = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct))
         {
             var channel = await other.OpenChannelAsync(Wait.Ct);
-            await channel.QueueDeclareAsync(conflict, durable: false, cancellationToken: Wait.Ct);
+            await channel.QueueDeclareAsync(conflict, autoDelete: true, cancellationToken: Wait.Ct);
         }
         string missing = names.Queue("missing");
         var source = await client.TempQueueAsync();

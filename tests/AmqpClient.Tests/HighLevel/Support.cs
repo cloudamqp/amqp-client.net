@@ -92,6 +92,24 @@ internal static class Clients
         );
 
     public static byte[] Key(byte value) => Enumerable.Repeat(value, 32).ToArray();
+
+    /// <summary>
+    /// Live message and consumer counts from a passive declare on the client's connection.
+    /// </summary>
+    public static async Task<QueueDeclareResult> PassiveDeclareAsync(
+        this AmqpClient client,
+        string queue
+    )
+    {
+        AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
+        QueueDeclareResult result = await channel.QueueDeclareAsync(
+            queue,
+            passive: true,
+            cancellationToken: Wait.Ct
+        );
+        await channel.CloseAsync();
+        return result;
+    }
 }
 
 /// <summary>
@@ -117,8 +135,17 @@ internal static class Mgmt
 
     public static Task<JsonElement?> QueueAsync(string name) => GetAsync(Path("queues", name));
 
-    public static async Task<int> UnackedAsync(string queue) =>
-        (await QueueAsync(queue))!.Value.GetProperty("messages_unacknowledged").GetInt32();
+    /// <summary>A message or consumer count of the queue, or null until the broker reports it.</summary>
+    public static async Task<int?> QueueCountAsync(string name, string field)
+    {
+        JsonElement? queue = await QueueAsync(name);
+        if (queue is null || !queue.Value.TryGetProperty(field, out JsonElement count))
+            return null;
+        return count.GetInt32();
+    }
+
+    public static Task<int?> UnackedAsync(string queue) =>
+        QueueCountAsync(queue, "messages_unacknowledged");
 
     public static Task<JsonElement?> ExchangeAsync(string name) =>
         GetAsync(Path("exchanges", name));

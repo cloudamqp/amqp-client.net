@@ -269,14 +269,14 @@ public class PublishTests : LowLevelTest
     [Fact]
     public async Task Small_frame_max_splits_and_reassembles_a_large_body()
     {
-        AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 4096 });
+        AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 8192 });
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         string queue = await TempQueueAsync(ch);
         byte[] body = RandomBytes(1024 * 1024);
 
         await PublishConfirmedAsync(ch, "", queue, body);
 
-        Assert.Equal(4096, conn.FrameMax);
+        Assert.Equal(8192, conn.FrameMax);
         AmqpConsumer consumer = await ch.BasicConsumeAsync(
             queue,
             noAck: true,
@@ -289,11 +289,11 @@ public class PublishTests : LowLevelTest
     [Fact]
     public async Task Properties_larger_than_frame_max_are_rejected_before_sending()
     {
-        AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 4096 });
+        AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 8192 });
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         var props = new Properties
         {
-            Headers = new Dictionary<string, object?> { ["big"] = new string('x', 5000) },
+            Headers = new Dictionary<string, object?> { ["big"] = new string('x', 9000) },
         };
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -325,6 +325,8 @@ public class PublishTests : LowLevelTest
         await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
         if (confirmMode)
             Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        while (await MessageCountAsync(ch, queue) < 1)
+            await Task.Delay(20, Ct);
         Assert.Equal(1u, await MessageCountAsync(ch, queue));
     }
 
@@ -362,6 +364,8 @@ public class PublishTests : LowLevelTest
         await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
         if (confirmMode)
             Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        while (await MessageCountAsync(ch, queue) < 1)
+            await Task.Delay(20, Ct);
         Assert.Equal(1u, await MessageCountAsync(ch, queue));
     }
 }

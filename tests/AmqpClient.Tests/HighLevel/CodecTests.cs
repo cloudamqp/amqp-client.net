@@ -136,9 +136,7 @@ public class CodecTests
         await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
 
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(dlq.Name))!.Value.GetProperty("messages_ready").GetInt32()
-                == 1,
+            async () => (await consumer.PassiveDeclareAsync(dlq.Name)).MessageCount == 1,
             "the dead-lettered message"
         );
         await Task.Delay(200, Wait.Ct);
@@ -277,8 +275,7 @@ public class CodecTests
         );
 
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty("messages").GetInt32() == 0,
+            async () => await Mgmt.QueueCountAsync(queue.Name, "messages") == 0,
             "the broker to drop the message"
         );
     }
@@ -310,9 +307,7 @@ public class CodecTests
         await queue.PublishAsync("two", cancellationToken: Wait.Ct);
 
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(dlq.Name))!.Value.GetProperty("messages_ready").GetInt32()
-                == 2,
+            async () => await Mgmt.QueueCountAsync(dlq.Name, "messages_ready") == 2,
             "two dead-lettered messages"
         );
         Assert.Equal(2, errors.Count);
