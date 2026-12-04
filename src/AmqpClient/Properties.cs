@@ -13,7 +13,10 @@ public sealed record Properties
     /// <summary>Encoding of the body, for example <c>gzip</c>.</summary>
     public string? ContentEncoding { get; set; }
 
-    /// <summary>Application headers.</summary>
+    /// <summary>
+    /// Application headers. The client does not decode received headers with tables and arrays
+    /// nested more than 32 levels deep; see <see cref="Message.PropertiesError"/>.
+    /// </summary>
     public IDictionary<string, object?>? Headers { get; set; }
 
     /// <summary>1 for transient, 2 for persistent.</summary>

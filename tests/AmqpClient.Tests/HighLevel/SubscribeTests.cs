@@ -306,6 +306,49 @@ public class SubscribeTests
     }
 
     [Fact]
+    public async Task Deeply_nested_headers_are_dead_lettered_and_reported_without_a_reconnect()
+    {
+        int connects = 0;
+        await using var client = await Clients.StartAsync(
+            options: CountConnects(() => Interlocked.Increment(ref connects))
+        );
+        var (queue, dlq) = await DeadLetteredQueueAsync(client);
+        var bodies = new ConcurrentQueue<string>();
+        var errors = new ConcurrentQueue<Exception>();
+        var good = Wait.Signal();
+        await queue.SubscribeAsync(
+            m =>
+            {
+                bodies.Enqueue(m.BodyString);
+                good.TrySetResult();
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            Wait.Ct
+        );
+
+        await RawPublisher.PublishAsync(
+            queue.Name,
+            RawPublisher.HeadersFlag,
+            RawPublisher.NestedHeaders(6000),
+            "bad"u8.ToArray(),
+            Wait.Ct
+        );
+        await queue.PublishAsync("good", cancellationToken: Wait.Ct);
+        await Wait.For(good.Task);
+
+        Assert.Equal(["good"], bodies);
+        Assert.IsType<MessageDecodeException>(Assert.Single(errors));
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(dlq.Name))!.Value.GetProperty("messages_ready").GetInt32()
+                == 1,
+            "the dead-lettered message"
+        );
+        Assert.Equal(1, Volatile.Read(ref connects));
+    }
+
+    [Fact]
     public async Task CancelAsync_waits_for_the_running_handler_and_requeues_the_rest()
     {
         await using var client = await Clients.StartAsync();

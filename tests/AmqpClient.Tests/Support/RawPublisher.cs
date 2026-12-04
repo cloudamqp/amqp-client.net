@@ -26,6 +26,18 @@ internal static class RawPublisher
     ];
 
     /// <summary>
+    /// A header table with 1 key, whose value is arrays nested <paramref name="depth"/> levels
+    /// deep.
+    /// </summary>
+    public static byte[] NestedHeaders(int depth)
+    {
+        var table = new List<byte>([.. U32((uint)(2 + 5 * depth)), .. ShortString("a")]);
+        for (int level = depth; level >= 1; level--)
+            table.AddRange([(byte)'A', .. U32((uint)(5 * (level - 1)))]);
+        return [.. table];
+    }
+
+    /// <summary>
     /// Publishes one message to <paramref name="queue"/> through the default exchange, on its own
     /// connection. Returns when the broker has closed that connection, so the message is routed.
     /// </summary>

@@ -11,6 +11,9 @@ namespace CloudAMQP.Amqp.Protocol;
 /// </summary>
 internal static class FieldTable
 {
+    /// <summary>How many tables and arrays deep a value in a decoded table can be nested.</summary>
+    private const int MaxDepth = 32;
+
     /// <summary>Encoded size of the table, including the 4-byte length prefix.</summary>
     public static int Size(IReadOnlyDictionary<string, object?>? table)
     {
@@ -55,15 +58,18 @@ internal static class FieldTable
         return 4 + writer.Position;
     }
 
-    /// <summary>Reads table content, without the length prefix.</summary>
-    public static Dictionary<string, object?> Read(ReadOnlySpan<byte> content)
+    /// <summary>
+    /// Reads table content, without the length prefix. <paramref name="depth"/> is the number of
+    /// tables and arrays around this table.
+    /// </summary>
+    public static Dictionary<string, object?> Read(ReadOnlySpan<byte> content, int depth = 0)
     {
         var table = new Dictionary<string, object?>();
         var reader = new WireReader(content);
         while (reader.Remaining > 0)
         {
             string key = reader.ReadShortString();
-            table[key] = ReadValue(ref reader);
+            table[key] = ReadValue(ref reader, depth);
         }
         return table;
     }
@@ -209,7 +215,7 @@ internal static class FieldTable
         writer.WriteInt32((int)mantissa);
     }
 
-    private static object? ReadValue(ref WireReader reader)
+    private static object? ReadValue(ref WireReader reader, int depth)
     {
         byte type = reader.ReadUInt8();
         return type switch
@@ -227,8 +233,11 @@ internal static class FieldTable
             (byte)'d' => reader.ReadDouble(),
             (byte)'D' => ReadDecimal(ref reader),
             (byte)'T' => reader.ReadTimestamp(),
-            (byte)'F' => reader.ReadTable(),
-            (byte)'A' => ReadArray(ref reader),
+            (byte)'F' or (byte)'A' when depth == MaxDepth => throw new FormatException(
+                $"Field table values are nested more than {MaxDepth} levels deep"
+            ),
+            (byte)'F' => reader.ReadTable(depth + 1),
+            (byte)'A' => ReadArray(ref reader, depth + 1),
             (byte)'x' => reader.ReadLongBytes(),
             (byte)'V' => null,
             _ => throw new FormatException(
@@ -246,13 +255,13 @@ internal static class FieldTable
         return new decimal((int)(uint)Math.Abs((long)value), 0, 0, value < 0, scale);
     }
 
-    private static object?[] ReadArray(ref WireReader reader)
+    private static object?[] ReadArray(ref WireReader reader, int depth)
     {
         int length = checked((int)reader.ReadUInt32());
         var content = new WireReader(reader.ReadBytes(length));
         var values = new List<object?>();
         while (content.Remaining > 0)
-            values.Add(ReadValue(ref content));
+            values.Add(ReadValue(ref content, depth));
         return values.ToArray();
     }
 

@@ -293,6 +293,26 @@ public class ConsumeTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Deeply_nested_headers_from_another_publisher_arrive_as_PropertiesError()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+
+        await RawPublisher.PublishAsync(
+            queue,
+            RawPublisher.HeadersFlag,
+            RawPublisher.NestedHeaders(6000),
+            "x"u8.ToArray(),
+            Ct
+        );
+        Message msg = (await ch.BasicGetAsync(queue, noAck: true, Ct))!;
+
+        Assert.IsType<FormatException>(msg.PropertiesError?.InnerException);
+        Assert.Equal("x", msg.BodyString);
+        Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
+    }
+
+    [Fact]
     public async Task BasicRecoverAsync_redelivers_unacked_messages()
     {
         AmqpChannel ch = await OpenChannelAsync();

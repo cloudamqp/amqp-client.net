@@ -97,10 +97,10 @@ internal ref struct WireReader
         return ReadBytes(length).ToArray();
     }
 
-    public System.Collections.Generic.Dictionary<string, object?> ReadTable()
+    public System.Collections.Generic.Dictionary<string, object?> ReadTable(int depth = 0)
     {
         int length = checked((int)ReadUInt32());
-        var table = FieldTable.Read(_buffer.Slice(_position, length));
+        var table = FieldTable.Read(_buffer.Slice(_position, length), depth);
         _position += length;
         return table;
     }

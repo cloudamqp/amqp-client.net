@@ -50,10 +50,10 @@ public sealed class Message
     public Properties Properties { get; }
 
     /// <summary>
-    /// Set if the client could not decode the properties, for example because of an unknown header
-    /// type. <see cref="Properties"/> is then empty and the body is as the broker sent it.
-    /// <see cref="AmqpClient"/> rejects such a message without requeue and does not give it to the
-    /// handler.
+    /// Set if the client could not decode the properties, for example because the headers are
+    /// nested too deep. <see cref="Properties"/> is then empty and the body is as the broker sent
+    /// it. <see cref="AmqpClient"/> rejects such a message without requeue and does not give it to
+    /// the handler.
     /// </summary>
     public MessageDecodeException? PropertiesError { get; internal init; }
 

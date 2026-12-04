@@ -1,4 +1,5 @@
 using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -130,6 +131,36 @@ public class FieldTableTests
         Assert.Equal(1, Assert.IsType<Dictionary<string, object?>>(list[4])["a"]);
         Assert.Equal(new object?[] { 1, 2 }, decoded["ints"]);
         Assert.Empty(Assert.IsType<object?[]>(decoded["empty"]));
+    }
+
+    [Fact]
+    public void Arrays_nested_32_levels_deep_decode()
+    {
+        object? value = FieldTable.Read(RawPublisher.NestedHeaders(32).AsSpan(4))["a"];
+        for (int level = 1; level < 32; level++)
+            value = Assert.Single(Assert.IsType<object?[]>(value));
+        Assert.Empty(Assert.IsType<object?[]>(value));
+    }
+
+    [Theory]
+    [InlineData(33)]
+    [InlineData(6000)]
+    public void Arrays_nested_more_than_32_levels_deep_throw_format_exception(int depth)
+    {
+        byte[] table = RawPublisher.NestedHeaders(depth);
+        Assert.Throws<FormatException>(() => FieldTable.Read(table.AsSpan(4)));
+    }
+
+    [Fact]
+    public void Tables_nested_more_than_32_levels_deep_throw_format_exception()
+    {
+        var table = new Dictionary<string, object?>();
+        for (int level = 1; level < 32; level++)
+            table = new Dictionary<string, object?> { ["t"] = table };
+        Assert.NotNull(RoundTrip(table));
+        Assert.Throws<FormatException>(() =>
+            RoundTrip(new Dictionary<string, object?> { ["t"] = table })
+        );
     }
 
     [Fact]
