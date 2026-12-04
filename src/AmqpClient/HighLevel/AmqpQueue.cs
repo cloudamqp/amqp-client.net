@@ -13,7 +13,6 @@ public sealed class AmqpQueue
 {
     private readonly bool _durable;
     private readonly bool _exclusive;
-    private readonly bool _autoDelete;
     private readonly IReadOnlyDictionary<string, object?>? _arguments;
     private volatile string _name;
 
@@ -26,7 +25,7 @@ public sealed class AmqpQueue
         // Server-named queues are temporary by default; named queues survive restarts.
         _durable = options.Durable ?? !serverNamed;
         _exclusive = options.Exclusive ?? serverNamed;
-        _autoDelete = options.AutoDelete ?? serverNamed;
+        AutoDelete = options.AutoDelete ?? serverNamed;
         _arguments = options.Arguments;
     }
 
@@ -41,7 +40,7 @@ public sealed class AmqpQueue
 
     internal string RequestedName { get; }
 
-    internal bool AutoDelete => _autoDelete;
+    internal bool AutoDelete { get; }
 
     internal async Task DeclareAsync(AmqpChannel channel, CancellationToken cancellationToken)
     {
@@ -50,7 +49,7 @@ public sealed class AmqpQueue
                 RequestedName,
                 _durable,
                 _exclusive,
-                _autoDelete,
+                AutoDelete,
                 arguments: _arguments,
                 cancellationToken: cancellationToken
             )
