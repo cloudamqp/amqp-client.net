@@ -426,6 +426,35 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_throwing_cancellation_callback_does_not_break_the_give_up()
+    {
+        await using var proxy = new TcpProxy();
+        var failed = Wait.Signal();
+        var (client, _) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { MaxRetries = 1, OnFailed = _ => failed.TrySetResult() }
+        );
+        await using var __ = client;
+        var queue = await client.TempQueueAsync();
+        var subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+        using var failing = client.StoppingToken.Register(() =>
+            throw new InvalidOperationException("boom")
+        );
+
+        proxy.Down = true;
+        proxy.Cut();
+
+        await Wait.For(failed.Task);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Wait.For(subscription.Completion)
+        );
+        await Wait.For(client.StopAsync());
+    }
+
+    [Fact]
     public async Task StopAsync_after_giving_up_waits_for_OnFailed()
     {
         await using var proxy = new TcpProxy();

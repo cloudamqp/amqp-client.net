@@ -53,4 +53,7 @@ internal static partial class Log
         "Handlers still running after {Timeout}; closing the connection under them"
     )]
     public static partial void StopTimedOut(ILogger logger, TimeSpan timeout);
+
+    [LoggerMessage(13, LogLevel.Error, "A callback on the client's cancellation token failed")]
+    public static partial void CancelCallbackFailed(ILogger logger, Exception error);
 }

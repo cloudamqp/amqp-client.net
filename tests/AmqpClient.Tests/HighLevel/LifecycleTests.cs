@@ -397,7 +397,22 @@ public class LifecycleTests
 
         Assert.IsType<AggregateException>(failure);
         Assert.Same(failure, await Wait.For(seen.Task));
-        await client.Connection!.CloseAsync();
+    }
+
+    [Fact]
+    public async Task StopAsync_closes_the_connection_when_a_cancellation_callback_throws()
+    {
+        var client = await Clients.StartAsync();
+        using var failing = client.StoppingToken.Register(() =>
+            throw new InvalidOperationException("boom")
+        );
+
+        var failure = await Record.ExceptionAsync(() => Wait.For(client.StopAsync()));
+
+        Assert.IsType<InvalidOperationException>(
+            Assert.Single(Assert.IsType<AggregateException>(failure).InnerExceptions)
+        );
+        Assert.False(client.IsConnected);
     }
 
     [Fact]

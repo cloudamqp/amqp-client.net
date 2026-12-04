@@ -141,7 +141,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
         {
             Log.StopTimedOut(_logger, _options.StopTimeout);
         }
-        await _stopping.CancelAsync().ConfigureAwait(false);
+        // WhenAny ignores the failure of a callback on the token, which is thrown after the cleanup
+        Task cancelled = _stopping.CancelAsync();
+        await Task.WhenAny(cancelled).ConfigureAwait(false);
         // Inside OnConnected, start or the supervisor waits on this call, so waiting back deadlocks
         bool inCallback = InOnConnected.Value;
         Task? start;
@@ -161,6 +163,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         // A reconnect that was past its last cancellation check has set its session only now
         if (_session is { } late && late != session)
             await late.Connection.CloseAsync().ConfigureAwait(false);
+        await cancelled.ConfigureAwait(false);
     }
 
     private static readonly AsyncLocal<bool> InOnConnected = new();
@@ -287,7 +290,14 @@ public sealed partial class AmqpClient : IAsyncDisposable
                     );
                     Volatile.Write(ref _stopReason, gaveUp);
                     _ready.TrySetException(gaveUp);
-                    await _stopping.CancelAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await _stopping.CancelAsync().ConfigureAwait(false);
+                    }
+                    catch (AggregateException failure)
+                    {
+                        Log.CancelCallbackFailed(_logger, failure);
+                    }
                     foreach (Subscription subscription in Topology.Subscriptions())
                         subscription.Stop(gaveUp);
                     try
