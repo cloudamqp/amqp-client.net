@@ -368,18 +368,35 @@ public sealed partial class AmqpConnection
 
     private async Task HandshakeAsync(CancellationToken cancellationToken)
     {
-        await _stream.WriteAsync(ProtocolHeader.ToArray(), cancellationToken).ConfigureAwait(false);
-        byte[] start = await ReadHandshakeMethodAsync(Method.ConnectionStart, cancellationToken)
-            .ConfigureAwait(false);
-        ServerProperties = ParseStart(start);
-        await WriteHandshakeAsync(BuildStartOk(), cancellationToken).ConfigureAwait(false);
+        uint expected = Method.ConnectionStart;
+        try
+        {
+            await _stream
+                .WriteAsync(ProtocolHeader.ToArray(), cancellationToken)
+                .ConfigureAwait(false);
+            byte[] start = await ReadHandshakeMethodAsync(expected, cancellationToken)
+                .ConfigureAwait(false);
+            ServerProperties = ParseStart(start);
+            expected = Method.ConnectionTune;
+            await WriteHandshakeAsync(BuildStartOk(), cancellationToken).ConfigureAwait(false);
 
-        byte[] tune = await ReadHandshakeMethodAsync(Method.ConnectionTune, cancellationToken)
-            .ConfigureAwait(false);
-        Negotiate(tune);
-        await WriteHandshakeAsync(BuildTuneOkAndOpen(), cancellationToken).ConfigureAwait(false);
-        await ReadHandshakeMethodAsync(Method.ConnectionOpenOk, cancellationToken)
-            .ConfigureAwait(false);
+            byte[] tune = await ReadHandshakeMethodAsync(expected, cancellationToken)
+                .ConfigureAwait(false);
+            Negotiate(tune);
+            expected = Method.ConnectionOpenOk;
+            await WriteHandshakeAsync(BuildTuneOkAndOpen(), cancellationToken)
+                .ConfigureAwait(false);
+            await ReadHandshakeMethodAsync(expected, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException e)
+        {
+            throw new ConnectionClosedException(
+                "Broker closed the connection during the handshake "
+                    + $"(expected {Method.Name(expected)}). "
+                    + "Wrong vhost, bad credentials, TLS mismatch or frame_max too low?",
+                e
+            );
+        }
         _channels = new AmqpChannel?[ChannelMax + 1];
     }
 
@@ -433,11 +450,7 @@ public sealed partial class AmqpConnection
             }
             _reader.AdvanceTo(buffer.Start, buffer.End);
             if (result.IsCompleted)
-                throw new ConnectionClosedException(
-                    "Broker closed the connection during the handshake "
-                        + $"(expected {Method.Name(expected)}). "
-                        + "Wrong vhost, bad credentials or TLS mismatch?"
-                );
+                throw new EndOfStreamException();
         }
     }
 

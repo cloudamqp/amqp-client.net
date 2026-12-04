@@ -1,4 +1,8 @@
+using System.Buffers;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -168,6 +172,105 @@ public class FailureTests : LowLevelTest
         );
 
         Assert.Equal(1, proxy.Accepted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Peer_closing_after_the_protocol_header_fails_with_ConnectionClosedException(
+        bool reset
+    )
+    {
+        (int port, Task peer) = DroppingPeer(reset, stream =>
+            stream.ReadExactlyAsync(new byte[8], Ct).AsTask()
+        );
+
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync($"amqp://127.0.0.1:{port}/", Ct)
+        );
+
+        Assert.Contains($"expected {Method.Name(Method.ConnectionStart)}", e.Message);
+        Assert.Equal(reset, e.InnerException?.InnerException is SocketException);
+        await peer;
+    }
+
+    [Fact]
+    public async Task Reset_while_the_client_writes_start_ok_fails_with_ConnectionClosedException()
+    {
+        var start = new ArrayBufferWriter<byte>();
+        var w = new WireWriter(FrameWriter.BeginMethod(start, 0, Method.ConnectionStart, 24));
+        w.WriteUInt8(0);
+        w.WriteUInt8(9);
+        w.WriteTable(new Dictionary<string, object?>());
+        w.WriteLongString("PLAIN");
+        w.WriteLongString("en_US");
+        FrameWriter.Finish(start, 24);
+        (int port, Task peer) = DroppingPeer(reset: true, async stream =>
+        {
+            await stream.ReadExactlyAsync(new byte[8], Ct);
+            await stream.WriteAsync(start.WrittenMemory, Ct);
+            await stream.ReadExactlyAsync(new byte[1], Ct);
+        });
+        // A start-ok larger than the socket buffers: the client is still writing when the RST comes
+        ConnectionOptions options = ConnectionOptions.Parse($"amqp://127.0.0.1:{port}/") with
+        {
+            Password = new string('x', 16 * 1024 * 1024),
+        };
+
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync(options, Ct)
+        );
+
+        Assert.Contains($"expected {Method.Name(Method.ConnectionTune)}", e.Message);
+        Assert.IsType<IOException>(e.InnerException);
+        await peer;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Peer_closing_in_the_TLS_handshake_fails_with_ConnectionClosedException(
+        bool reset
+    )
+    {
+        (int port, Task peer) = DroppingPeer(reset, async stream =>
+        {
+            byte[] recordHeader = new byte[5];
+            await stream.ReadExactlyAsync(recordHeader, Ct);
+            await stream.ReadExactlyAsync(new byte[recordHeader[3] << 8 | recordHeader[4]], Ct);
+        });
+
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            AmqpConnection.ConnectAsync($"amqps://127.0.0.1:{port}/", Ct)
+        );
+
+        Assert.Contains("TLS handshake", e.Message);
+        Assert.IsType<IOException>(e.InnerException);
+        await peer;
+    }
+
+    /// <summary>
+    /// A peer that accepts 1 connection, runs <paramref name="serve"/> and closes the socket: with
+    /// an RST if <paramref name="reset"/> is true, else with a FIN.
+    /// </summary>
+    private (int Port, Task Served) DroppingPeer(bool reset, Func<NetworkStream, Task> serve)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        Task served = Task.Run(
+            async () =>
+            {
+                using (listener)
+                using (TcpClient client = await listener.AcceptTcpClientAsync(Ct))
+                {
+                    await serve(client.GetStream());
+                    if (reset)
+                        client.LingerState = new LingerOption(true, 0);
+                }
+            },
+            Ct
+        );
+        return (((IPEndPoint)listener.LocalEndpoint).Port, served);
     }
 
     [Fact]
