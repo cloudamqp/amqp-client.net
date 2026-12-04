@@ -23,7 +23,7 @@ internal static class FrameReader
         Span<byte> header = stackalloc byte[FrameType.HeaderSize];
         buffer.Slice(0, FrameType.HeaderSize).CopyTo(header);
         uint size = BinaryPrimitives.ReadUInt32BigEndian(header[3..]);
-        if (frameMax > 0 && size + FrameType.Overhead > frameMax)
+        if (frameMax > 0 && (long)size + FrameType.Overhead > frameMax)
             throw new AmqpProtocolException($"Frame size {size} exceeds frame_max {frameMax}");
         long total = FrameType.Overhead + (long)size;
         if (buffer.Length < total) return false;

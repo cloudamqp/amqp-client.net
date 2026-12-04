@@ -122,10 +122,11 @@ internal static class FieldTable
         decimal.GetBits(value, bits);
         byte scale = (byte)((bits[3] >> 16) & 0xFF);
         bool negative = bits[3] < 0;
-        if (bits[1] != 0 || bits[2] != 0 || bits[0] < 0)
+        long mantissa = negative ? -(long)(uint)bits[0] : (uint)bits[0];
+        if (bits[1] != 0 || bits[2] != 0 || mantissa is < int.MinValue or > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(value), value, "Decimal does not fit AMQP decimal");
         writer.WriteUInt8(scale);
-        writer.WriteInt32(negative ? -bits[0] : bits[0]);
+        writer.WriteInt32((int)mantissa);
     }
 
     private static object? ReadValue(ref WireReader reader)
