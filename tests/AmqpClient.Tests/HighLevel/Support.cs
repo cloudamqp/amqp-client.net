@@ -105,7 +105,10 @@ internal static class Mgmt
     {
         var http = new HttpClient
         {
-            BaseAddress = new Uri("http://localhost:15672/api/"),
+            BaseAddress = new Uri(
+                (Environment.GetEnvironmentVariable("AMQP_MGMT_URL") ?? "http://localhost:15672/")
+                    + "api/"
+            ),
             Timeout = TimeSpan.FromSeconds(10),
         };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
