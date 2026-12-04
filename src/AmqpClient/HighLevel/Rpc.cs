@@ -134,8 +134,9 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Serves RPC requests on <paramref name="queue"/>, which is declared first. The handler's
-    /// return value is sent to the caller with the request's content type. If the handler throws,
-    /// the request is rejected without requeue and the caller times out.
+    /// return value is sent to the caller. Its content type is chosen as for a published message,
+    /// not copied from the request. If the handler throws, the request is rejected without requeue
+    /// and the caller times out.
     /// </summary>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,
@@ -160,7 +161,6 @@ public sealed partial class AmqpClient
                     var props = new Properties
                     {
                         CorrelationId = message.Properties.CorrelationId,
-                        ContentType = message.Properties.ContentType,
                         DeliveryMode = 1,
                     };
                     await PublishAndForgetAsync(response, "", replyTo, props, StoppingToken)

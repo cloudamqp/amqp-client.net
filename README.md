@@ -119,7 +119,9 @@ var codecs = new MessageCodecs()
 await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
 ```
 
-Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The client does not encrypt a message if one of these values contains a newline. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+
+Add the encryption after the compression, because ciphertext does not compress. A transform that you add after the encryption must not change the authenticated values. If it does, for example a `GzipTransform` with `CompressAll` that sets the content encoding, the publish fails with `InvalidOperationException`.
 
 To rotate keys, use a `StaticKeyRing` or your own `IEncryptionKeyProvider`, for example a key management service:
 

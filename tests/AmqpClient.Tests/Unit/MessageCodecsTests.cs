@@ -176,6 +176,28 @@ public class MessageCodecsTests
     }
 
     [Fact]
+    public async Task A_transform_after_encryption_may_change_other_properties()
+    {
+        var calls = new List<string>();
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", new byte[32]))
+            .AddTransform(new RecordingTransform("a", calls));
+        var p = new Properties();
+        var ct = TestContext.Current.CancellationToken;
+
+        ReadOnlyMemory<byte> encoded = await codecs.EncodeAsync(
+            "x"u8.ToArray(),
+            new MessageContext(p, "ex", "rk"),
+            ct
+        );
+        Assert.Equal("a", p.Type);
+
+        Message message = Delivered(p, encoded);
+        await codecs.DecodeAsync(message, ct);
+        Assert.Equal("x", message.BodyString);
+    }
+
+    [Fact]
     public async Task Decode_without_transforms_keeps_the_body_and_sets_codecs()
     {
         var codecs = new MessageCodecs { DefaultContentType = "text/plain" };

@@ -35,6 +35,54 @@ public class RpcTests
     }
 
     [Fact]
+    public async Task A_reply_to_a_string_request_parses_as_the_response_type()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-types");
+        await using var server = await Clients.StartAsync();
+        await server.RpcServerAsync<string, int>(
+            queue,
+            s => Task.FromResult(s!.Length),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Message reply = await client.RpcCallAsync(
+            queue,
+            "four",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal(4, reply.Parse<int>());
+        Assert.Equal("application/json", reply.Properties.ContentType);
+    }
+
+    [Fact]
+    public async Task A_string_reply_to_an_object_request_is_text_plain()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-text");
+        await using var server = await Clients.StartAsync();
+        await server.RpcServerAsync<Request, string>(
+            queue,
+            r => Task.FromResult($"got {r!.Value}"),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Message reply = await client.RpcCallAsync(
+            queue,
+            new Request(21),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal("got 21", reply.Parse<string>());
+        Assert.Equal("text/plain", reply.Properties.ContentType);
+    }
+
+    [Fact]
     public async Task Concurrent_calls_each_get_their_own_reply()
     {
         await using var names = new Names();
