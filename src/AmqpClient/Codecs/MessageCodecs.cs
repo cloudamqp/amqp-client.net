@@ -193,7 +193,11 @@ public sealed class MessageCodecs
                     .DecodeAsync(body, context, cancellationToken)
                     .ConfigureAwait(false);
         }
-        catch (Exception e) when (e is not (OperationCanceledException or MessageDecodeException))
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e) when (e is not MessageDecodeException)
         {
             throw new MessageDecodeException(
                 $"Could not decode message {message.DeliveryTag} "

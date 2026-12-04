@@ -137,7 +137,7 @@ public sealed partial class AmqpClient
     /// Serves RPC requests on <paramref name="queue"/>, which is declared first. The handler's
     /// return value is sent to the caller. Its content type is chosen as for a published message,
     /// not copied from the request. If the handler throws, the request is rejected without requeue
-    /// and the caller times out.
+    /// and the caller times out: <see cref="SubscribeOptions.RequeueOnReject"/> is not used.
     /// </summary>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,
@@ -150,7 +150,7 @@ public sealed partial class AmqpClient
         ArgumentNullException.ThrowIfNull(handler);
         AmqpQueue q = await QueueAsync(queue, queueOptions, cancellationToken)
             .ConfigureAwait(false);
-        options ??= new SubscribeOptions { RequeueOnReject = false };
+        options = (options ?? new SubscribeOptions()) with { RequeueOnReject = false };
         return await SubscribeCoreAsync(
                 q,
                 async message =>

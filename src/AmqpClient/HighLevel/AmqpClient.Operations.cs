@@ -223,8 +223,10 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Consumes from <paramref name="queue"/> with <paramref name="handler"/>. Messages are
     /// decrypted and decompressed before the handler runs. A message is acked when the handler
-    /// returns, and rejected (requeued by default) when it throws. Messages that can't be decoded
-    /// are rejected without requeue.
+    /// returns, and rejected when it throws: requeued on a first delivery, dead-lettered or dropped
+    /// if <see cref="Message.Redelivered"/> is set (see
+    /// <see cref="SubscribeOptions.RequeueOnReject"/>). Messages that can't be decoded are rejected
+    /// without requeue.
     /// </summary>
     public Task<Subscription> SubscribeAsync(
         string queue,
@@ -302,10 +304,13 @@ public sealed partial class AmqpClient
         {
             await Codecs.DecodeAsync(message, cancellationToken).ConfigureAwait(false);
         }
-        catch (MessageDecodeException)
+        catch (Exception e) when (e is MessageDecodeException or OperationCanceledException)
         {
-            // Retrying won't help, so drop or dead-letter it, like a subscription does
-            await message.RejectAsync(requeue: false, CancellationToken.None).ConfigureAwait(false);
+            // Retrying a decode won't help, so drop or dead-letter it, like a subscription does.
+            // A cancelled get puts the message back.
+            await message
+                .RejectAsync(requeue: e is OperationCanceledException, CancellationToken.None)
+                .ConfigureAwait(false);
             throw;
         }
         return message;

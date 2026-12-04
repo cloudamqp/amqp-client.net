@@ -179,8 +179,10 @@ public class RpcTests
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task A_throwing_server_handler_makes_the_caller_time_out()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_throwing_server_handler_makes_the_caller_time_out(bool withOptions)
     {
         await using var names = new Names();
         string queue = names.Queue("rpc-throws");
@@ -193,6 +195,7 @@ public class RpcTests
                 Interlocked.Increment(ref calls);
                 throw new InvalidOperationException("handler failed");
             },
+            withOptions ? new SubscribeOptions() : null,
             cancellationToken: Wait.Ct
         );
         await using var client = await Clients.StartAsync();

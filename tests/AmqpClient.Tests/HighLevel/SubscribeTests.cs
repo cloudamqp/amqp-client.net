@@ -88,6 +88,56 @@ public class SubscribeTests
     }
 
     [Fact]
+    public async Task A_handler_that_keeps_throwing_gets_the_message_twice_before_the_dead_letter()
+    {
+        await using var client = await Clients.StartAsync();
+        var (queue, dlq) = await DeadLetteredQueueAsync(client);
+        var seen = new ConcurrentQueue<bool>();
+        await queue.SubscribeAsync(
+            m =>
+            {
+                seen.Enqueue(m.Redelivered);
+                throw new InvalidOperationException("poison");
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("poison", cancellationToken: Wait.Ct);
+
+        Assert.Equal("poison", (await GetEventuallyAsync(dlq)).BodyString);
+        Assert.Equal([false, true], seen.ToArray());
+    }
+
+    [Fact]
+    public async Task A_Parse_failure_in_the_handler_dead_letters_the_message_without_requeue()
+    {
+        await using var client = await Clients.StartAsync();
+        var (queue, dlq) = await DeadLetteredQueueAsync(client);
+        int calls = 0;
+        var errors = new ConcurrentQueue<Exception>();
+        await queue.SubscribeAsync(
+            m =>
+            {
+                Interlocked.Increment(ref calls);
+                m.Parse<Order>();
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            Wait.Ct
+        );
+
+        await queue.PublishAsync(
+            "{not json"u8.ToArray(),
+            new Properties { ContentType = "application/json" },
+            Wait.Ct
+        );
+
+        Assert.Equal("{not json", (await GetEventuallyAsync(dlq)).BodyString);
+        Assert.Equal(1, Volatile.Read(ref calls));
+        Assert.IsType<MessageDecodeException>(Assert.Single(errors));
+    }
+
+    [Fact]
     public async Task RequeueOnReject_false_dead_letters_a_failed_message()
     {
         await using var client = await Clients.StartAsync();
