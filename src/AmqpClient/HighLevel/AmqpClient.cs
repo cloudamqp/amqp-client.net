@@ -124,7 +124,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
             // Task.Run, so that no part of the stop runs under the lock
             stop = _stop ??= Task.Run(StopCoreAsync);
         }
-        return running && !stop.IsCompleted && (Worker.Value is not null || InOnConnected.Value)
+        return running && !stop.IsCompleted && (Worker.Value is not null || _inCallback.Value)
             ? Task.CompletedTask
             : stop;
     }
@@ -146,7 +146,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         await Task.WhenAny(cancelled).ConfigureAwait(false);
         // Inside OnConnected or OnFailed, start or the supervisor waits on this call, so waiting
         // back deadlocks
-        bool inCallback = InOnConnected.Value;
+        bool inCallback = _inCallback.Value;
         Task? start;
         lock (_lock)
             start = _start;
@@ -167,7 +167,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         await cancelled.ConfigureAwait(false);
     }
 
-    private static readonly AsyncLocal<bool> InOnConnected = new();
+    private readonly AsyncLocal<bool> _inCallback = new();
 
     /// <summary>
     /// Stops the client like <see cref="StopAsync"/> and releases its resources when the stop is
@@ -220,7 +220,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     {
         if (_options.OnConnected is not { } onConnected)
             return;
-        InOnConnected.Value = true;
+        _inCallback.Value = true;
         try
         {
             await onConnected(this).ConfigureAwait(false);
@@ -301,7 +301,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
                     }
                     foreach (Subscription subscription in Topology.Subscriptions())
                         subscription.Stop(gaveUp);
-                    InOnConnected.Value = true;
+                    _inCallback.Value = true;
                     try
                     {
                         _options.OnFailed?.Invoke(e);
