@@ -54,7 +54,7 @@ public sealed class Message
     public uint MessageCount { get; internal init; }
 
     /// <summary>True if the consumer uses no-ack mode; ack, nack and reject then do nothing.</summary>
-    public bool NoAck { get; internal init; }
+    public bool NoAck { get; internal set; }
 
     internal MessageCodecs? Codecs { get; set; }
 

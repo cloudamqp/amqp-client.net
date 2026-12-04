@@ -38,7 +38,7 @@ internal sealed class ConfirmTracker
     {
         lock (_lock)
         {
-            if (_closed is not null) throw AmqpConnection.Closed(_closed);
+            if (_closed is not null) throw AmqpChannel.ClosedError(_closed);
             ulong seq = _nextSeq++;
             _pending[seq] = waiter;
             return seq;
@@ -82,7 +82,7 @@ internal sealed class ConfirmTracker
     {
         lock (_lock)
         {
-            if (_closed is not null) throw AmqpConnection.Closed(_closed);
+            if (_closed is not null) throw AmqpChannel.ClosedError(_closed);
             ulong upTo = _nextSeq - 1;
             var barrier = new Barrier(_lastBarrierUpTo, upTo, RentWaiter());
             _lastBarrierUpTo = upTo;
@@ -111,8 +111,8 @@ internal sealed class ConfirmTracker
         {
             if (_closed is not null) return;
             _closed = reason;
-            foreach (ConfirmWaiter? waiter in _pending.Values) waiter?.SetException(AmqpConnection.Closed(reason));
-            foreach (Barrier barrier in _barriers) barrier.Waiter.SetException(AmqpConnection.Closed(reason));
+            foreach (ConfirmWaiter? waiter in _pending.Values) waiter?.SetException(AmqpChannel.ClosedError(reason));
+            foreach (Barrier barrier in _barriers) barrier.Waiter.SetException(AmqpChannel.ClosedError(reason));
             _pending.Clear();
             _barriers.Clear();
         }

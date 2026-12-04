@@ -1,0 +1,152 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.HighLevel;
+
+internal sealed record Order(int OrderId, string CustomerName);
+
+internal static class Wait
+{
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    public static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public static Task<T> For<T>(Task<T> task) => task.WaitAsync(Timeout, Ct);
+
+    public static Task For(Task task) => task.WaitAsync(Timeout, Ct);
+
+    public static async Task UntilAsync(Func<bool> condition, string what)
+    {
+        DateTime deadline = DateTime.UtcNow + Timeout;
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"Timed out waiting for {what}");
+            await Task.Delay(20, Ct);
+        }
+    }
+
+    public static async Task UntilAsync(Func<Task<bool>> condition, string what)
+    {
+        DateTime deadline = DateTime.UtcNow + Timeout;
+        while (!await condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"Timed out waiting for {what}");
+            await Task.Delay(50, Ct);
+        }
+    }
+
+    public static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public static TaskCompletionSource<T> Signal<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+internal static class Clients
+{
+    public static async Task<AmqpClient> StartAsync(string? uri = null, ClientOptions? options = null)
+    {
+        var client = new AmqpClient(uri ?? Broker.Uri, options);
+        await client.StartAsync(Wait.Ct);
+        return client;
+    }
+
+    /// <summary>A server-named queue that outlives its consumers, unlike the auto-delete default.</summary>
+    public static Task<AmqpQueue> TempQueueAsync(
+        this AmqpClient client, IReadOnlyDictionary<string, object?>? arguments = null) =>
+        client.QueueAsync("", new QueueOptions { AutoDelete = false, Arguments = arguments }, Wait.Ct);
+
+    public static ClientOptions Fast(ClientOptions? options = null) =>
+        (options ?? new ClientOptions()) with
+        {
+            ReconnectDelay = TimeSpan.FromMilliseconds(50),
+            MaxReconnectDelay = TimeSpan.FromMilliseconds(500),
+        };
+
+    public static MessageCodecs Encrypted(byte keyByte, string keyId = "k1", bool requireEncryption = true) =>
+        new MessageCodecs().AddTransform(new AesGcmEncryption(new StaticKeyRing(keyId, Key(keyByte)))
+        {
+            RequireEncryption = requireEncryption,
+        });
+
+    public static byte[] Key(byte value) => Enumerable.Repeat(value, 32).ToArray();
+}
+
+/// <summary>The management HTTP API, to inspect and change broker state behind the client's back.</summary>
+internal static class Mgmt
+{
+    private static readonly HttpClient Http = CreateHttp();
+
+    private static HttpClient CreateHttp()
+    {
+        var http = new HttpClient { BaseAddress = new Uri("http://localhost:15672/api/"), Timeout = TimeSpan.FromSeconds(10) };
+        http.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Basic", Convert.ToBase64String("guest:guest"u8.ToArray()));
+        return http;
+    }
+
+    private static string Path(string kind, string name) => $"{kind}/%2F/{Uri.EscapeDataString(name)}";
+
+    public static Task<JsonElement?> QueueAsync(string name) => GetAsync(Path("queues", name));
+
+    public static Task<JsonElement?> ExchangeAsync(string name) => GetAsync(Path("exchanges", name));
+
+    public static async Task<JsonElement[]> QueueBindingsAsync(string queue) =>
+        (await GetAsync(Path("queues", queue) + "/bindings"))?.EnumerateArray().ToArray() ?? [];
+
+    public static async Task<JsonElement[]> ExchangeSourceBindingsAsync(string exchange) =>
+        (await GetAsync(Path("exchanges", exchange) + "/bindings/source"))?.EnumerateArray().ToArray() ?? [];
+
+    public static Task DeleteQueueAsync(string name) => DeleteAsync(Path("queues", name));
+
+    public static Task DeleteExchangeAsync(string name) => DeleteAsync(Path("exchanges", name));
+
+    private static async Task<JsonElement?> GetAsync(string path)
+    {
+        using HttpResponseMessage response = await Http.GetAsync(path, CancellationToken.None);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        string json = await response.Content.ReadAsStringAsync(CancellationToken.None);
+        return JsonDocument.Parse(json).RootElement.Clone();
+    }
+
+    private static async Task DeleteAsync(string path)
+    {
+        using HttpResponseMessage response = await Http.DeleteAsync(path, CancellationToken.None);
+        if (response.StatusCode != HttpStatusCode.NotFound) response.EnsureSuccessStatusCode();
+    }
+}
+
+/// <summary>Unique queue and exchange names, deleted from the broker on dispose.</summary>
+internal sealed class Names : IAsyncDisposable
+{
+    private readonly List<string> _queues = [];
+    private readonly List<string> _exchanges = [];
+
+    public string Queue(string prefix)
+    {
+        string name = Broker.Name(prefix);
+        _queues.Add(name);
+        return name;
+    }
+
+    public string Exchange(string prefix)
+    {
+        string name = Broker.Name(prefix);
+        _exchanges.Add(name);
+        return name;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (string q in _queues) await Mgmt.DeleteQueueAsync(q);
+        foreach (string x in _exchanges) await Mgmt.DeleteExchangeAsync(x);
+    }
+}
+
+internal static class Bytes
+{
+    public static bool Contains(ReadOnlyMemory<byte> haystack, string needle) =>
+        haystack.Span.IndexOf(Encoding.UTF8.GetBytes(needle)) >= 0;
+}
