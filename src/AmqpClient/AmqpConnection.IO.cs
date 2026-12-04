@@ -253,6 +253,7 @@ public sealed partial class AmqpConnection
     {
         long intervalMs = Heartbeat * 1000L;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(intervalMs / 2));
+        Task heartbeat = Task.CompletedTask;
         try
         {
             while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false))
@@ -264,12 +265,28 @@ public sealed partial class AmqpConnection
                         $"No data from {_options.Host} for {2 * Heartbeat}s (missed heartbeats)"));
                     return;
                 }
-                if (now - Volatile.Read(ref _lastWriteTicks) >= intervalMs / 2)
-                {
-                    await WriteAsync(0, static (output, _) => FrameWriter.WriteHeartbeat(output),
-                        _shutdown.Token).ConfigureAwait(false);
-                }
+                // Not awaited: a publisher blocked on backpressure holds the write lock, and the
+                // dead-peer check above must keep running.
+                if (heartbeat.IsCompleted && now - Volatile.Read(ref _lastWriteTicks) >= intervalMs / 2)
+                    heartbeat = SendHeartbeatAsync();
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // The connection is closed; Shutdown already recorded why.
+        }
+        finally
+        {
+            await heartbeat.ConfigureAwait(false);
+        }
+    }
+
+    private async Task SendHeartbeatAsync()
+    {
+        try
+        {
+            await WriteAsync(0, static (output, _) => FrameWriter.WriteHeartbeat(output), _shutdown.Token)
+                .ConfigureAwait(false);
         }
         catch (Exception e) when (e is OperationCanceledException or AmqpException)
         {

@@ -53,7 +53,7 @@ public sealed class Message
     /// <summary>For basic.get: number of messages left in the queue.</summary>
     public uint MessageCount { get; internal init; }
 
-    /// <summary>True if the consumer uses no-ack mode; ack, nack and reject then do nothing.</summary>
+    /// <summary>True if delivered in no-ack mode (consumer or basic.get); ack, nack and reject then do nothing.</summary>
     public bool NoAck { get; internal set; }
 
     internal MessageCodecs? Codecs { get; set; }
