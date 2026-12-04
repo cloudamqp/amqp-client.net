@@ -1,5 +1,7 @@
 using System.Buffers;
+
 using BenchmarkDotNet.Attributes;
+
 using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp.Benchmarks;

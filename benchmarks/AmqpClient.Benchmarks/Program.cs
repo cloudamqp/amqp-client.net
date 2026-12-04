@@ -1,4 +1,5 @@
 using BenchmarkDotNet.Running;
+
 using CloudAMQP.Amqp.Benchmarks;
 
 if (args.Length > 0 && args[0] == "throughput")

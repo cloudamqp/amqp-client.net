@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: LavinMQ
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install LavinMQ
+        uses: cloudamqp/lavinmq-action@dbbcfa93ea302d74041c1e93a6d528f35dfd29d0 # v1.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check formatting
+        run: dotnet format --verify-no-changes
+      - name: Build (warnings are errors)
+        run: dotnet build -c Release
+      - name: Test with coverage
+        run: >-
+          dotnet test -c Release --no-build --project tests/AmqpClient.Tests --
+          --coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml

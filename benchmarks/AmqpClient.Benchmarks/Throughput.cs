@@ -1,4 +1,5 @@
 using System.Diagnostics;
+
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
