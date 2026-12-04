@@ -44,16 +44,27 @@ internal static partial class Log
     [LoggerMessage(10, LogLevel.Error, "OnError callback for queue {Queue} failed")]
     public static partial void OnErrorFailed(ILogger logger, Exception error, string queue);
 
-    [LoggerMessage(11, LogLevel.Error, "OnFailed callback failed")]
+    [LoggerMessage(
+        11,
+        LogLevel.Error,
+        "AMQP reconnect attempt {Attempt} failed with an unexpected error"
+    )]
+    public static partial void ReconnectFailedUnexpectedly(
+        ILogger logger,
+        Exception error,
+        int attempt
+    );
+
+    [LoggerMessage(12, LogLevel.Error, "OnFailed callback failed")]
     public static partial void OnFailedFailed(ILogger logger, Exception error);
 
     [LoggerMessage(
-        12,
+        13,
         LogLevel.Warning,
         "Handlers still running after {Timeout}; closing the connection under them"
     )]
     public static partial void StopTimedOut(ILogger logger, TimeSpan timeout);
 
-    [LoggerMessage(13, LogLevel.Error, "A callback on the client's cancellation token failed")]
+    [LoggerMessage(14, LogLevel.Error, "A callback on the client's cancellation token failed")]
     public static partial void CancelCallbackFailed(ILogger logger, Exception error);
 }

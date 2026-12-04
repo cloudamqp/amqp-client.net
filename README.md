@@ -107,7 +107,7 @@ var client = new AmqpClient("amqp://localhost", new ClientOptions
 });
 ```
 
-When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name.
+When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name. Bindings and subscriptions on the queue follow it to the new name, also those made with the old name, such as `client.SubscribeAsync(queue.Name, ...)`. The broker deletes an auto-delete queue when its last consumer is cancelled, so the client does not declare such a queue again after its last subscription has stopped. To use it again, call `QueueAsync` again.
 
 If a subscription cannot start again after a reconnect, for example because its queue is gone, `Subscription.Completion` fails with `ChannelClosedException`, and a `ConsumeAsync` loop throws it.
 
@@ -116,6 +116,8 @@ After `MaxRetries` failed attempts, the client stops. Operations fail with `Conn
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
 
 An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
+
+The `OnConnected` callback runs after every connect. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
 
 ## Encryption
 
@@ -131,7 +133,9 @@ var codecs = new MessageCodecs()
 await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
 ```
 
-Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The client does not encrypt a message if one of these values contains a newline. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+
+Add the encryption after the compression, because ciphertext does not compress. A transform that you add after the encryption must not change the authenticated values. If it does, for example a `GzipTransform` with `CompressAll` that sets the content encoding, the publish fails with `InvalidOperationException`.
 
 To rotate keys, use a `StaticKeyRing` or your own `IEncryptionKeyProvider`, for example a key management service:
 
@@ -141,6 +145,27 @@ keys.CurrentKeyId = "key-2027-01"; // new messages use the new key; old messages
 ```
 
 Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If the client cannot decrypt, decompress or deserialize a message, it rejects the message without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
+
+## Native AOT and trimming
+
+The library is compatible with trimming and Native AOT. Strings and bytes need no setup.
+
+A trimmed app or a Native AOT app turns off reflection in System.Text.Json. In such an app, the client can publish and parse an object only if you give it a source-generated `JsonSerializerContext` that has the type:
+
+```csharp
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)] // camelCase, as without a context
+[JsonSerializable(typeof(Order))]
+partial class AppJsonContext : JsonSerializerContext;
+
+var codecs = new MessageCodecs()
+    .AddSerializer(new JsonMessageSerializer(AppJsonContext.Default.Options));
+
+await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
+```
+
+Add each type that you publish or parse to the context, also the request and reply types of RPC. If the context does not have the type, `PublishAsync` throws `NotSupportedException` and `Parse<T>` throws `MessageDecodeException`.
+
+A `Message` from the low-level API has no client. In such an app, its `Parse<T>` can read only strings and bytes. To read an object, deserialize `msg.Body` with your context.
 
 ## Low-level API
 
@@ -204,10 +229,11 @@ The broker sets the limit for most of these numbers. Do your own measurements wi
 ```sh
 mise install                                # .NET SDK from mise.toml
 dotnet test --project tests/AmqpClient.Tests # needs a broker on localhost:5672
+dotnet run --project tests/AmqpClient.AotCheck # the client without reflection-based JSON, needs a broker
 dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
 ```
 
-To use a different broker for the tests, set `AMQP_URL`.
+To use a different broker for the tests, set `AMQP_URL` and `AMQP_MGMT_URL` (the management API, `http://localhost:15672/` by default).
 
 ## License
 

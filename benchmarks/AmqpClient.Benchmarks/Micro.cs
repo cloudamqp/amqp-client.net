@@ -32,13 +32,17 @@ public class Micro
     public int EncodePublishFrames()
     {
         _output.ResetWrittenCount();
-        var w = new WireWriter(FrameWriter.BeginMethod(_output, 1, Method.BasicPublish, 11));
+        int methodSize = FrameType.Overhead + 4 + 11;
+        int propsSize = _properties.EncodedSize();
+        int headerSize = FrameType.Overhead + 12 + propsSize;
+        Span<byte> span = _output.GetSpan(methodSize + headerSize);
+        var w = new WireWriter(FrameWriter.BeginMethod(span, 1, Method.BasicPublish, 11));
         w.WriteUInt16(0);
         w.WriteShortString("");
         w.WriteShortString("orders");
         w.WriteUInt8(0);
-        FrameWriter.Finish(_output, 11);
-        FrameWriter.WriteHeader(_output, 1, _body.Length, _properties, _properties.EncodedSize());
+        FrameWriter.WriteHeader(span[methodSize..], 1, _body.Length, _properties, propsSize);
+        _output.Advance(methodSize + headerSize);
         FrameWriter.WriteBody(_output, 1, _body, 131_072);
         return _output.WrittenCount;
     }

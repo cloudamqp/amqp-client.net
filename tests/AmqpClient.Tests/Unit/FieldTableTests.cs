@@ -56,10 +56,15 @@ public class FieldTableTests
     [InlineData("2147483648")]
     [InlineData("-2147483649")]
     [InlineData("79228162514264337593543950335")]
+    [InlineData("0.3333333333333333333333333333")]
     public void Decimal_that_does_not_fit_32_bits_throws(string text)
     {
         decimal value = decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Throws<ArgumentOutOfRangeException>(() => Hex(value));
+        var table = new Dictionary<string, object?> { ["k"] = value };
+        Assert.Throws<ArgumentOutOfRangeException>(() => FieldTable.Size(table));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FieldTable.Write(new byte[64], table));
+        var nested = new Dictionary<string, object?> { ["k"] = new object?[] { table } };
+        Assert.Throws<ArgumentOutOfRangeException>(() => FieldTable.Size(nested));
     }
 
     [Fact]

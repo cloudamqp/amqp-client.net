@@ -23,6 +23,20 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task StartAsync_can_be_retried_after_a_cancelled_first_attempt()
+    {
+        await using var client = new AmqpClient(Broker.Uri);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.StartAsync(new CancellationToken(canceled: true))
+        );
+        Assert.False(client.IsStarted);
+
+        await Wait.For(client.StartAsync(Wait.Ct));
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
     public async Task StartAsync_twice_connects_once()
     {
         await using var proxy = new TcpProxy();
@@ -525,6 +539,39 @@ public class LifecycleTests
         );
 
         Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task StartAsync_returns_when_the_connection_drops_during_OnConnected()
+    {
+        await using var proxy = new TcpProxy();
+        int calls = 0;
+        var error = Wait.Signal<Exception?>();
+        await using var client = new AmqpClient(
+            proxy.Uri(),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = async c =>
+                    {
+                        if (Interlocked.Increment(ref calls) != 1)
+                            return;
+                        proxy.Cut();
+                        await Wait.UntilAsync(() => !c.IsConnected, "the drop");
+                        error.TrySetResult(
+                            await Record.ExceptionAsync(() =>
+                                Wait.For(c.QueueAsync(cancellationToken: Wait.Ct))
+                            )
+                        );
+                    },
+                }
+            )
+        );
+
+        await Wait.For(client.StartAsync(Wait.Ct));
+
+        Assert.IsType<ConnectionClosedException>(await Wait.For(error.Task));
+        await Wait.UntilAsync(() => client.IsConnected, "a reconnect");
     }
 
     [Fact]
