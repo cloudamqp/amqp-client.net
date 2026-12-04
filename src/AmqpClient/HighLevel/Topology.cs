@@ -287,9 +287,11 @@ internal sealed class Topology(AmqpClient client)
                     )
                     .ConfigureAwait(false);
             }
-            catch (ChannelClosedException)
+            catch (ChannelClosedException e)
             {
-                // The queue is in use and stays
+                // 406: the queue is in use and stays
+                if (e.ReplyCode is not (404 or 406))
+                    Log.StaleQueueNotDeleted(client.Logger, q.Name, e.Message);
                 session.Ops = await session
                     .Connection.OpenChannelAsync(cancellationToken)
                     .ConfigureAwait(false);
