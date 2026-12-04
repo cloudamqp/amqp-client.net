@@ -512,6 +512,51 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task StopAsync_from_a_task_started_in_OnConnected_waits_for_the_stop()
+    {
+        var stopping = Wait.Signal();
+        Task<Task>? started = null;
+        var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                OnConnected = c =>
+                {
+                    started = Task.Run(
+                        async () =>
+                        {
+                            await stopping.Task;
+                            return c.StopAsync();
+                        },
+                        Wait.Ct
+                    );
+                    return Task.CompletedTask;
+                },
+            }
+        );
+        var queue = await client.TempQueueAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task stop = client.StopAsync();
+        stopping.SetResult();
+
+        Assert.Same(stop, await Wait.For(started!));
+        release.SetResult();
+        await Wait.For(stop);
+        await client.DisposeAsync();
+    }
+
+    [Fact]
     public async Task OnConnected_runs_after_connect_and_can_use_the_client()
     {
         var declared = Wait.Signal<string>();

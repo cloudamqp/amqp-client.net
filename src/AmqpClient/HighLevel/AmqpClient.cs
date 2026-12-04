@@ -133,7 +133,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
             // Task.Run, so that no part of the stop runs under the lock
             stop = _stop ??= Task.Run(StopCoreAsync);
         }
-        return running && !stop.IsCompleted && (Worker.Value is not null || _inCallback.Value)
+        return running && !stop.IsCompleted && (Worker.Value is not null || InCallback)
             ? Task.CompletedTask
             : stop;
     }
@@ -155,7 +155,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         await Task.WhenAny(cancelled).ConfigureAwait(false);
         // Inside OnConnected or OnFailed, start or the supervisor waits on this call, so waiting
         // back deadlocks
-        bool inCallback = _inCallback.Value;
+        bool inCallback = InCallback;
         Task? start;
         lock (_lock)
             start = _start;
@@ -176,7 +176,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
         await cancelled.ConfigureAwait(false);
     }
 
-    private readonly AsyncLocal<bool> _inCallback = new();
+    private readonly AsyncLocal<bool> _inOnFailed = new();
+
+    private bool InCallback => _onConnectedRun.Value?.Value is not null || _inOnFailed.Value;
 
     /// <summary>
     /// Stops the client like <see cref="StopAsync"/> and releases its resources when the stop is
@@ -233,7 +235,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
     {
         if (_options.OnConnected is not { } onConnected)
             return;
-        _inCallback.Value = true;
         var run = new StrongBox<Session?>(session);
         _onConnectedRun.Value = run;
         try
@@ -325,7 +326,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
                     }
                     foreach (Subscription subscription in Topology.Subscriptions())
                         subscription.Stop(gaveUp);
-                    _inCallback.Value = true;
+                    _inOnFailed.Value = true;
                     try
                     {
                         _options.OnFailed?.Invoke(e);
