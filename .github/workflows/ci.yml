@@ -37,3 +37,30 @@ jobs:
         run: >-
           dotnet test -c Release --no-build --project tests/AmqpClient.Tests --
           --coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml
+
+  rabbitmq:
+    name: RabbitMQ
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      rabbitmq:
+        image: rabbitmq@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52 # 4.4.1-management
+        ports:
+          - 5672:5672
+          - 15672:15672
+        env:
+          RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit collect_statistics_interval 100
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build -c Release
+      - name: Test
+        run: dotnet test -c Release --no-build --project tests/AmqpClient.Tests
