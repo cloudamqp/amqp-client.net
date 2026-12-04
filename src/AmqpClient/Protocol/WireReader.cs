@@ -7,6 +7,8 @@ namespace CloudAMQP.Amqp.Protocol;
 /// <summary>Reads AMQP primitive types, big-endian, from a span.</summary>
 internal ref struct WireReader
 {
+    private const long MinUnixSeconds = -62_135_596_800;
+    private const long MaxUnixSeconds = 253_402_300_799;
     private readonly ReadOnlySpan<byte> _buffer;
     private int _position;
 
@@ -70,6 +72,13 @@ internal ref struct WireReader
         return value;
     }
 
+    /// <summary>
+    /// Reads a timestamp in seconds since 1970. A value outside the range of
+    /// <see cref="DateTimeOffset"/> becomes the nearest value in that range.
+    /// </summary>
+    public DateTimeOffset ReadTimestamp() =>
+        DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(ReadInt64(), MinUnixSeconds, MaxUnixSeconds));
+
     public string ReadShortString()
     {
         int length = ReadUInt8();
@@ -88,10 +97,10 @@ internal ref struct WireReader
         return ReadBytes(length).ToArray();
     }
 
-    public System.Collections.Generic.Dictionary<string, object?> ReadTable()
+    public System.Collections.Generic.Dictionary<string, object?> ReadTable(int depth = 0)
     {
         int length = checked((int)ReadUInt32());
-        var table = FieldTable.Read(_buffer.Slice(_position, length));
+        var table = FieldTable.Read(_buffer.Slice(_position, length), depth);
         _position += length;
         return table;
     }

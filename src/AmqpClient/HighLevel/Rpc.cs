@@ -101,6 +101,7 @@ public sealed partial class AmqpClient
     /// </summary>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
     /// seconds).</exception>
+    /// <exception cref="MessageDecodeException">The reply could not be decoded.</exception>
     public async Task<Message> RpcCallAsync<T>(
         string queue,
         T request,

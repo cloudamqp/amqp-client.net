@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -213,6 +214,55 @@ public class SubscribeTests
 
         Assert.Equal("bad", message.BodyString);
         Assert.Same(boom, error);
+    }
+
+    [Fact]
+    public async Task Undecodable_properties_are_rejected_and_reported_without_a_reconnect()
+    {
+        int connects = 0;
+        await using var client = await Clients.StartAsync(
+            options: Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
+        );
+        var queue = await client.TempQueueAsync();
+        var bodies = new ConcurrentQueue<string>();
+        var errors = new ConcurrentQueue<(Message Message, Exception Error)>();
+        var good = Wait.Signal();
+        await queue.SubscribeAsync(
+            m =>
+            {
+                bodies.Enqueue(m.BodyString);
+                good.TrySetResult();
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m, e)) },
+            Wait.Ct
+        );
+
+        await RawPublisher.PublishAsync(
+            queue.Name,
+            RawPublisher.HeadersFlag,
+            RawPublisher.UndecodableHeaders,
+            "bad"u8.ToArray(),
+            Wait.Ct
+        );
+        await queue.PublishAsync("good", cancellationToken: Wait.Ct);
+        await Wait.For(good.Task);
+
+        Assert.Equal(["good"], bodies);
+        var reported = Assert.Single(errors);
+        Assert.Equal("bad", reported.Message.BodyString);
+        Assert.Same(reported.Message.PropertiesError, reported.Error);
+        Assert.True(reported.Message.IsSettled);
+        Assert.Equal(1, Volatile.Read(ref connects));
     }
 
     [Fact]

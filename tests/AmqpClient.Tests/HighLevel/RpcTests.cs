@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Globalization;
 using System.Numerics;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -279,6 +281,50 @@ public class RpcTests
         }
 
         Assert.NotEqual(ids[0] + 1, ids[1]);
+    }
+
+    [Fact]
+    public async Task A_reply_with_undecodable_headers_fails_the_call_before_its_timeout()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-bad-reply");
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        AmqpChannel server = await connection.OpenChannelAsync(Wait.Ct);
+        await server.QueueDeclareAsync(queue, cancellationToken: Wait.Ct);
+        AmqpConsumer requests = await server.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Task<Message> call = client.RpcCallAsync(
+            queue,
+            new Request(1),
+            TimeSpan.FromMinutes(1),
+            cancellationToken: Wait.Ct
+        );
+        Message request = await requests.Reader.ReadAsync(Wait.Ct);
+        byte[] reply = RawPublisher.PublishFrames(
+            server.Id,
+            "",
+            request.Properties.ReplyTo!,
+            mandatory: false,
+            RawPublisher.HeadersFlag | RawPublisher.CorrelationIdFlag,
+            [
+                .. RawPublisher.UndecodableHeaders,
+                .. RawPublisher.ShortString(request.Properties.CorrelationId!),
+            ],
+            "{}"u8.ToArray()
+        );
+        await connection.WriteAsync(
+            reply,
+            static (output, frames) => output.Write(frames),
+            Wait.Ct
+        );
+
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() => Wait.For(call));
+        Assert.IsType<FormatException>(error.InnerException);
     }
 
     [Fact]

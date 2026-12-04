@@ -173,11 +173,14 @@ public sealed class MessageCodecs
     }
 
     /// <summary>
-    /// Runs the transforms in reverse on a delivered message and replaces its body.
+    /// Runs the transforms in reverse on a delivered message and replaces its body. Throws
+    /// <see cref="Message.PropertiesError"/> if it is set.
     /// </summary>
     internal async ValueTask DecodeAsync(Message message, CancellationToken cancellationToken)
     {
         message.Codecs = this;
+        if (message.PropertiesError is not null)
+            throw message.PropertiesError;
         IMessageTransform[] transforms = _transforms;
         if (transforms.Length == 0)
             return;
