@@ -224,6 +224,162 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task Concurrent_StopAsync_calls_both_wait_for_the_stop()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task first = client.StopAsync();
+        Task second = client.StopAsync();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        Assert.True(client.IsConnected);
+        release.SetResult();
+        await Wait.For(first);
+        await Wait.For(second);
+
+        Assert.False(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_during_StopAsync_waits_for_the_stop()
+    {
+        await using var names = new Names();
+        var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("dispose"), cancellationToken: Wait.Ct);
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task stop = client.StopAsync();
+        Task dispose = client.DisposeAsync().AsTask();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(dispose.IsCompleted);
+        release.SetResult();
+        await Wait.For(stop);
+        await Wait.For(dispose);
+
+        Assert.False(client.IsConnected);
+        await using var check = await Clients.StartAsync();
+        await Wait.UntilAsync(
+            async () => await Mgmt.UnackedAsync(queue.Name) == 0,
+            "the broker to settle or requeue the message"
+        );
+        Assert.Null(await check.GetAsync(queue.Name, noAck: true, Wait.Ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_handler_that_stops_the_client_during_another_StopAsync_does_not_block_it(
+        bool dispose
+    )
+    {
+        await using var names = new Names();
+        var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("stop-twice"), cancellationToken: Wait.Ct);
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        var returned = Wait.Signal();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                if (dispose)
+                    await client.DisposeAsync();
+                else
+                    await client.StopAsync();
+                returned.TrySetResult();
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task stop = client.StopAsync();
+        release.SetResult();
+        await Wait.For(returned.Task);
+        await Wait.For(stop);
+
+        Assert.False(client.IsConnected);
+        await client.DisposeAsync();
+        await using var check = await Clients.StartAsync();
+        await Wait.UntilAsync(
+            async () => await Mgmt.UnackedAsync(queue.Name) == 0,
+            "the broker to settle or requeue the message"
+        );
+        Assert.Null(await check.GetAsync(queue.Name, noAck: true, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task StopAsync_inside_OnConnected_during_another_StopAsync_does_not_block_it()
+    {
+        await using var proxy = new TcpProxy();
+        int connects = 0;
+        var returned = Wait.Signal();
+        var client = await Clients.StartAsync(
+            proxy.Uri(),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = async c =>
+                    {
+                        if (Interlocked.Increment(ref connects) != 2)
+                            return;
+                        await c.StopAsync();
+                        returned.TrySetResult();
+                    },
+                }
+            )
+        );
+        var queue = await client.TempQueueAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task stop = client.StopAsync();
+        proxy.Cut();
+        await Wait.For(returned.Task);
+        release.SetResult();
+        await Wait.For(stop);
+
+        Assert.False(client.IsConnected);
+        await client.DisposeAsync();
+    }
+
+    [Fact]
     public async Task OnConnected_runs_after_connect_and_can_use_the_client()
     {
         var declared = Wait.Signal<string>();

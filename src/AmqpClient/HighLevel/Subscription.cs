@@ -20,7 +20,6 @@ public sealed class Subscription : IAsyncDisposable
         TaskCreationOptions.RunContinuationsAsynchronously
     );
     private readonly object _lock = new();
-    private readonly AsyncLocal<bool> _inWorker = new();
     private TaskCompletionSource<AmqpConsumer> _current = NewCurrent();
     private Task _workers = Task.CompletedTask;
     private int _stopped;
@@ -145,7 +144,7 @@ public sealed class Subscription : IAsyncDisposable
 
     private async Task WorkerAsync()
     {
-        _inWorker.Value = true;
+        _client.Worker.Value = this;
         AmqpConsumer? consumer = null;
         while ((consumer = await NextConsumerAsync(consumer).ConfigureAwait(false)) is not null)
         {
@@ -304,7 +303,7 @@ public sealed class Subscription : IAsyncDisposable
     {
         Stop(null);
         // WhenAny ignores the failure, which goes to Completion
-        if (!_inWorker.Value)
+        if (_client.Worker.Value != this)
             await Task.WhenAny(_completion.Task).ConfigureAwait(false);
     }
 

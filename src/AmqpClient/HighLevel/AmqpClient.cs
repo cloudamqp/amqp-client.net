@@ -31,8 +31,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private Session? _session;
     private Task _supervisor = Task.CompletedTask;
     private int _started;
-    private int _stopRequested;
     private Task? _start;
+    private Task? _stop;
     private Exception? _stopReason;
 
     /// <summary>
@@ -103,16 +103,32 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// <summary>
     /// Cancels the subscriptions and waits up to <see cref="ClientOptions.StopTimeout"/> for their
     /// running handlers, so that the handlers can ack. Then closes the connection and stops
-    /// reconnecting. Pending operations fail.
+    /// reconnecting. Pending operations fail. Every caller waits for the same stop.
     /// </summary>
     /// <remarks>
-    /// Called from a subscription handler, it does not wait for the handlers of that subscription.
-    /// Ack the message first, or the broker delivers it again.
+    /// A subscription handler that starts the stop is not waited for, and neither are the other
+    /// handlers of its subscription. Ack the message first, or the broker delivers it again. When
+    /// the stop is already running, a call from a handler or from
+    /// <see cref="ClientOptions.OnConnected"/> returns at once, because the stop may be waiting for
+    /// that caller.
     /// </remarks>
-    public async Task StopAsync()
+    public Task StopAsync()
     {
-        if (Interlocked.Exchange(ref _stopRequested, 1) == 1)
-            return;
+        bool running;
+        Task stop;
+        lock (_lock)
+        {
+            running = _stop is not null;
+            // Task.Run, so that no part of the stop runs under the lock
+            stop = _stop ??= Task.Run(StopCoreAsync);
+        }
+        return running && (Worker.Value is not null || InOnConnected.Value)
+            ? Task.CompletedTask
+            : stop;
+    }
+
+    private async Task StopCoreAsync()
+    {
         try
         {
             await Task.WhenAll(Array.ConvertAll(Topology.Subscriptions(), s => s.CancelAsync()))
@@ -146,13 +162,26 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     private static readonly AsyncLocal<bool> InOnConnected = new();
 
-    /// <summary>Stops the client like <see cref="StopAsync"/>.</summary>
+    /// <summary>
+    /// Stops the client like <see cref="StopAsync"/> and releases its resources when the stop is
+    /// done.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
-        await StopAsync().ConfigureAwait(false);
-        _stopping.Dispose();
-        _channelLock.Dispose();
-        _rpcLock.Dispose();
+        Task stopped = StopAsync();
+        // Not after the await: inside a handler or OnConnected the stop can still be running
+        _ = _stop!.ContinueWith(
+            _ =>
+            {
+                _stopping.Dispose();
+                _channelLock.Dispose();
+                _rpcLock.Dispose();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+        await stopped.ConfigureAwait(false);
     }
 
     private async Task<Session> ConnectAsync(CancellationToken cancellationToken)
@@ -377,6 +406,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
     }
 
     internal ILogger Logger => _logger;
+
+    /// <summary>The subscription whose worker the caller runs on, or null.</summary>
+    internal AsyncLocal<Subscription?> Worker { get; } = new();
 
     internal CancellationToken StoppingToken => _stopping.Token;
 
