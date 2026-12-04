@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Concurrent;
-using System.Globalization;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,7 +16,6 @@ internal sealed class RpcClient
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Message>> _pending = new(
         StringComparer.Ordinal
     );
-    private long _nextId;
 
     private RpcClient(AmqpChannel channel) => Channel = channel;
 
@@ -71,7 +70,7 @@ internal sealed class RpcClient
         CancellationToken cancellationToken
     )
     {
-        string id = Interlocked.Increment(ref _nextId).ToString(CultureInfo.InvariantCulture);
+        string id = RandomNumberGenerator.GetHexString(32, lowercase: true);
         var call = new TaskCompletionSource<Message>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
