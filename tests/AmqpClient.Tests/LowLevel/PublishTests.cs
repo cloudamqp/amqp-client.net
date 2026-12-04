@@ -1,5 +1,6 @@
 using System.Buffers;
 using CloudAMQP.Amqp.Tests.Support;
+using CloudAMQP.Amqp.Tests.Unit;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -321,6 +322,64 @@ public class PublishTests : LowLevelTest
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             ch.BasicPublishAsync("m"u8.ToArray(), "", queue, props, cancellationToken: Ct).AsTask()
         );
+
+        await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
+        if (confirmMode)
+            Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        while (await MessageCountAsync(ch, queue) < 1)
+            await Task.Delay(20, Ct);
+        Assert.Equal(1u, await MessageCountAsync(ch, queue));
+    }
+
+    [Fact]
+    public async Task Headers_nested_32_levels_deep_round_trip()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        var props = new Properties
+        {
+            Headers = new Dictionary<string, object?>
+            {
+                ["deep"] = FieldTableTests.Nested(32, "FA"),
+            },
+        };
+
+        await PublishConfirmedAsync(ch, "", queue, properties: props);
+
+        Message msg = (await ch.BasicGetAsync(queue, true, Ct))!;
+        Assert.Null(msg.PropertiesError);
+        object? value = msg.Properties.Headers!["deep"];
+        for (int level = 1; level <= 32; level++)
+            value =
+                level % 2 == 0
+                    ? Assert.IsType<Dictionary<string, object?>>(value)["t"]
+                    : Assert.Single(Assert.IsType<object?[]>(value));
+        Assert.Equal("x", value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Headers_nested_too_deep_are_rejected_before_sending(bool confirmMode)
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        if (confirmMode)
+            await ch.ConfirmSelectAsync(Ct);
+        var cyclic = new List<object?>();
+        cyclic.Add(new Dictionary<string, object?> { ["self"] = cyclic });
+
+        foreach (object value in new[] { FieldTableTests.Nested(33, "FA"), cyclic })
+        {
+            var props = new Properties
+            {
+                Headers = new Dictionary<string, object?> { ["deep"] = value },
+            };
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                ch.BasicPublishAsync("m"u8.ToArray(), "", queue, props, cancellationToken: Ct)
+                    .AsTask()
+            );
+        }
 
         await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
         if (confirmMode)

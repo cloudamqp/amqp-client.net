@@ -20,6 +20,21 @@ public class FieldTableTests
     private static string Hex(object? value) =>
         Convert.ToHexString(Encode(new Dictionary<string, object?> { ["k"] = value }));
 
+    /// <summary>
+    /// The string "x" inside <paramref name="depth"/> tables ('F') and arrays ('A'). The level
+    /// picks its kind from <paramref name="kinds"/>, which repeats.
+    /// </summary>
+    internal static object Nested(int depth, string kinds)
+    {
+        object value = "x";
+        for (int level = depth; level >= 1; level--)
+            value =
+                kinds[level % kinds.Length] == 'F'
+                    ? new Dictionary<string, object?> { ["t"] = value }
+                    : new object?[] { value };
+        return value;
+    }
+
     [Fact]
     public void Primitive_values_round_trip_with_their_dotnet_type()
     {
@@ -163,9 +178,64 @@ public class FieldTableTests
         for (int level = 1; level < 32; level++)
             table = new Dictionary<string, object?> { ["t"] = table };
         Assert.NotNull(RoundTrip(table));
-        Assert.Throws<FormatException>(() =>
-            RoundTrip(new Dictionary<string, object?> { ["t"] = table })
+        byte[] buffer = new byte[512];
+        int written = FieldTable.Write(
+            buffer,
+            new Dictionary<string, object?>
+            {
+                ["k"] = new Dictionary<string, object?> { ["t"] = table },
+            }
         );
+        Assert.Throws<FormatException>(() => FieldTable.Read(buffer.AsSpan(4, written - 4)));
+    }
+
+    [Theory]
+    [InlineData("F")]
+    [InlineData("A")]
+    [InlineData("FA")]
+    [InlineData("AAF")]
+    public void Values_nested_32_levels_deep_round_trip(string kinds)
+    {
+        object? value = RoundTrip(Nested(32, kinds));
+        for (int level = 1; level <= 32; level++)
+            value =
+                kinds[level % kinds.Length] == 'F'
+                    ? Assert.IsType<Dictionary<string, object?>>(value)["t"]
+                    : Assert.Single(Assert.IsType<object?[]>(value));
+        Assert.Equal("x", value);
+    }
+
+    [Theory]
+    [InlineData("F")]
+    [InlineData("A")]
+    [InlineData("FA")]
+    [InlineData("AAF")]
+    public void Values_nested_more_than_32_levels_deep_throw_argument_exception(string kinds)
+    {
+        var table = new Dictionary<string, object?> { ["k"] = Nested(33, kinds) };
+        var error = Assert.Throws<ArgumentException>(() => FieldTable.Size(table));
+        Assert.Contains("more than 32 levels", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Value_that_contains_itself_throws_argument_exception()
+    {
+        var list = new List<object?> { 1 };
+        list.Add(list);
+        var table = new Dictionary<string, object?> { ["a"] = 1 };
+        table["self"] = table;
+        IDictionary<string, object?> plain = new System.Dynamic.ExpandoObject();
+        plain["self"] = plain;
+        var mixed = new Dictionary<string, object?>();
+        mixed["list"] = new object?[] { new SortedList<string, object?> { ["table"] = mixed } };
+
+        Assert.Throws<ArgumentException>(() => FieldTable.Size(table));
+        Assert.Throws<ArgumentException>(() => FieldTable.Size(mixed));
+        foreach (object value in new object[] { list, plain })
+        {
+            var holder = new Dictionary<string, object?> { ["k"] = value };
+            Assert.Throws<ArgumentException>(() => FieldTable.Size(holder));
+        }
     }
 
     [Fact]

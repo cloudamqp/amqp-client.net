@@ -199,6 +199,8 @@ After a cancel, `AmqpConsumer.Completion` completes after your code reads all th
 
 If the client cannot decode the headers of a message, for example because they are nested more than 32 levels deep, the message arrives with `PropertiesError` set and with `Properties.Headers` null. The other properties and the body are unchanged, and the connection stays open. If the properties are broken outside the headers table, `Properties` is empty. Check `PropertiesError` before you use the properties. A subscription of `AmqpClient` rejects such a message without requeue and calls `SubscribeOptions.OnError`. `GetAsync` rejects it and throws `MessageDecodeException`. `RpcCallAsync` throws that exception for a reply whose headers cannot be decoded. A reply that is broken outside the headers table has no correlation ID, so the call ends with its timeout. With `NoAck`, or `GetAsync(noAck: true)`, the broker has already removed the message, so there is nothing to reject and the message is not dead-lettered. The client reports the error in the same way.
 
+The limit of 32 levels also applies to what the client sends. A publish with headers that are nested deeper, or a declare, bind or consume with arguments that are nested deeper, throws `ArgumentException` and sends nothing.
+
 Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
 
 All public members are thread safe. On 1 channel, synchronous methods (declare, bind, get) run one at a time. Publishes, acks and consumers on 1 channel can run at the same time.

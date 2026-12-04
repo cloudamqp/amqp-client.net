@@ -1,3 +1,4 @@
+using CloudAMQP.Amqp.Tests.Unit;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -184,6 +185,50 @@ public class ChannelTests : LowLevelTest
                 cancellationToken: Ct
             )
         );
+
+        Assert.False(ch.IsClosed);
+        await TempQueueAsync(ch);
+    }
+
+    [Fact]
+    public async Task Arguments_nested_too_deep_throw_and_keep_the_channel()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        var tooDeep = new Dictionary<string, object?>
+        {
+            ["deep"] = FieldTableTests.Nested(33, "AF"),
+        };
+        var cyclic = new Dictionary<string, object?>();
+        cyclic["self"] = new object?[] { cyclic };
+
+        foreach (Dictionary<string, object?> arguments in new[] { tooDeep, cyclic })
+        {
+            Func<Task>[] calls =
+            [
+                () =>
+                    ch.QueueDeclareAsync(
+                        "",
+                        durable: false,
+                        exclusive: true,
+                        arguments: arguments,
+                        cancellationToken: Ct
+                    ),
+                () =>
+                    ch.ExchangeDeclareAsync(
+                        "x",
+                        "direct",
+                        arguments: arguments,
+                        cancellationToken: Ct
+                    ),
+                () => ch.QueueBindAsync("q", "x", arguments: arguments, cancellationToken: Ct),
+                () => ch.QueueUnbindAsync("q", "x", arguments: arguments, cancellationToken: Ct),
+                () => ch.ExchangeBindAsync("x", "y", arguments: arguments, cancellationToken: Ct),
+                () => ch.ExchangeUnbindAsync("x", "y", arguments: arguments, cancellationToken: Ct),
+                () => ch.BasicConsumeAsync("q", arguments: arguments, cancellationToken: Ct),
+            ];
+            foreach (Func<Task> call in calls)
+                await Assert.ThrowsAsync<ArgumentException>(call);
+        }
 
         Assert.False(ch.IsClosed);
         await TempQueueAsync(ch);
