@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>CloudAMQP.Amqp.Benchmarks</RootNamespace>
+    <AssemblyName>CloudAMQP.AmqpClient.Benchmarks</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- CA1515: BenchmarkDotNet needs public types; CA1707/CA2007: noise in benchmarks -->
+    <NoWarn>$(NoWarn);CA1515;CA1707;CA2007;CA1822</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="RabbitMQ.Client" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AmqpClient/AmqpClient.csproj" />
+  </ItemGroup>
+</Project>

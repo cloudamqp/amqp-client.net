@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using CloudAMQP.Amqp.Protocol;
@@ -26,6 +27,7 @@ public sealed partial class AmqpChannel
     /// Concurrent calls on the same channel are fine and are confirmed independently.
     /// </summary>
     /// <exception cref="PublishNackedException">The broker nacked the message.</exception>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask BasicPublishConfirmAsync(
         ReadOnlyMemory<byte> body, string exchange, string routingKey, Properties? properties = null,
         bool mandatory = false, CancellationToken cancellationToken = default)

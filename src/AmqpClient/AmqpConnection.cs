@@ -24,8 +24,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private readonly Stream _stream;
     private readonly PipeReader _reader;
     private readonly Pipe _outgoing;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly object _writeGate = new();
     private readonly object _channelsLock = new();
+    private Task _pendingFlush = Task.CompletedTask;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _closeOk = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -276,7 +277,6 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await CloseAsync().ConfigureAwait(false);
-        _writeLock.Dispose();
         _shutdown.Dispose();
     }
 

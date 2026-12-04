@@ -18,23 +18,48 @@ public sealed partial class AmqpConnection
 {
     /// <summary>
     /// Writes frames atomically: no other frame can come between the frames that <paramref name="write"/> adds.
-    /// Waits while more than <see cref="ConnectionOptions.MaxPendingWriteBytes"/> are unsent.
+    /// Completes synchronously, without allocating, unless more than
+    /// <see cref="ConnectionOptions.MaxPendingWriteBytes"/> are unsent; then writers wait for the socket.
     /// </summary>
-    internal async ValueTask WriteAsync<TState>(
+    internal ValueTask WriteAsync<TState>(
         TState state, FrameWriteAction<TState> write, CancellationToken cancellationToken)
     {
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        Task pending;
+        lock (_writeGate)
         {
-            ThrowIfClosed();
-            write(_outgoing.Writer, state);
-            FlushResult result = await _outgoing.Writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-            if (result.IsCanceled || result.IsCompleted) ThrowIfClosed();
+            pending = _pendingFlush;
+            if (pending.IsCompleted)
+            {
+                ThrowIfClosed();
+                write(_outgoing.Writer, state);
+#pragma warning disable CA2012 // Consumed once on each path: Result when done, else AsTask
+                ValueTask<FlushResult> flush = _outgoing.Writer.FlushAsync(CancellationToken.None);
+                if (!flush.IsCompletedSuccessfully)
+                {
+                    // Over the limit: everyone waits for this flush before writing more.
+                    _pendingFlush = pending = flush.AsTask();
+                    return AwaitFlushAsync(pending, cancellationToken);
+                }
+                FlushResult result = flush.Result;
+#pragma warning restore CA2012
+                if (result.IsCanceled || result.IsCompleted) ThrowIfClosed();
+                return ValueTask.CompletedTask;
+            }
         }
-        finally
-        {
-            _writeLock.Release();
-        }
+        return WriteAfterFlushAsync(pending, state, write, cancellationToken);
+    }
+
+    private async ValueTask AwaitFlushAsync(Task flush, CancellationToken cancellationToken)
+    {
+        await flush.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ThrowIfClosed();
+    }
+
+    private async ValueTask WriteAfterFlushAsync<TState>(
+        Task pending, TState state, FrameWriteAction<TState> write, CancellationToken cancellationToken)
+    {
+        await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await WriteAsync(state, write, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Copies the output buffer to the socket. Batches everything written since the last send.</summary>
