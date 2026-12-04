@@ -105,6 +105,8 @@ An operation that is in progress when the connection goes down fails with `Conne
 
 An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
 
+The `OnConnected` callback runs after every connect. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
+
 ## Encryption
 
 The client can encrypt message bodies, so that the broker keeps only ciphertext on disk. It uses AES-256-GCM:

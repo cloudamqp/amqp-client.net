@@ -157,15 +157,21 @@ public sealed partial class AmqpClient : IAsyncDisposable
             _ready.TrySetResult(session);
         }
         Log.Connected(_logger, _connectionOptions);
-        await RunOnConnectedAsync().ConfigureAwait(false);
+        await RunOnConnectedAsync(session).ConfigureAwait(false);
         return session;
     }
 
-    private async Task RunOnConnectedAsync()
+    // The session whose OnConnected callback the caller runs in. It flows into everything the
+    // callback starts, so Session.OnConnectedRunning tells if the callback is still running.
+    private readonly AsyncLocal<Session?> _onConnectedSession = new();
+
+    private async Task RunOnConnectedAsync(Session session)
     {
         if (_options.OnConnected is not { } onConnected)
             return;
         InOnConnected.Value = true;
+        _onConnectedSession.Value = session;
+        session.OnConnectedRunning = true;
         try
         {
             await onConnected(this).ConfigureAwait(false);
@@ -175,6 +181,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
 #pragma warning restore CA1031
         {
             Log.OnConnectedFailed(_logger, e);
+        }
+        finally
+        {
+            session.OnConnectedRunning = false;
         }
     }
 
@@ -268,6 +278,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
                 ? new ConnectionClosedException(reason.Message, reason)
                 : new ConnectionClosedException("The client is stopped");
         }
+        // The supervisor waits for OnConnected, so a wait for the next session would never end
+        if (_onConnectedSession.Value is { OnConnectedRunning: true } own)
+            own.Connection.ThrowIfClosed();
         // The supervisor may not have seen the drop yet; don't hand out the closed session
         if (session is not null)
             ForgetSession(session);
@@ -356,6 +369,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         public AmqpChannel? Ops { get; set; }
         public AmqpChannel? Publish { get; set; }
         public RpcClient? Rpc { get; set; }
+        public bool OnConnectedRunning { get; set; }
     }
 
     private Topology Topology { get; }

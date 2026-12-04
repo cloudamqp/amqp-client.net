@@ -291,6 +291,133 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_drop_during_OnConnected_does_not_stop_reconnection()
+    {
+        await using var proxy = new TcpProxy();
+        int calls = 0;
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                OnConnected = async c =>
+                {
+                    if (Interlocked.Increment(ref calls) == 2)
+                    {
+                        proxy.Cut();
+                        await Wait.UntilAsync(() => !c.IsConnected, "the drop");
+                    }
+                    await Wait.For(c.QueueAsync(cancellationToken: Wait.Ct));
+                },
+            }
+        );
+        await using var _ = client;
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 3, "a reconnect after the drop in OnConnected");
+
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        await queue.PublishAsync("after", cancellationToken: Wait.Ct);
+        Assert.Equal("after", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
+    }
+
+    [Fact]
+    public async Task Client_calls_in_OnConnected_fail_after_its_connection_dropped()
+    {
+        await using var proxy = new TcpProxy();
+        int calls = 0;
+        var dropped = Wait.Signal();
+        var outsideWaits = Wait.Signal();
+        var errors = Wait.Signal<Exception?[]>();
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                OnConnected = async c =>
+                {
+                    if (Interlocked.Increment(ref calls) != 2)
+                        return;
+                    proxy.Cut();
+                    await Wait.UntilAsync(() => !c.IsConnected, "the drop");
+                    dropped.TrySetResult();
+                    await Wait.For(outsideWaits.Task);
+                    errors.TrySetResult([
+                        await Record.ExceptionAsync(() =>
+                            Wait.For(c.QueueAsync(cancellationToken: Wait.Ct))
+                        ),
+                        await Record.ExceptionAsync(() =>
+                            Wait.For(c.PublishAsync("x", "", "q", cancellationToken: Wait.Ct))
+                        ),
+                    ]);
+                },
+            }
+        );
+        await using var _ = client;
+
+        proxy.Cut();
+        await Wait.For(dropped.Task);
+        Task<AmqpQueue> outside = client.QueueAsync(cancellationToken: Wait.Ct);
+        outsideWaits.TrySetResult();
+
+        Assert.All(await Wait.For(errors.Task), error =>
+            Assert.IsType<ConnectionClosedException>(error)
+        );
+        await Wait.For(outside);
+        await Wait.UntilAsync(() => connects() == 3, "a reconnect after the drop in OnConnected");
+    }
+
+    [Fact]
+    public async Task A_handler_subscribed_in_OnConnected_waits_for_the_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        string requests = names.Queue("onconnected-in");
+        string replies = names.Queue("onconnected-out");
+        int calls = 0;
+        var handling = Wait.Signal();
+        var disconnected = Wait.Signal();
+        var published = Wait.Signal<Exception?>();
+        CancellationToken ct = Wait.Ct;
+        var (client, _) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                OnConnected = async c =>
+                {
+                    if (Interlocked.Increment(ref calls) != 1)
+                        return;
+                    await c.QueueAsync(replies, cancellationToken: ct);
+                    var queue = await c.QueueAsync(requests, cancellationToken: ct);
+                    await queue.SubscribeAsync(
+                        async _ =>
+                        {
+                            handling.TrySetResult();
+                            await disconnected.Task;
+                            published.TrySetResult(
+                                await Record.ExceptionAsync(() =>
+                                    c.PublishAsync("reply", "", replies, cancellationToken: ct)
+                                )
+                            );
+                        },
+                        cancellationToken: ct
+                    );
+                },
+            }
+        );
+        await using var __ = client;
+        await client.PublishAsync("request", "", requests, cancellationToken: ct);
+        await Wait.For(handling.Task);
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        disconnected.TrySetResult();
+        await Task.Delay(300, ct);
+        Assert.False(published.Task.IsCompleted);
+        proxy.Down = false;
+
+        Assert.Null(await Wait.For(published.Task));
+    }
+
+    [Fact]
     public async Task The_client_gives_up_after_MaxRetries_and_calls_OnFailed()
     {
         await using var proxy = new TcpProxy();
