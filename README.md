@@ -122,6 +122,8 @@ If a subscription cannot start again after a reconnect, for example because its 
 
 After `MaxRetries` failed attempts, the client stops. Operations fail with `ConnectionClosedException`. `Subscription.Completion` fails with the same exception, and a `ConsumeAsync` loop throws it. Then the client calls `OnFailed`.
 
+If the broker closes only the channel of a subscription (for example on a consumer timeout), the client starts the subscription again on a new channel after `ClientOptions.ReconnectDelay`. If that fails with a channel error (for example because the queue is gone), the subscription stops and `Subscription.Completion` fails with the error.
+
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
 
 An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
@@ -193,7 +195,7 @@ await foreach (Message m in consumer.ReadAllAsync())
     await m.AckAsync();
 ```
 
-`AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer.
+After a cancel, `AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer. When the channel or the connection closes, the consumer drops the buffered messages that need an ack, because the broker delivers them again, and `Completion` fails immediately. A no-ack consumer keeps its buffered messages.
 
 If the client cannot decode the headers of a message, for example because they are nested more than 32 levels deep, the message arrives with `PropertiesError` set and with `Properties.Headers` null. The other properties and the body are unchanged, and the connection stays open. If the properties are broken outside the headers table, `Properties` is empty. Check `PropertiesError` before you use the properties. A subscription of `AmqpClient` rejects such a message without requeue and calls `SubscribeOptions.OnError`. `GetAsync` rejects it and throws `MessageDecodeException`. `RpcCallAsync` throws that exception for a reply whose headers cannot be decoded. A reply that is broken outside the headers table has no correlation ID, so the call ends with its timeout. With `NoAck`, or `GetAsync(noAck: true)`, the broker has already removed the message, so there is nothing to reject and the message is not dead-lettered. The client reports the error in the same way.
 

@@ -844,10 +844,11 @@ public class RecoveryTests
         Task? waiting = null;
         Task? stop = null;
         // The failed declare is the last step of the reconnect, and nothing after it is cancellable
-        var logger = new RestoreFailedHook(() =>
+        var logger = new LogHook("RestoreFailed", () =>
         {
             stop = client!.StopAsync();
-            // The stop fails the waiting operation after it has looked for a connection to close
+            // The stop fails the waiting operation after it has looked for a connection to
+            // close
             ((IAsyncResult)waiting!).AsyncWaitHandle.WaitOne(Wait.Timeout);
         });
         client = await Clients.StartAsync(
@@ -959,6 +960,312 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_subscription_keeps_receiving_after_the_broker_closes_its_channel()
+    {
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.TempQueueAsync();
+        var channels = new ConcurrentQueue<AmqpChannel>();
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                channels.Enqueue(m.Channel);
+                if (channels.Count == 1)
+                    await CloseByBrokerAsync(m.Channel);
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(() => channels.Count == 2, "the redelivery on a new channel");
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to get the ack"
+        );
+        Assert.True(channels.First().IsClosed);
+        Assert.False(channels.Last().IsClosed);
+        Assert.True(client.IsConnected);
+        Assert.False(subscription.IsStopped);
+        Assert.NotNull(subscription.ConsumerTag);
+        await Wait.For(subscription.CancelAsync());
+        Assert.Equal(0, await CountAsync(queue, "consumers"));
+        Assert.True(channels.Last().IsClosed);
+    }
+
+    [Fact]
+    public async Task A_subscription_stops_when_its_queue_is_gone_after_a_channel_close()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.QueueAsync(names.Queue("gone"), cancellationToken: Wait.Ct);
+        int handled = 0;
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                Interlocked.Increment(ref handled);
+                await CloseByBrokerAsync(m.Channel);
+                await Mgmt.DeleteQueueAsync(queue.Name);
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            Wait.For(subscription.Completion)
+        );
+        Assert.Equal(404, error.ReplyCode);
+        Assert.True(subscription.IsStopped);
+        Assert.Null(subscription.ConsumerTag);
+        Assert.True(client.IsConnected);
+        Assert.Equal(1, handled);
+    }
+
+    [Fact]
+    public async Task A_subscription_stops_when_its_resume_fails_with_an_unexpected_exception()
+    {
+        await using var names = new Names();
+        var unexpected = new InvalidOperationException("Unexpected");
+        await using var client = await Clients.StartAsync(
+            options: Clients.Fast(
+                new ClientOptions
+                {
+                    Logger = new LogHook("SubscriptionChannelClosed", () => throw unexpected),
+                }
+            )
+        );
+        var queue = await client.QueueAsync(names.Queue("fault"), cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(
+            m => CloseByBrokerAsync(m.Channel),
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        Assert.Same(
+            unexpected,
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Wait.For(subscription.Completion)
+            )
+        );
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_throws_when_its_queue_is_gone_after_a_channel_close()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.QueueAsync(names.Queue("gone-stream"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+        int received = 0;
+        async Task ConsumeAsync()
+        {
+            await foreach (Message m in queue.ConsumeAsync(cancellationToken: Wait.Ct))
+            {
+                received++;
+                await CloseByBrokerAsync(m.Channel);
+                await Mgmt.DeleteQueueAsync(queue.Name);
+            }
+        }
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            Wait.For(ConsumeAsync())
+        );
+
+        Assert.Equal(404, error.ReplyCode);
+        Assert.Equal(1, received);
+    }
+
+    [Fact]
+    public async Task A_subscription_survives_a_connection_drop_while_it_waits_to_resume()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        // The resume on a new channel waits this long, which leaves time to cut the connection
+        var delay = TimeSpan.FromMilliseconds(300);
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            new ClientOptions { ReconnectDelay = delay, MaxReconnectDelay = delay }
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("close-cut"), cancellationToken: Wait.Ct);
+        int handled = 0;
+        var subscription = await queue.SubscribeAsync(
+            async m =>
+            {
+                if (Interlocked.Increment(ref handled) == 1)
+                    await CloseByBrokerAsync(m.Channel);
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await direct.PublishAsync("one", "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(
+            () => subscription.ConsumerTag is null,
+            "the resume to start waiting"
+        );
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        // Two reconnect attempts take at least 1.5 delays, so the resume has run by then
+        await Wait.UntilAsync(() => proxy.Accepted >= 3, "two failed reconnects");
+        Assert.False(subscription.IsStopped);
+        proxy.Down = false;
+
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to get the ack"
+        );
+        Assert.False(subscription.IsStopped);
+        Assert.Equal(1, await CountAsync(queue, "consumers"));
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_keeps_yielding_after_the_broker_closes_its_channel()
+    {
+        await using var client = await Clients.StartAsync(options: Clients.Fast());
+        var queue = await client.TempQueueAsync();
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        timeout.CancelAfter(Wait.Timeout);
+        var channels = new List<AmqpChannel>();
+        await foreach (Message message in queue.ConsumeAsync(cancellationToken: timeout.Token))
+        {
+            channels.Add(message.Channel);
+            if (channels.Count == 2)
+            {
+                await message.AckAsync(Wait.Ct);
+                break;
+            }
+            await CloseByBrokerAsync(message.Channel);
+        }
+
+        Assert.NotSame(channels[0], channels[1]);
+        Assert.Equal(0, await CountAsync(queue, "consumers"));
+    }
+
+    [Fact]
+    public async Task Messages_buffered_on_a_dead_channel_are_not_handed_to_the_handler()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(names.Queue("stale"), cancellationToken: Wait.Ct);
+        var first = Wait.Signal();
+        var gate = Wait.Signal();
+        int handled = 0;
+        int onDeadChannel = 0;
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                Interlocked.Increment(ref handled);
+                if (m.Channel.IsClosed)
+                    Interlocked.Increment(ref onDeadChannel);
+                first.TrySetResult();
+                await gate.Task;
+            },
+            new SubscribeOptions { Prefetch = 10 },
+            Wait.Ct
+        );
+        for (int i = 0; i < 10; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        await Wait.For(first.Task);
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages_unacknowledged") == 10,
+            "the broker to deliver all ten"
+        );
+
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        gate.TrySetResult();
+
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to get all ten acks"
+        );
+        Assert.Equal(0, onDeadChannel);
+        Assert.Equal(11, handled);
+    }
+
+    [Fact]
+    public async Task A_no_ack_subscription_handles_messages_buffered_on_a_dead_channel()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy);
+        await using var __ = client;
+        var queue = await client.QueueAsync(names.Queue("stale-noack"), cancellationToken: Wait.Ct);
+        var first = Wait.Signal();
+        var gate = Wait.Signal();
+        var bodies = new ConcurrentQueue<string>();
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                bodies.Enqueue(m.BodyString);
+                first.TrySetResult();
+                await gate.Task;
+            },
+            new SubscribeOptions { NoAck = true },
+            Wait.Ct
+        );
+        for (int i = 0; i < 10; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+        await Wait.For(first.Task);
+        await Wait.UntilAsync(
+            async () => await CountAsync(queue, "messages") == 0,
+            "the broker to send all ten"
+        );
+        // The reply comes after the deliveries, so the client has them all when the get returns
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+
+        await CutAsync(proxy, client);
+        gate.TrySetResult();
+
+        await Wait.UntilAsync(() => bodies.Count == 10, "the ten buffered messages");
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => $"m{i}"), bodies);
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_does_not_yield_messages_buffered_on_a_dead_channel()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(
+            names.Queue("consume-stale"),
+            cancellationToken: Wait.Ct
+        );
+        for (int i = 0; i < 10; i++)
+            await queue.PublishAsync($"m{i}", cancellationToken: Wait.Ct);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        timeout.CancelAfter(Wait.Timeout);
+        int yielded = 0;
+        await foreach (Message message in queue.ConsumeAsync(prefetch: 10, timeout.Token))
+        {
+            Assert.False(message.Channel.IsClosed);
+            if (++yielded == 1)
+            {
+                await Wait.UntilAsync(
+                    async () => await CountAsync(queue, "messages_unacknowledged") == 10,
+                    "the broker to deliver all ten"
+                );
+                await CutAsync(proxy, client);
+                await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+                continue;
+            }
+            await message.AckAsync(Wait.Ct);
+            if (yielded == 11)
+                break;
+        }
+
+        Assert.Null(await queue.GetAsync(noAck: true, Wait.Ct));
+    }
+
+    [Fact]
     public async Task Rpc_calls_and_servers_work_after_a_reconnect()
     {
         await using var names = new Names();
@@ -989,7 +1296,7 @@ public class RecoveryTests
         );
     }
 
-    private sealed class RestoreFailedHook(Action hook) : ILogger
+    private sealed class LogHook(string eventName, Action hook) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
@@ -1004,10 +1311,26 @@ public class RecoveryTests
             Func<TState, Exception?, string> formatter
         )
         {
-            if (eventId.Name == "RestoreFailed")
+            if (eventId.Name == eventName)
                 hook();
         }
     }
+
+    /// <summary>
+    /// Makes the broker close <paramref name="channel"/> with a 404, as a stand-in for any channel
+    /// error such as a consumer timeout.
+    /// </summary>
+    private static Task<ChannelClosedException> CloseByBrokerAsync(AmqpChannel channel) =>
+        Assert.ThrowsAsync<ChannelClosedException>(() =>
+            channel.QueueDeclareAsync(
+                Broker.Name("missing"),
+                passive: true,
+                cancellationToken: Wait.Ct
+            )
+        );
+
+    private static async Task<int> CountAsync(AmqpQueue queue, string property) =>
+        (await Mgmt.QueueAsync(queue.Name))!.Value.GetProperty(property).GetInt32();
 
     private static string? Source(JsonElement binding) => binding.GetProperty("source").GetString();
 

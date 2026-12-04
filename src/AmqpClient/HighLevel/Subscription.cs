@@ -8,7 +8,8 @@ namespace CloudAMQP.Amqp;
 
 /// <summary>
 /// A consumer created by <see cref="AmqpClient.SubscribeAsync"/>. It runs on its own channel and
-/// starts again on the new connection after a reconnect.
+/// starts again on the new connection after a reconnect, or on a new channel when its channel
+/// closes.
 /// </summary>
 public sealed class Subscription : IAsyncDisposable
 {
@@ -97,7 +98,8 @@ public sealed class Subscription : IAsyncDisposable
             {
                 // CancelAsync stops, then reads _current under this lock: one side sees the other
                 stopped = IsStopped;
-                if (!stopped)
+                // A resume on a lost connection must not replace the consumer of the next one
+                if (!stopped && !connection.IsClosed)
                 {
                     if (_current.Task.IsCompleted)
                         _current = NewCurrent();
@@ -118,11 +120,13 @@ public sealed class Subscription : IAsyncDisposable
 
     /// <summary>
     /// Waits for a consumer other than <paramref name="ended"/>. Null when the subscription is
-    /// stopped.
+    /// stopped. If <paramref name="ended"/> lost its channel but not its connection, the first
+    /// caller starts a new consumer.
     /// </summary>
     private async Task<AmqpConsumer?> NextConsumerAsync(AmqpConsumer? ended)
     {
         Task<AmqpConsumer> next;
+        bool channelClosed = false;
         lock (_lock)
         {
             if (
@@ -130,9 +134,15 @@ public sealed class Subscription : IAsyncDisposable
                 && _current.Task.IsCompletedSuccessfully
                 && _current.Task.Result == ended
             )
+            {
                 _current = NewCurrent();
+                channelClosed =
+                    ended.Channel.IsClosed && !ended.Channel.Connection.IsClosed && !IsStopped;
+            }
             next = _current.Task;
         }
+        if (channelClosed)
+            _ = ResumeOnNewChannelAsync(ended!.Channel);
         try
         {
             return await next.WaitAsync(_stop.Token).ConfigureAwait(false);
@@ -140,6 +150,30 @@ public sealed class Subscription : IAsyncDisposable
         catch (OperationCanceledException)
         {
             return null;
+        }
+    }
+
+    private async Task ResumeOnNewChannelAsync(AmqpChannel closed)
+    {
+        try
+        {
+            Log.SubscriptionChannelClosed(_client.Logger, Queue.Name, closed.CloseReason!.Message);
+            await Task.Delay(_client.ReconnectDelay, _stop.Token).ConfigureAwait(false);
+            await ResumeAsync(closed.Connection, _stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The subscription stopped meanwhile.
+        }
+#pragma warning disable CA1031 // Nothing awaits this task, and the worker waits for its consumer
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            // After a connection loss, the reconnect starts the subscription again.
+            if (closed.Connection.IsClosed)
+                return;
+            Stop(e);
+            Log.SubscriptionResumeFailed(_client.Logger, e, Queue.Name);
         }
     }
 
@@ -171,8 +205,8 @@ public sealed class Subscription : IAsyncDisposable
     }
 
     /// <summary>
-    /// Returns true if the subscription is over. Connection and channel errors wait for a
-    /// reconnect.
+    /// Returns true if the subscription is over. After a connection or channel error, the caller
+    /// waits for the next consumer.
     /// </summary>
     private bool OnConsumerEnded(AmqpException error)
     {

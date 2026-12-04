@@ -67,4 +67,22 @@ internal static partial class Log
 
     [LoggerMessage(14, LogLevel.Error, "A callback on the client's cancellation token failed")]
     public static partial void CancelCallbackFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(
+        15,
+        LogLevel.Warning,
+        "Subscription on {Queue} lost its channel, consuming again on a new one: {Reason}"
+    )]
+    public static partial void SubscriptionChannelClosed(
+        ILogger logger,
+        string queue,
+        string reason
+    );
+
+    [LoggerMessage(16, LogLevel.Error, "Could not resume the subscription on {Queue}, it stopped")]
+    public static partial void SubscriptionResumeFailed(
+        ILogger logger,
+        Exception error,
+        string queue
+    );
 }

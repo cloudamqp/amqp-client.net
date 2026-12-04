@@ -364,13 +364,93 @@ public class ConsumeTests : LowLevelTest
         await FillAsync(setup, queue, 1);
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
-        await consumer.Reader.ReadAsync(Ct); // Completion waits until the buffer is drained
+        await consumer.Reader.ReadAsync(Ct);
 
         await Within(ch.CloseAsync());
 
         await Assert.ThrowsAsync<ChannelClosedException>(() => Within(consumer.Completion));
         Message? back = await setup.BasicGetAsync(queue, true, Ct);
         Assert.True(back!.Redelivered);
+    }
+
+    [Fact]
+    public async Task Closing_the_channel_drops_buffered_messages_that_need_an_ack()
+    {
+        AmqpConnection conn = await ConnectAsync();
+        AmqpChannel setup = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(setup);
+        await FillAsync(setup, queue, 3);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        await BufferedAsync(consumer, 3);
+
+        await Within(ch.CloseAsync());
+
+        Assert.False(consumer.Reader.TryRead(out _));
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Within(consumer.Completion));
+        await Assert.ThrowsAsync<ChannelClosedException>(async () =>
+            await consumer.Reader.WaitToReadAsync(Ct)
+        );
+        while (await MessageCountAsync(setup, queue) < 3)
+            await Task.Delay(20, Ct);
+    }
+
+    [Fact]
+    public async Task Closing_the_channel_keeps_the_buffered_messages_of_a_no_ack_consumer()
+    {
+        AmqpConnection conn = await ConnectAsync();
+        AmqpChannel setup = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(setup);
+        await FillAsync(setup, queue, 3);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
+        await BufferedAsync(consumer, 3);
+
+        await Within(ch.CloseAsync());
+
+        for (int i = 0; i < 3; i++)
+        {
+            Message msg = await consumer.Reader.ReadAsync(Ct);
+            Assert.Equal(i, BitConverter.ToInt32(msg.Body.Span));
+        }
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Within(consumer.Completion));
+        Assert.Equal(0u, await MessageCountAsync(setup, queue));
+    }
+
+    [Fact]
+    public async Task A_broker_cancel_keeps_the_buffered_messages_and_they_can_be_acked()
+    {
+        AmqpConnection conn = await ConnectAsync();
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(ch);
+        await FillAsync(ch, queue, 3);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        await BufferedAsync(consumer, 3);
+        AmqpConsumer empty = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        AmqpChannel other = await conn.OpenChannelAsync(Ct);
+
+        await other.QueueDeleteAsync(queue, cancellationToken: Ct);
+        await Assert.ThrowsAsync<ConsumerCancelledException>(() => Within(empty.Completion));
+
+        for (int i = 0; i < 3; i++)
+        {
+            Message msg = await consumer.Reader.ReadAsync(Ct);
+            Assert.Equal(i, BitConverter.ToInt32(msg.Body.Span));
+            await msg.AckAsync(Ct);
+        }
+        await Assert.ThrowsAsync<ConsumerCancelledException>(() => Within(consumer.Completion));
+        await TempQueueAsync(ch);
+        Assert.False(ch.IsClosed);
+    }
+
+    private async Task BufferedAsync(AmqpConsumer consumer, int count)
+    {
+        while (consumer.Reader.Count < count)
+            await Task.Delay(20, Ct);
     }
 
     [Fact]
