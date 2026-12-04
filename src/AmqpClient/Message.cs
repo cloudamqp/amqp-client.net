@@ -54,7 +54,8 @@ public sealed class Message
     /// deep. <see cref="Properties"/> then has null headers and every other property as sent. If
     /// the properties are broken outside the headers table, <see cref="Properties"/> is empty. The
     /// body is as the broker sent it. <see cref="AmqpClient"/> rejects such a message without
-    /// requeue and does not give it to the handler.
+    /// requeue and does not give it to the handler. In no-ack mode there is nothing to reject:
+    /// the broker has already removed the message.
     /// </summary>
     public MessageDecodeException? PropertiesError { get; internal init; }
 
