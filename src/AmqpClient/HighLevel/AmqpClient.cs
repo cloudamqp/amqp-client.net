@@ -110,9 +110,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// <remarks>
     /// A subscription handler that starts the stop is not waited for, and neither are the other
     /// handlers of its subscription. Ack the message first, or the broker delivers it again. When
-    /// the stop is already running, a call from a handler or from
-    /// <see cref="ClientOptions.OnConnected"/> returns at once, because the stop may be waiting for
-    /// that caller.
+    /// the stop is already running, a call from a handler, from
+    /// <see cref="ClientOptions.OnConnected"/> or from <see cref="ClientOptions.OnFailed"/> returns
+    /// at once, because the stop may be waiting for that caller.
     /// </remarks>
     public Task StopAsync()
     {
@@ -144,7 +144,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
         // WhenAny ignores the failure of a callback on the token, which is thrown after the cleanup
         Task cancelled = _stopping.CancelAsync();
         await Task.WhenAny(cancelled).ConfigureAwait(false);
-        // Inside OnConnected, start or the supervisor waits on this call, so waiting back deadlocks
+        // Inside OnConnected or OnFailed, start or the supervisor waits on this call, so waiting
+        // back deadlocks
         bool inCallback = InOnConnected.Value;
         Task? start;
         lock (_lock)
@@ -300,6 +301,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
                     }
                     foreach (Subscription subscription in Topology.Subscriptions())
                         subscription.Stop(gaveUp);
+                    InOnConnected.Value = true;
                     try
                     {
                         _options.OnFailed?.Invoke(e);

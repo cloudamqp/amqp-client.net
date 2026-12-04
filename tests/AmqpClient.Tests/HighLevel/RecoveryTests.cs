@@ -486,6 +486,34 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task OnFailed_can_block_on_StopAsync()
+    {
+        await using var proxy = new TcpProxy();
+        AmqpClient? client = null;
+        var stopped = Wait.Signal();
+        client = await Clients.StartAsync(
+            proxy.Uri(),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    MaxRetries = 1,
+                    OnFailed = _ =>
+                    {
+                        client!.StopAsync().GetAwaiter().GetResult();
+                        stopped.TrySetResult();
+                    },
+                }
+            )
+        );
+
+        proxy.Down = true;
+        proxy.Cut();
+
+        await Wait.For(stopped.Task);
+        await Wait.For(client.DisposeAsync().AsTask());
+    }
+
+    [Fact]
     public async Task StopAsync_closes_a_connection_that_a_reconnect_finishes_late()
     {
         await using var names = new Names();
