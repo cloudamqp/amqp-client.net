@@ -291,36 +291,6 @@ public class RecoveryTests
     }
 
     [Fact]
-    public async Task A_drop_during_OnConnected_does_not_stop_reconnection()
-    {
-        await using var proxy = new TcpProxy();
-        int calls = 0;
-        var (client, connects) = await ProxiedClientAsync(
-            proxy,
-            new ClientOptions
-            {
-                OnConnected = async c =>
-                {
-                    if (Interlocked.Increment(ref calls) == 2)
-                    {
-                        proxy.Cut();
-                        await Wait.UntilAsync(() => !c.IsConnected, "the drop");
-                    }
-                    await Wait.For(c.QueueAsync(cancellationToken: Wait.Ct));
-                },
-            }
-        );
-        await using var _ = client;
-
-        proxy.Cut();
-        await Wait.UntilAsync(() => connects() == 3, "a reconnect after the drop in OnConnected");
-
-        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
-        await queue.PublishAsync("after", cancellationToken: Wait.Ct);
-        Assert.Equal("after", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
-    }
-
-    [Fact]
     public async Task Client_calls_in_OnConnected_fail_after_its_connection_dropped()
     {
         await using var proxy = new TcpProxy();
@@ -361,8 +331,10 @@ public class RecoveryTests
         Assert.All(await Wait.For(errors.Task), error =>
             Assert.IsType<ConnectionClosedException>(error)
         );
-        await Wait.For(outside);
+        AmqpQueue queue = await Wait.For(outside);
         await Wait.UntilAsync(() => connects() == 3, "a reconnect after the drop in OnConnected");
+        await queue.PublishAsync("after", cancellationToken: Wait.Ct);
+        Assert.Equal("after", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
     }
 
     [Fact]

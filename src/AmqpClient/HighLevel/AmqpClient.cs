@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -170,17 +171,17 @@ public sealed partial class AmqpClient : IAsyncDisposable
         return session;
     }
 
-    // The session whose OnConnected callback the caller runs in. It flows into everything the
-    // callback starts, so Session.OnConnectedRunning tells if the callback is still running.
-    private readonly AsyncLocal<Session?> _onConnectedSession = new();
+    // Holds the session whose OnConnected callback the caller runs in. It flows into everything
+    // the callback starts, and is emptied when the callback returns.
+    private readonly AsyncLocal<StrongBox<Session?>?> _onConnectedRun = new();
 
     private async Task RunOnConnectedAsync(Session session)
     {
         if (_options.OnConnected is not { } onConnected)
             return;
         InOnConnected.Value = true;
-        _onConnectedSession.Value = session;
-        session.OnConnectedRunning = true;
+        var run = new StrongBox<Session?>(session);
+        _onConnectedRun.Value = run;
         try
         {
             await onConnected(this).ConfigureAwait(false);
@@ -193,7 +194,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         }
         finally
         {
-            session.OnConnectedRunning = false;
+            run.Value = null;
         }
     }
 
@@ -286,7 +287,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
                 : new ConnectionClosedException("The client is stopped");
         }
         // The supervisor waits for OnConnected, so a wait for the next session would never end
-        if (_onConnectedSession.Value is { OnConnectedRunning: true } own)
+        if (_onConnectedRun.Value?.Value is { } own)
             own.Connection.ThrowIfClosed();
         // The supervisor may not have seen the drop yet; don't hand out the closed session
         if (session is not null)
@@ -376,7 +377,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
         public AmqpChannel? Ops { get; set; }
         public AmqpChannel? Publish { get; set; }
         public RpcClient? Rpc { get; set; }
-        public bool OnConnectedRunning { get; set; }
     }
 
     private Topology Topology { get; }
