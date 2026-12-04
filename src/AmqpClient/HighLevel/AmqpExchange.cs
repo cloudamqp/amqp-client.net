@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
@@ -15,7 +16,7 @@ public sealed class AmqpExchange
         Client = client;
         Name = name;
         Type = type;
-        _options = options;
+        _options = options with { Arguments = FieldTable.Copy(options.Arguments) };
     }
 
     /// <summary>The client this exchange belongs to.</summary>

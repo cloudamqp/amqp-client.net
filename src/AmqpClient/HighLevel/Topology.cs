@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
@@ -37,6 +38,9 @@ internal sealed class Topology(AmqpClient client)
         IReadOnlyDictionary<string, object?>? Arguments
     )
     {
+        public IReadOnlyDictionary<string, object?>? Arguments { get; } =
+            FieldTable.Copy(Arguments);
+
         public string DestinationName => Queue?.Name ?? Destination;
 
         /// <summary>

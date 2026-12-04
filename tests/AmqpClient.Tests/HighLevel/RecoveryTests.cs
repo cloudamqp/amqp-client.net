@@ -209,6 +209,210 @@ public class RecoveryTests
         );
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_queue_is_declared_again_with_the_arguments_of_its_first_declare(
+        bool deleted
+    )
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int failed = 0;
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                Logger = new LogHook("RestoreFailed", () => Interlocked.Increment(ref failed)),
+            }
+        );
+        await using var _ = client;
+        string first = names.Queue("arguments");
+        string second = names.Queue("arguments-reused");
+        var arguments = new Dictionary<string, object?> { ["x-max-length"] = 10 };
+        await client.QueueAsync(first, new QueueOptions { Arguments = arguments }, Wait.Ct);
+        arguments["x-max-length"] = 20;
+        await client.QueueAsync(second, new QueueOptions { Arguments = arguments }, Wait.Ct);
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        if (deleted)
+            await Mgmt.DeleteQueueAsync(first);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Equal(0, Volatile.Read(ref failed));
+        Assert.Equal(10, Argument(await Mgmt.QueueAsync(first), "x-max-length").GetInt32());
+        Assert.Equal(20, Argument(await Mgmt.QueueAsync(second), "x-max-length").GetInt32());
+    }
+
+    [Fact]
+    public async Task An_exchange_is_declared_again_with_the_arguments_of_its_first_declare()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        string first = names.Exchange("arguments");
+        var arguments = new Dictionary<string, object?> { ["alternate-exchange"] = "amq.fanout" };
+        await client.DirectExchangeAsync(
+            first,
+            new ExchangeOptions { Arguments = arguments },
+            Wait.Ct
+        );
+        arguments["alternate-exchange"] = "amq.topic";
+        await client.DirectExchangeAsync(
+            names.Exchange("arguments-reused"),
+            new ExchangeOptions { Arguments = arguments },
+            Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Mgmt.DeleteExchangeAsync(first);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Equal(
+            "amq.fanout",
+            Argument(await Mgmt.ExchangeAsync(first), "alternate-exchange").GetString()
+        );
+    }
+
+    [Fact]
+    public async Task Bindings_are_restored_with_the_arguments_of_their_bind()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(names.Queue("bound"), cancellationToken: Wait.Ct);
+        var arguments = new Dictionary<string, object?> { ["x-match"] = "all", ["kind"] = "a" };
+        await queue.BindAsync("amq.headers", "", arguments, Wait.Ct);
+        arguments["kind"] = "b";
+        await queue.BindAsync("amq.headers", "", arguments, Wait.Ct);
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Mgmt.DeleteQueueAsync(queue.Name);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Equal(
+            ["a", "b"],
+            (await Mgmt.QueueBindingsAsync(queue.Name))
+                .Where(b => Source(b) == "amq.headers")
+                .Select(b => b.GetProperty("arguments").GetProperty("kind").GetString())
+                .Order()
+        );
+    }
+
+    [Fact]
+    public async Task An_unbind_matches_a_binding_whose_nested_argument_was_changed_afterwards()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(names.Queue("nested"), cancellationToken: Wait.Ct);
+        var kinds = new List<object?> { "a" };
+        await queue.BindAsync(
+            "amq.headers",
+            "",
+            new Dictionary<string, object?> { ["x-match"] = "all", ["kinds"] = kinds },
+            Wait.Ct
+        );
+        kinds.Add("b");
+        await queue.UnbindAsync(
+            "amq.headers",
+            "",
+            new Dictionary<string, object?>
+            {
+                ["x-match"] = "all",
+                ["kinds"] = new List<object?> { "a" },
+            },
+            Wait.Ct
+        );
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.headers"
+        );
+    }
+
+    [Fact]
+    public async Task An_unbind_forgets_its_binding_when_the_arguments_change_during_the_call()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(names.Queue("unbinding"), cancellationToken: Wait.Ct);
+        await queue.BindAsync(
+            "amq.headers",
+            "",
+            new Dictionary<string, object?> { ["x-match"] = "all", ["kind"] = "a" },
+            Wait.Ct
+        );
+
+        var arguments = new Dictionary<string, object?> { ["x-match"] = "all", ["kind"] = "a" };
+        proxy.Freeze();
+        Task unbind = queue.UnbindAsync("amq.headers", "", arguments, Wait.Ct);
+        arguments["kind"] = "b";
+        proxy.Unfreeze();
+        await unbind;
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.headers"
+        );
+    }
+
+    [Fact]
+    public async Task A_subscription_starts_again_with_the_arguments_of_its_first_start()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("priority"), cancellationToken: Wait.Ct);
+        var receiver = Wait.Signal<string>();
+        var arguments = new Dictionary<string, object?> { ["x-priority"] = 10 };
+        await queue.SubscribeAsync(
+            _ =>
+            {
+                receiver.TrySetResult("restored");
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { Arguments = arguments },
+            Wait.Ct
+        );
+        arguments["x-priority"] = 1;
+        await direct.SubscribeAsync(
+            queue.Name,
+            _ =>
+            {
+                receiver.TrySetResult("other");
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-priority"] = 5 },
+            },
+            Wait.Ct
+        );
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await direct.PublishAsync("to the highest priority", "", queue.Name, null, Wait.Ct);
+
+        Assert.Equal("restored", await Wait.For(receiver.Task));
+    }
+
     [Fact]
     public async Task A_server_named_queue_gets_a_new_name_and_stays_bound_and_consumed()
     {
@@ -1334,6 +1538,9 @@ public class RecoveryTests
                 cancellationToken: Wait.Ct
             )
         );
+
+    private static JsonElement Argument(JsonElement? declared, string name) =>
+        declared!.Value.GetProperty("arguments").GetProperty(name);
 
     private static string? Source(JsonElement binding) => binding.GetProperty("source").GetString();
 

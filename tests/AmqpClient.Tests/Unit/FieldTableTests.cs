@@ -177,6 +177,77 @@ public class FieldTableTests
     }
 
     [Fact]
+    public void A_copy_encodes_like_the_original_and_does_not_change_with_it()
+    {
+        byte[] bytes = [1, 2];
+        byte[] memory = [3, 4];
+        var list = new List<object?>
+        {
+            "a",
+            new Dictionary<string, object?> { ["n"] = 1 },
+        };
+        var inner = new Dictionary<string, object?> { ["bytes"] = bytes, ["list"] = list };
+        IDictionary<string, object?> plain = new System.Dynamic.ExpandoObject();
+        plain["decimal"] = 1.5m;
+        var table = new Dictionary<string, object?>
+        {
+            ["inner"] = inner,
+            ["memory"] = new ReadOnlyMemory<byte>(memory),
+            ["plain"] = plain,
+            ["ints"] = new[] { 1, 2 },
+            ["string"] = "text",
+            ["null"] = null,
+            ["time"] = DateTimeOffset.FromUnixTimeSeconds(1704067200),
+        };
+        byte[] encoded = Encode(table);
+
+        Dictionary<string, object?>? copy = FieldTable.Copy(table);
+        bytes[0] = 9;
+        memory[0] = 9;
+        list.Add("b");
+        ((Dictionary<string, object?>)list[1]!)["n"] = 2;
+        inner["more"] = true;
+        plain["decimal"] = 2.5m;
+        table.Remove("string");
+
+        Assert.Equal(encoded, Encode(copy));
+        Assert.NotEqual(encoded, Encode(table));
+        Assert.Null(FieldTable.Copy(null));
+    }
+
+    [Fact]
+    public void A_copy_of_values_nested_more_than_32_levels_deep_throws_argument_exception()
+    {
+        var table = new Dictionary<string, object?>();
+        for (int level = 1; level < 32; level++)
+            table = new Dictionary<string, object?> { ["t"] = table };
+        var deepest = new Dictionary<string, object?> { ["k"] = table };
+        Assert.Equal(Encode(deepest), Encode(FieldTable.Copy(deepest)));
+        Assert.Throws<ArgumentException>(() =>
+            FieldTable.Copy(new Dictionary<string, object?> { ["k"] = deepest })
+        );
+    }
+
+    [Fact]
+    public void A_copy_of_a_value_that_contains_itself_throws_argument_exception()
+    {
+        var list = new List<object?>();
+        list.Add(list);
+        var table = new Dictionary<string, object?> { ["list"] = list };
+        Assert.Throws<ArgumentException>(() => FieldTable.Copy(table));
+        table["list"] = table;
+        Assert.Throws<ArgumentException>(() => FieldTable.Copy(table));
+    }
+
+    [Fact]
+    public void A_copy_of_an_unsupported_dotnet_type_throws_not_supported()
+    {
+        var table = new Dictionary<string, object?> { ["a"] = new object?[] { Guid.NewGuid() } };
+        var error = Assert.Throws<NotSupportedException>(() => FieldTable.Copy(table));
+        Assert.Contains("System.Guid", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Int_boundaries_keep_their_width()
     {
         Assert.Equal("00000007016B49" + "7FFFFFFF", Hex(int.MaxValue));
