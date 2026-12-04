@@ -124,7 +124,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
             // Task.Run, so that no part of the stop runs under the lock
             stop = _stop ??= Task.Run(StopCoreAsync);
         }
-        return running && (Worker.Value is not null || InOnConnected.Value)
+        return running && !stop.IsCompleted && (Worker.Value is not null || InOnConnected.Value)
             ? Task.CompletedTask
             : stop;
     }

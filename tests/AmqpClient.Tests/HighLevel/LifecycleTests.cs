@@ -368,6 +368,39 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task A_handler_gets_the_failure_of_a_stop_that_has_ended()
+    {
+        var client = await Clients.StartAsync(
+            options: new ClientOptions { StopTimeout = TimeSpan.FromMilliseconds(50) }
+        );
+        var queue = await client.TempQueueAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        var seen = Wait.Signal<Exception?>();
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                seen.TrySetResult(await Record.ExceptionAsync(() => client.StopAsync()));
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+        using var failing = client.StoppingToken.Register(() =>
+            throw new InvalidOperationException("boom")
+        );
+
+        var failure = await Record.ExceptionAsync(() => Wait.For(client.StopAsync()));
+        release.SetResult();
+
+        Assert.IsType<AggregateException>(failure);
+        Assert.Same(failure, await Wait.For(seen.Task));
+        await client.Connection!.CloseAsync();
+    }
+
+    [Fact]
     public async Task StopAsync_inside_OnConnected_during_another_StopAsync_does_not_block_it()
     {
         await using var proxy = new TcpProxy();
