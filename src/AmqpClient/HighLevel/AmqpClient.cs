@@ -48,6 +48,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         connectionOptions.Validate();
         _connectionOptions = connectionOptions;
         _options = options ?? new ClientOptions();
+        _options.Validate();
         _logger = _options.Logger ?? NullLogger.Instance;
         Codecs = _options.Codecs ?? new MessageCodecs();
         Topology = new Topology(this);

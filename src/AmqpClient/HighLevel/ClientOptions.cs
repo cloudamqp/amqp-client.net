@@ -43,8 +43,8 @@ public sealed record ClientOptions
     /// for running subscription handlers before they close the connection. After that the
     /// connection closes anyway: the handlers still running can't ack, and the broker delivers
     /// their messages again. <see cref="TimeSpan.Zero"/> does not wait, and
-    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits without a limit. Default 30
-    /// seconds.
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits without a limit. Other
+    /// negative values are rejected. Default 30 seconds.
     /// </summary>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -52,6 +52,19 @@ public sealed record ClientOptions
     /// Serializers and transforms (compression, encryption). Default: JSON and text.
     /// </summary>
     public MessageCodecs? Codecs { get; init; }
+
+    internal void Validate()
+    {
+        if (
+            StopTimeout != System.Threading.Timeout.InfiniteTimeSpan
+            && (StopTimeout < TimeSpan.Zero || StopTimeout.TotalMilliseconds > uint.MaxValue - 1)
+        )
+            throw new ArgumentOutOfRangeException(
+                nameof(StopTimeout),
+                StopTimeout,
+                "Must not be negative or longer than about 49.7 days"
+            );
+    }
 }
 
 /// <summary>Options for <see cref="AmqpClient.SubscribeAsync"/>.</summary>
