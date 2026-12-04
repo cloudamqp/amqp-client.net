@@ -1,0 +1,121 @@
+using CloudAMQP.Amqp.Tests.Support;
+using Xunit;
+
+namespace CloudAMQP.Amqp.Tests.HighLevel;
+
+public class LifecycleTests
+{
+    [Fact]
+    public async Task StartAsync_throws_when_the_first_connect_fails_and_can_be_retried()
+    {
+        await using var proxy = new TcpProxy { Down = true };
+        await using var client = new AmqpClient(proxy.Uri(), Clients.Fast());
+
+        await Assert.ThrowsAnyAsync<Exception>(() => client.StartAsync(Wait.Ct).WaitAsync(Wait.Timeout, Wait.Ct));
+        Assert.False(client.IsStarted);
+        Assert.False(client.IsConnected);
+
+        proxy.Down = false;
+        await Wait.For(client.StartAsync(Wait.Ct));
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task StartAsync_twice_connects_once()
+    {
+        await using var proxy = new TcpProxy();
+        await using var client = new AmqpClient(proxy.Uri());
+        await client.StartAsync(Wait.Ct);
+        await client.StartAsync(Wait.Ct);
+
+        Assert.True(client.IsStarted);
+        Assert.True(client.IsConnected);
+        Assert.Equal(1, proxy.Accepted);
+    }
+
+    [Fact]
+    public async Task Using_the_client_before_StartAsync_throws_InvalidOperationException()
+    {
+        await using var client = new AmqpClient(Broker.Uri);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.QueueAsync("", cancellationToken: Wait.Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishAsync("x", "", "q", cancellationToken: Wait.Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetAsync("q", cancellationToken: Wait.Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => client.SubscribeAsync("q", _ => Task.CompletedTask, cancellationToken: Wait.Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.RpcCallAsync("q", "x", cancellationToken: Wait.Ct));
+    }
+
+    [Fact]
+    public async Task StopAsync_and_DisposeAsync_are_idempotent()
+    {
+        var client = await Clients.StartAsync();
+        await Wait.For(client.StopAsync());
+        await Wait.For(client.StopAsync());
+        await client.DisposeAsync();
+        await client.DisposeAsync();
+
+        Assert.False(client.IsStarted);
+        Assert.False(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task StopAsync_without_StartAsync_returns()
+    {
+        var client = new AmqpClient(Broker.Uri);
+        await Wait.For(client.StopAsync());
+        await client.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Operations_after_StopAsync_fail_with_ConnectionClosedException()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync("", cancellationToken: Wait.Ct);
+        await queue.PublishAsync("before", cancellationToken: Wait.Ct);
+
+        await client.StopAsync();
+
+        Assert.False(client.IsStarted);
+        Assert.False(client.IsConnected);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(queue.PublishAsync("after", cancellationToken: Wait.Ct)));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(client.QueueAsync("", cancellationToken: Wait.Ct)));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(queue.GetAsync(cancellationToken: Wait.Ct)));
+    }
+
+    [Fact]
+    public async Task StopAsync_completes_running_subscriptions()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync("", cancellationToken: Wait.Ct);
+        var subscription = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+
+        await client.StopAsync();
+
+        await Wait.For(subscription.Completion);
+        Assert.True(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task OnConnected_runs_after_connect_and_can_use_the_client()
+    {
+        var declared = Wait.Signal<string>();
+        await using var client = await Clients.StartAsync(options: new ClientOptions
+        {
+            OnConnected = async c => declared.TrySetResult((await c.QueueAsync("", cancellationToken: Wait.Ct)).Name),
+        });
+
+        Assert.NotEmpty(await Wait.For(declared.Task));
+    }
+
+    [Fact]
+    public async Task A_throwing_OnConnected_does_not_fail_StartAsync()
+    {
+        await using var client = await Clients.StartAsync(options: new ClientOptions
+        {
+            OnConnected = _ => throw new InvalidOperationException("boom"),
+        });
+
+        Assert.True(client.IsConnected);
+    }
+}

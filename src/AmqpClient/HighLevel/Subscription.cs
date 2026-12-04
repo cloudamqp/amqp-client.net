@@ -107,7 +107,10 @@ public sealed class Subscription : IAsyncDisposable
             {
                 while (await consumer.Reader.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    while (consumer.Reader.TryRead(out Message? message)) await HandleAsync(message).ConfigureAwait(false);
+                    // After a stop, leave buffered messages unacked so closing the channel requeues them.
+                    while (!IsStopped && consumer.Reader.TryRead(out Message? message))
+                        await HandleAsync(message).ConfigureAwait(false);
+                    if (IsStopped) return;
                 }
             }
             catch (AmqpException e)
