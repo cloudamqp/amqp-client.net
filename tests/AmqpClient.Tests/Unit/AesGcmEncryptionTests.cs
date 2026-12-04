@@ -307,6 +307,22 @@ public class AesGcmEncryptionTests
     }
 
     [Theory]
+    [InlineData(AesGcmEncryption.AlgorithmHeader)]
+    [InlineData(AesGcmEncryption.KeyIdHeader)]
+    public async Task A_transform_that_removes_an_encryption_header_is_refused_on_encode(
+        string header
+    )
+    {
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", KeyA))
+            .AddTransform(new HeaderRemovingTransform(header));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            codecs.EncodeAsync(Plaintext, Context(new Properties()), Ct).AsTask()
+        );
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("gzip")]
     public async Task A_transform_after_encryption_that_keeps_the_properties_round_trips(
@@ -352,5 +368,24 @@ public class AesGcmEncryptionTests
         byte[] copy = key.ToArray();
         key[0] ^= 0xFF;
         Assert.Equal(copy, (await ring.GetKeyAsync("k", Ct)).ToArray());
+    }
+
+    private sealed class HeaderRemovingTransform(string header) : IMessageTransform
+    {
+        public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            context.Properties.Headers!.Remove(header);
+            return ValueTask.FromResult(body);
+        }
+
+        public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(body);
     }
 }

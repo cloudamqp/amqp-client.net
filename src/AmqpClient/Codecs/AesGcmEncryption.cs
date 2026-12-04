@@ -201,11 +201,13 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
 
     internal static byte[] AssociatedData(Properties p)
     {
+        object? algorithm = null;
         object? keyId = null;
+        p.Headers?.TryGetValue(AlgorithmHeader, out algorithm);
         p.Headers?.TryGetValue(KeyIdHeader, out keyId);
         ReadOnlySpan<string?> fields =
         [
-            Algorithm,
+            algorithm as string,
             keyId as string,
             p.ContentType,
             p.ContentEncoding,

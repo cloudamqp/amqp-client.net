@@ -102,7 +102,7 @@ public sealed class MessageCodecs
     /// Adds a transform at the end of the pipeline. Add compression before encryption. A publish
     /// fails with <see cref="InvalidOperationException"/> if a transform after
     /// <see cref="AesGcmEncryption"/> changes the content type, content encoding, message ID or
-    /// key ID header, because no consumer could decrypt that message.
+    /// an encryption header, because no consumer could decrypt that message.
     /// </summary>
     public MessageCodecs AddTransform(IMessageTransform transform)
     {
@@ -162,9 +162,9 @@ public sealed class MessageCodecs
             )
                 throw new InvalidOperationException(
                     $"{transforms[i].GetType().Name} changed the content type, content encoding, "
-                        + $"message ID or key ID after {nameof(AesGcmEncryption)} authenticated "
-                        + "them, so no consumer could decrypt the message. Add it before the "
-                        + "encryption."
+                        + $"message ID or an encryption header after {nameof(AesGcmEncryption)} "
+                        + "authenticated them, so no consumer could decrypt the message. Add it "
+                        + "before the encryption."
                 );
             if (transforms[i] is AesGcmEncryption && i < transforms.Length - 1)
                 authenticated = AesGcmEncryption.AssociatedData(context.Properties);
