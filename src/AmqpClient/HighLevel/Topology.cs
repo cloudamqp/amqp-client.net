@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -55,11 +56,28 @@ internal sealed class Topology(AmqpClient client)
                 return true;
             foreach (KeyValuePair<string, object?> pair in a)
             {
-                if (!b.TryGetValue(pair.Key, out object? value) || !Equals(pair.Value, value))
+                if (!b.TryGetValue(pair.Key, out object? value) || !SameValue(pair.Value, value))
                     return false;
             }
             return true;
         }
+
+        private static bool SameValue(object? a, object? b) =>
+            (a, b) switch
+            {
+                (IReadOnlyDictionary<string, object?> x, IReadOnlyDictionary<string, object?> y) =>
+                    SameArguments(x, y),
+                (byte[] x, byte[] y) => x.AsSpan().SequenceEqual(y),
+                (ReadOnlyMemory<byte> x, ReadOnlyMemory<byte> y) => x.Span.SequenceEqual(y.Span),
+                (IEnumerable x, IEnumerable y)
+                    when a is not (string or byte[]) && b is not (string or byte[]) =>
+                    x.Cast<object?>()
+                        .SequenceEqual(
+                            y.Cast<object?>(),
+                            EqualityComparer<object?>.Create(SameValue)
+                        ),
+                _ => Equals(a, b),
+            };
     }
 
     public AmqpExchange? FindExchange(string name)

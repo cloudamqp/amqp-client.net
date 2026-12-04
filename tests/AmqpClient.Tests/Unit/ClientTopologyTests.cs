@@ -12,6 +12,40 @@ public class ClientTopologyTests
     }
 
     [Fact]
+    public void Bindings_with_equal_nested_argument_values_are_the_same()
+    {
+        static Topology.Binding Binding(object? value) =>
+            new(false, null, "q", "x", "", new Dictionary<string, object?> { ["arg"] = value });
+
+        Assert.True(Binding(new byte[] { 1, 2 }).SameAs(Binding(new byte[] { 1, 2 })));
+        Assert.True(
+            Binding(new ReadOnlyMemory<byte>([1, 2]))
+                .SameAs(Binding(new ReadOnlyMemory<byte>([1, 2])))
+        );
+        Assert.True(
+            Binding(new object?[] { "a", 1, null })
+                .SameAs(Binding(new List<object?> { "a", 1, null }))
+        );
+        Assert.True(
+            Binding(new Dictionary<string, object?> { ["k"] = new List<object?> { "a" } })
+                .SameAs(
+                    Binding(new Dictionary<string, object?> { ["k"] = new List<object?> { "a" } })
+                )
+        );
+        Assert.False(Binding(new byte[] { 1, 2 }).SameAs(Binding(new byte[] { 1, 3 })));
+        Assert.False(
+            Binding(new List<object?> { "a" }).SameAs(Binding(new List<object?> { "a", "b" }))
+        );
+        Assert.False(
+            Binding(new Dictionary<string, object?> { ["k"] = new List<object?> { "a" } })
+                .SameAs(
+                    Binding(new Dictionary<string, object?> { ["k"] = new List<object?> { "b" } })
+                )
+        );
+        Assert.False(Binding(new byte[] { 1 }).SameAs(Binding(new object[] { (byte)1 })));
+    }
+
+    [Fact]
     public async Task Removing_the_last_subscription_forgets_an_auto_delete_queue()
     {
         await using var client = new AmqpClient("amqp://localhost");
