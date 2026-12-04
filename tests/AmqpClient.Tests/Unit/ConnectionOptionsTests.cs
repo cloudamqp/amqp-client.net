@@ -207,4 +207,11 @@ public class ConnectionOptionsTests
         var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
         Assert.Equal(param, error.ParamName);
     }
+
+    [Fact]
+    public void ToString_brackets_an_IPv6_host() =>
+        Assert.Equal(
+            "amqp://guest@[::1]:5672/%2F",
+            ConnectionOptions.Parse("amqp://[::1]").ToString()
+        );
 }

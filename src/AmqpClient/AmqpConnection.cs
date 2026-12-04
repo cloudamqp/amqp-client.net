@@ -296,6 +296,11 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         );
         int size =
             WireWriter.LongStringSize(secret) + WireWriter.ShortStringSize(reason, nameof(reason));
+        if (FrameMax > 0 && size + 4 + FrameType.Overhead > FrameMax)
+            throw new ArgumentException(
+                $"The secret is {size} bytes with the reason, more than frame_max {FrameMax}",
+                nameof(secret)
+            );
         await WriteAsync(
                 (secret, reason, size),
                 static (output, s) =>

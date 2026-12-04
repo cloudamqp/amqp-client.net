@@ -58,10 +58,13 @@ public sealed record MessageContext(Properties Properties, string Exchange, stri
 /// </summary>
 public sealed class MessageCodecs
 {
-    private readonly Dictionary<string, IMessageSerializer> _serializers = new(
+    // Registration copies and swaps, so publishes and consumes that run at the same time read a
+    // stable snapshot without a lock
+    private readonly object _lock = new();
+    private volatile Dictionary<string, IMessageSerializer> _serializers = new(
         StringComparer.OrdinalIgnoreCase
     );
-    private readonly List<IMessageTransform> _transforms = [];
+    private volatile IMessageTransform[] _transforms = [];
 
     /// <summary>Creates codecs with the JSON and text serializers.</summary>
     public MessageCodecs()
@@ -81,7 +84,15 @@ public sealed class MessageCodecs
     public MessageCodecs AddSerializer(IMessageSerializer serializer)
     {
         ArgumentNullException.ThrowIfNull(serializer);
-        _serializers[serializer.ContentType] = serializer;
+        lock (_lock)
+        {
+            var serializers = new Dictionary<string, IMessageSerializer>(
+                _serializers,
+                StringComparer.OrdinalIgnoreCase
+            );
+            serializers[serializer.ContentType] = serializer;
+            _serializers = serializers;
+        }
         return this;
     }
 
@@ -91,7 +102,8 @@ public sealed class MessageCodecs
     public MessageCodecs AddTransform(IMessageTransform transform)
     {
         ArgumentNullException.ThrowIfNull(transform);
-        _transforms.Add(transform);
+        lock (_lock)
+            _transforms = [.. _transforms, transform];
         return this;
     }
 
@@ -130,7 +142,8 @@ public sealed class MessageCodecs
         CancellationToken cancellationToken
     )
     {
-        foreach (IMessageTransform transform in _transforms)
+        IMessageTransform[] transforms = _transforms;
+        foreach (IMessageTransform transform in transforms)
             body = await transform
                 .EncodeAsync(body, context, cancellationToken)
                 .ConfigureAwait(false);
@@ -143,14 +156,15 @@ public sealed class MessageCodecs
     internal async ValueTask DecodeAsync(Message message, CancellationToken cancellationToken)
     {
         message.Codecs = this;
-        if (_transforms.Count == 0)
+        IMessageTransform[] transforms = _transforms;
+        if (transforms.Length == 0)
             return;
         var context = new MessageContext(message.Properties, message.Exchange, message.RoutingKey);
         ReadOnlyMemory<byte> body = message.Body;
         try
         {
-            for (int i = _transforms.Count - 1; i >= 0; i--)
-                body = await _transforms[i]
+            for (int i = transforms.Length - 1; i >= 0; i--)
+                body = await transforms[i]
                     .DecodeAsync(body, context, cancellationToken)
                     .ConfigureAwait(false);
         }

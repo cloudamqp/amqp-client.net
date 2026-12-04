@@ -205,5 +205,7 @@ public sealed record ConnectionOptions
 
     /// <summary>Hides the password.</summary>
     public override string ToString() =>
-        $"{(Tls ? "amqps" : "amqp")}://{User}@{Host}:{Port}/{Uri.EscapeDataString(VirtualHost)}";
+        $"{(Tls ? "amqps" : "amqp")}://{User}@{UriHost}:{Port}/{Uri.EscapeDataString(VirtualHost)}";
+
+    private string UriHost => Host.Contains(':', StringComparison.Ordinal) ? $"[{Host}]" : Host;
 }

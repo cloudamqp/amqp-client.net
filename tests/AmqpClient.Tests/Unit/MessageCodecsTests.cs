@@ -266,4 +266,41 @@ public class MessageCodecsTests
             CancellationToken cancellationToken
         ) => throw error;
     }
+
+    private sealed class GatedTransform(Task gate) : IMessageTransform
+    {
+        public async ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            await gate;
+            return body;
+        }
+
+        public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
+            ReadOnlyMemory<byte> body,
+            MessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(body);
+    }
+
+    [Fact]
+    public async Task AddTransform_during_an_encode_does_not_break_that_encode()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var codecs = new MessageCodecs().AddTransform(new GatedTransform(gate.Task));
+        var context = new MessageContext(new Properties(), "ex", "rk");
+        ValueTask<ReadOnlyMemory<byte>> encode = codecs.EncodeAsync(
+            "x"u8.ToArray(),
+            context,
+            TestContext.Current.CancellationToken
+        );
+
+        codecs.AddTransform(new GzipTransform());
+        gate.SetResult();
+
+        Assert.Equal("x"u8.ToArray(), (await encode).ToArray());
+    }
 }

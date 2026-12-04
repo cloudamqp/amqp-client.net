@@ -244,4 +244,17 @@ public class ConnectionTests : LowLevelTest
             Assert.True(error is null or ConnectionClosedException, error?.ToString());
         }
     }
+
+    [Fact]
+    public async Task UpdateSecretAsync_larger_than_frame_max_throws_and_keeps_the_connection()
+    {
+        AmqpConnection conn = await ConnectAsync();
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            conn.UpdateSecretAsync(new string('x', 200_000), "refresh", Ct)
+        );
+
+        Assert.False(conn.IsClosed);
+        await TempQueueAsync(await conn.OpenChannelAsync(Ct));
+    }
 }
