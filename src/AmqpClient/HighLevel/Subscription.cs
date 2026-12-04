@@ -52,7 +52,8 @@ public sealed class Subscription : IAsyncDisposable
 
     /// <summary>
     /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/>
-    /// if the broker cancelled it, for example because the queue was deleted, and with
+    /// if the broker cancelled it, for example because the queue was deleted, with
+    /// <see cref="ChannelClosedException"/> if it could not start again after a reconnect, and with
     /// <see cref="ConnectionClosedException"/> if the client gave up reconnecting.
     /// </summary>
     public Task Completion => _completion.Task;

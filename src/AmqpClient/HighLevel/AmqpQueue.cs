@@ -84,8 +84,9 @@ public sealed class AmqpQueue
 
     /// <summary>
     /// Consumes as an async stream. Ack each message yourself. Breaking out of the loop cancels the
-    /// consumer and returns unacked messages to the queue. The stream ends when the client stops,
-    /// and throws <see cref="ConnectionClosedException"/> when the client gives up reconnecting.
+    /// consumer and returns unacked messages to the queue. The stream ends when the client stops.
+    /// It throws the exception that <see cref="Subscription.Completion"/> faults with, for example
+    /// <see cref="ConnectionClosedException"/> when the client gives up reconnecting.
     /// </summary>
     public async IAsyncEnumerable<Message> ConsumeAsync(
         ushort prefetch = 20,

@@ -367,6 +367,43 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task ConsumeAsync_throws_when_its_queue_is_gone_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var __ = client;
+        await using var direct = await Clients.StartAsync();
+        string name = names.Queue("consume-gone");
+        await direct.QueueAsync(name, cancellationToken: Wait.Ct);
+        // Not declared through this client, so the client does not declare it again
+        var queue = new AmqpQueue(client, name, new QueueOptions());
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        timeout.CancelAfter(Wait.Timeout);
+        Task consume = Task.Run(
+            async () =>
+            {
+                await foreach (Message _ in queue.ConsumeAsync(cancellationToken: timeout.Token))
+                { }
+            },
+            Wait.Ct
+        );
+        await Wait.UntilAsync(
+            async () => (await Mgmt.QueueAsync(name))?.GetProperty("consumers").GetInt32() == 1,
+            "the consumer"
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Mgmt.DeleteQueueAsync(name);
+        proxy.Down = false;
+
+        await Assert.ThrowsAsync<ChannelClosedException>(() => consume);
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
     public async Task A_throwing_OnFailed_does_not_break_the_stop()
     {
         await using var proxy = new TcpProxy();
