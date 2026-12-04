@@ -43,4 +43,7 @@ internal static partial class Log
 
     [LoggerMessage(10, LogLevel.Error, "OnError callback for queue {Queue} failed")]
     public static partial void OnErrorFailed(ILogger logger, Exception error, string queue);
+
+    [LoggerMessage(11, LogLevel.Error, "OnFailed callback failed")]
+    public static partial void OnFailedFailed(ILogger logger, Exception error);
 }

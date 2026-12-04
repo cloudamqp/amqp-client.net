@@ -31,6 +31,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private Session? _session;
     private Task _supervisor = Task.CompletedTask;
     private int _started;
+    private int _stopRequested;
     private Task? _start;
     private Exception? _stopReason;
 
@@ -102,7 +103,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// <summary>Closes the connection and stops reconnecting. Pending operations fail.</summary>
     public async Task StopAsync()
     {
-        if (_stopping.IsCancellationRequested)
+        if (Interlocked.Exchange(ref _stopRequested, 1) == 1)
             return;
         await _stopping.CancelAsync().ConfigureAwait(false);
         // Inside OnConnected, start or the supervisor waits on this call, so waiting back deadlocks
@@ -236,8 +237,19 @@ public sealed partial class AmqpClient : IAsyncDisposable
                     );
                     Volatile.Write(ref _stopReason, gaveUp);
                     _ready.TrySetException(gaveUp);
-                    _options.OnFailed?.Invoke(e);
                     await _stopping.CancelAsync().ConfigureAwait(false);
+                    foreach (Subscription subscription in Topology.Subscriptions())
+                        subscription.Stop(gaveUp);
+                    try
+                    {
+                        _options.OnFailed?.Invoke(e);
+                    }
+#pragma warning disable CA1031 // User callback: log and finish the stop
+                    catch (Exception failure)
+#pragma warning restore CA1031
+                    {
+                        Log.OnFailedFailed(_logger, failure);
+                    }
                     return null;
                 }
             }

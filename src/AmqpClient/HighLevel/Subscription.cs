@@ -46,13 +46,15 @@ public sealed class Subscription : IAsyncDisposable
         _current.Task.IsCompletedSuccessfully ? _current.Task.Result.Tag : null;
 
     /// <summary>
-    /// True after <see cref="CancelAsync"/>, or when the broker cancelled the consumer.
+    /// True after <see cref="CancelAsync"/> or <see cref="AmqpClient.StopAsync"/>, when the broker
+    /// cancelled the consumer, or when the client gave up reconnecting.
     /// </summary>
     public bool IsStopped => Volatile.Read(ref _stopped) == 1;
 
     /// <summary>
     /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/>
-    /// if the broker cancelled it, for example because the queue was deleted.
+    /// if the broker cancelled it, for example because the queue was deleted, and with
+    /// <see cref="ConnectionClosedException"/> if the client gave up reconnecting.
     /// </summary>
     public Task Completion => _completion.Task;
 

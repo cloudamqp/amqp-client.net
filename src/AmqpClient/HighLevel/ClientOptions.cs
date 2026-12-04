@@ -18,7 +18,9 @@ public sealed record ClientOptions
     public Func<AmqpClient, Task>? OnConnected { get; init; }
 
     /// <summary>
-    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached.
+    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached. The
+    /// client is stopped by then, and its subscriptions end with a
+    /// <see cref="ConnectionClosedException"/>. Exceptions are logged.
     /// </summary>
     public Action<Exception>? OnFailed { get; init; }
 

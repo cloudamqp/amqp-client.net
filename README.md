@@ -101,6 +101,8 @@ var client = new AmqpClient("amqp://localhost", new ClientOptions
 
 When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name.
 
+After `MaxRetries` failed attempts, the client stops. Operations fail with `ConnectionClosedException`. `Subscription.Completion` fails with the same exception, and a `ConsumeAsync` loop throws it. Then the client calls `OnFailed`.
+
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
 
 An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.

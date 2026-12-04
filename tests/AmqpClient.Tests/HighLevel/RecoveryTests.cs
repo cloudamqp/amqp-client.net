@@ -318,6 +318,110 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task Giving_up_after_MaxRetries_ends_the_subscription()
+    {
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy, new ClientOptions { MaxRetries = 1 });
+        await using var __ = client;
+        var queue = await client.TempQueueAsync();
+        var subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        proxy.Cut();
+
+        var gaveUp = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Wait.For(subscription.Completion)
+        );
+        Assert.Contains("Gave up", gaveUp.Message, StringComparison.Ordinal);
+        Assert.True(subscription.IsStopped);
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_throws_when_the_client_gives_up()
+    {
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy, new ClientOptions { MaxRetries = 1 });
+        await using var __ = client;
+        var queue = await client.TempQueueAsync();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        timeout.CancelAfter(Wait.Timeout);
+        Task consume = Task.Run(
+            async () =>
+            {
+                await foreach (Message _ in queue.ConsumeAsync(cancellationToken: timeout.Token))
+                { }
+            },
+            Wait.Ct
+        );
+        await Wait.UntilAsync(
+            async () =>
+                (await Mgmt.QueueAsync(queue.Name))?.GetProperty("consumers").GetInt32() == 1,
+            "the consumer"
+        );
+
+        proxy.Down = true;
+        proxy.Cut();
+
+        var gaveUp = await Assert.ThrowsAsync<ConnectionClosedException>(() => consume);
+        Assert.Contains("Gave up", gaveUp.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_throwing_OnFailed_does_not_break_the_stop()
+    {
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                MaxRetries = 1,
+                OnFailed = _ => throw new InvalidOperationException("boom"),
+            }
+        );
+        await using var __ = client;
+
+        proxy.Down = true;
+        proxy.Cut();
+        await Wait.UntilAsync(() => !client.IsStarted, "the client to give up");
+
+        await Wait.For(client.StopAsync());
+    }
+
+    [Fact]
+    public async Task StopAsync_after_giving_up_waits_for_OnFailed()
+    {
+        await using var proxy = new TcpProxy();
+        var failing = Wait.Signal();
+        using var release = new ManualResetEventSlim();
+        var (client, _) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                MaxRetries = 1,
+                OnFailed = _ =>
+                {
+                    failing.TrySetResult();
+                    release.Wait(Wait.Timeout, Wait.Ct);
+                },
+            }
+        );
+        await using var __ = client;
+
+        proxy.Down = true;
+        proxy.Cut();
+        await Wait.For(failing.Task);
+        Task stop = client.StopAsync();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(stop.IsCompleted);
+        release.Set();
+
+        await Wait.For(stop);
+    }
+
+    [Fact]
     public async Task StopAsync_during_the_reconnect_backoff_returns_promptly()
     {
         await using var proxy = new TcpProxy();
