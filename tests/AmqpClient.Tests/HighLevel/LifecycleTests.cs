@@ -5,15 +5,6 @@ namespace CloudAMQP.Amqp.Tests.HighLevel;
 
 public class LifecycleTests
 {
-    private static Task UnackedIsZeroAsync(string queue) =>
-        Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 0,
-            "the broker to settle or requeue the message"
-        );
-
     [Fact]
     public async Task StartAsync_throws_when_the_first_connect_fails_and_can_be_retried()
     {
@@ -166,7 +157,10 @@ public class LifecycleTests
 
         Assert.True(subscription.Completion.IsCompletedSuccessfully);
         await using var check = await Clients.StartAsync();
-        await UnackedIsZeroAsync(queue.Name);
+        await Wait.UntilAsync(
+            async () => await Mgmt.UnackedAsync(queue.Name) == 0,
+            "the broker to settle or requeue the message"
+        );
         Assert.Null(await check.GetAsync(queue.Name, noAck: true, Wait.Ct));
     }
 
@@ -201,7 +195,10 @@ public class LifecycleTests
         release.SetResult();
         await Wait.For(subscription.Completion);
         await using var check = await Clients.StartAsync();
-        await UnackedIsZeroAsync(queue.Name);
+        await Wait.UntilAsync(
+            async () => await Mgmt.UnackedAsync(queue.Name) == 0,
+            "the broker to settle or requeue the message"
+        );
         var again = await check.GetAsync(queue.Name, noAck: true, Wait.Ct);
         Assert.True(again!.Redelivered);
     }

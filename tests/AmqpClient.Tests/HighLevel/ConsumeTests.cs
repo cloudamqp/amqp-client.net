@@ -154,11 +154,7 @@ public class ConsumeTests
         await second.AckAsync(Wait.Ct);
         Assert.Null(await queue.GetAsync(cancellationToken: Wait.Ct));
         await Wait.UntilAsync(
-            async () =>
-                await ReadyAsync(queue) == 0
-                && (await Mgmt.QueueAsync(queue.Name))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 0,
+            async () => await ReadyAsync(queue) == 0 && await Mgmt.UnackedAsync(queue.Name) == 0,
             "an empty queue"
         );
     }

@@ -237,10 +237,7 @@ public class SubscribeTests
             await queue.PublishAsync(i, cancellationToken: Wait.Ct);
         await Wait.For(running.Task);
         await Wait.UntilAsync(
-            async () =>
-                (await Mgmt.QueueAsync(queue.Name))!
-                    .Value.GetProperty("messages_unacknowledged")
-                    .GetInt32() == 5,
+            async () => await Mgmt.UnackedAsync(queue.Name) == 5,
             "five unacked messages"
         );
 

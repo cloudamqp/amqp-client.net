@@ -120,6 +120,9 @@ internal static class Mgmt
 
     public static Task<JsonElement?> QueueAsync(string name) => GetAsync(Path("queues", name));
 
+    public static async Task<int> UnackedAsync(string queue) =>
+        (await QueueAsync(queue))!.Value.GetProperty("messages_unacknowledged").GetInt32();
+
     public static Task<JsonElement?> ExchangeAsync(string name) =>
         GetAsync(Path("exchanges", name));
 
