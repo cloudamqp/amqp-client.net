@@ -366,6 +366,44 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_subscription_that_fails_to_resume_does_not_leak_a_channel()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int connects = 0;
+        await using var client = await Clients.StartAsync(
+            proxy.Uri("?channel_max=2"),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await direct.QueueAsync(names.Queue("gone"), cancellationToken: Wait.Ct);
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => Volatile.Read(ref connects) == 2, "a reconnect");
+
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(subscription.Completion));
+        // The restore holds one channel, so the publish channel is the second of two
+        await client.PublishAsync("fits", "", queue.Name, cancellationToken: Wait.Ct);
+    }
+
+    [Fact]
     public async Task A_publish_waits_for_the_reconnect_while_the_broker_is_unreachable()
     {
         await using var names = new Names();

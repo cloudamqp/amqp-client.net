@@ -260,9 +260,10 @@ internal sealed class Topology(AmqpClient client)
         catch (ChannelClosedException e)
         {
             Log.RestoreFailed(client.Logger, e, what);
-            session.Ops = await session
-                .Connection.OpenChannelAsync(CancellationToken.None)
-                .ConfigureAwait(false);
+            if (session.Ops!.IsClosed)
+                session.Ops = await session
+                    .Connection.OpenChannelAsync(CancellationToken.None)
+                    .ConfigureAwait(false);
         }
     }
 }
