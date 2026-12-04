@@ -27,7 +27,8 @@ await client.StartAsync();
 AmqpQueue queue = await client.QueueAsync("orders");
 
 // The client acks the message when the handler returns.
-// When the handler throws, the client requeues the message 1 time. See "Handler errors".
+// When the handler throws on a first delivery, the client requeues the message.
+// See "Handler errors".
 await queue.SubscribeAsync(async msg =>
 {
     Order? order = msg.Parse<Order>();
@@ -78,9 +79,11 @@ When the loop stops, the client cancels the consumer. The broker requeues the un
 
 ### Handler errors
 
-When a subscription handler throws, the client logs the error, calls `SubscribeOptions.OnError` and rejects the message. It requeues the message if this was the first delivery. If the message has `Redelivered` set, the client rejects it without requeue, and the broker dead-letters or discards it. Thus a failing message cannot loop forever, but a queue without a dead-letter exchange loses it.
+When a subscription handler throws, the client logs the error, calls `SubscribeOptions.OnError` and rejects the message. If the message does not have `Redelivered` set, the client requeues it, and the broker delivers it again with `Redelivered` set. If the message has `Redelivered` set, the client rejects it without requeue, and the broker dead-letters or discards it. Thus a failing message cannot loop forever.
 
-The broker also sets `Redelivered` when it delivers a message again after a connection loss. Such a message gets no second try. If `msg.Parse<T>()` cannot deserialize the body, the client rejects the message without requeue on the first delivery too. With `RequeueOnReject = false`, the client never requeues. To retry in another way, catch the exception in the handler and settle the message there, for example with `msg.RejectAsync(requeue: true)` after a delay.
+`Redelivered` does not mean that the handler failed before. The broker sets it on every message that it delivers again, for any reason. Messages that the broker delivers again after a connection loss, a subscription stop or an app restart (including prefetched messages that the handler never saw) get no second try. The same applies to a message that goes back to the queue from `GetAsync` or `ConsumeAsync`. Thus each stop, restart or deploy of a consumer leaves up to `Prefetch` messages without a second try. If the handler throws 1 time for such a message, a queue without a dead-letter exchange loses it. To keep these messages, declare the queue with the `x-dead-letter-exchange` argument.
+
+If `msg.Parse<T>()` cannot deserialize the body, the client rejects the message without requeue on the first delivery too. With `RequeueOnReject = false`, the client never requeues. To retry in another way, catch the exception in the handler and settle the message there, for example with `msg.RejectAsync(requeue: true)` after a delay.
 
 ### RPC
 

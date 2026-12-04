@@ -57,9 +57,11 @@ public sealed record SubscribeOptions
     public bool NoAck { get; init; }
 
     /// <summary>
-    /// Requeue a message the first time its handler throws. A message that fails with
-    /// <see cref="Message.Redelivered"/> set, or that <see cref="Message.Parse{T}"/> can't
-    /// deserialize, is rejected without requeue: the broker dead-letters or drops it. False never
+    /// Requeue a message when its handler throws, unless <see cref="Message.Redelivered"/> is set
+    /// or <see cref="Message.Parse{T}"/> can't deserialize it. Then it is rejected without requeue:
+    /// the broker dead-letters or drops it. The broker sets <see cref="Message.Redelivered"/> on
+    /// every message it delivers again, also after a connection loss or a stopped consumer whose
+    /// prefetched messages the handler never saw, so those messages get no second try. False never
     /// requeues. Default true.
     /// </summary>
     public bool RequeueOnReject { get; init; } = true;
