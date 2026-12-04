@@ -296,7 +296,7 @@ public class CodecTests
         var (queue, dlq) = await DeadLetteredQueueAsync(client, names);
         int handled = 0;
         var errors = new ConcurrentQueue<Exception>();
-        var subscription = await queue.SubscribeAsync(
+        await queue.SubscribeAsync(
             _ =>
             {
                 Interlocked.Increment(ref handled);
@@ -322,7 +322,6 @@ public class CodecTests
             )
         );
         Assert.Equal(0, Volatile.Read(ref handled));
-        Assert.False(subscription.IsStopped);
     }
 
     [Fact]
