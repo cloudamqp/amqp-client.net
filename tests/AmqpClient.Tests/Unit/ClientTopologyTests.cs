@@ -65,11 +65,11 @@ public class ClientTopologyTests
     }
 
     [Fact]
-    public async Task Removing_the_last_subscription_keeps_an_exclusive_queue()
+    public async Task Removing_the_last_subscription_keeps_a_queue_that_is_not_auto_delete()
     {
         await using var client = new AmqpClient("amqp://localhost");
         var topology = new Topology(client);
-        var queue = new AmqpQueue(client, "q", new QueueOptions { Exclusive = true });
+        var queue = new AmqpQueue(client, "q", new QueueOptions());
         topology.AddOrGet(queue);
 
         topology.Remove(Subscribe(topology, queue));

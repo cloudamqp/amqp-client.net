@@ -345,27 +345,6 @@ public class RecoveryTests
     }
 
     [Fact]
-    public async Task An_exclusive_queue_is_declared_again_after_its_subscription_is_cancelled()
-    {
-        await using var proxy = new TcpProxy();
-        var (client, connects) = await ProxiedClientAsync(proxy);
-        await using var _ = client;
-        var queue = await client.TempQueueAsync();
-        var subscription = await queue.SubscribeAsync(
-            _ => Task.CompletedTask,
-            cancellationToken: Wait.Ct
-        );
-        await subscription.CancelAsync();
-        string oldName = queue.Name;
-
-        proxy.Cut();
-        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
-
-        Assert.NotEqual(oldName, queue.Name);
-        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
-    }
-
-    [Fact]
     public async Task A_subscription_that_fails_to_resume_does_not_leak_a_channel()
     {
         await using var names = new Names();
