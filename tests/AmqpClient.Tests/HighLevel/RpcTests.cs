@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Numerics;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -165,6 +167,36 @@ public class RpcTests
         );
 
         Assert.Equal(5, reply.Parse<Response>()!.Doubled);
+    }
+
+    [Fact]
+    public async Task The_next_correlation_id_does_not_follow_from_the_previous_one()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var ids = new List<BigInteger>();
+
+        for (int i = 0; i < 2; i++)
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                client.RpcCallAsync(
+                    queue.Name,
+                    new Request(i),
+                    TimeSpan.FromMilliseconds(100),
+                    cancellationToken: Wait.Ct
+                )
+            );
+            var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+            ids.Add(
+                BigInteger.Parse(
+                    "0" + request.Properties.CorrelationId,
+                    NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture
+                )
+            );
+        }
+
+        Assert.NotEqual(ids[0] + 1, ids[1]);
     }
 
     [Fact]
