@@ -12,8 +12,7 @@ namespace CloudAMQP.Amqp.Tests.Support;
 public sealed class TcpProxy : IAsyncDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-    private readonly string _targetHost;
-    private readonly int _targetPort;
+    private readonly ConnectionOptions _broker = ConnectionOptions.Parse(Broker.Uri);
     private readonly ConcurrentDictionary<Pair, byte> _pairs = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _acceptLoop;
@@ -24,17 +23,20 @@ public sealed class TcpProxy : IAsyncDisposable
 
     public TcpProxy()
     {
-        var broker = new System.Uri(Broker.Uri);
-        _targetHost = broker.Host;
-        _targetPort = broker.IsDefaultPort ? 5672 : broker.Port;
         _listener.Start();
         _acceptLoop = AcceptLoopAsync();
     }
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
-    /// <summary>AMQP URI through the proxy.</summary>
-    public string Uri(string query = "") => $"amqp://guest:guest@127.0.0.1:{Port}/{query}";
+    /// <summary>
+    /// AMQP URI through the proxy, with the user, password and vhost of the broker URI. The proxy
+    /// forwards plain TCP, so it does not work with an amqps broker URI.
+    /// </summary>
+    public string Uri(string query = "") =>
+        $"amqp://{System.Uri.EscapeDataString(_broker.User)}"
+        + $":{System.Uri.EscapeDataString(_broker.Password)}@127.0.0.1:{Port}"
+        + $"/{System.Uri.EscapeDataString(_broker.VirtualHost)}{query}";
 
     /// <summary>Connections accepted so far.</summary>
     public int Accepted => Volatile.Read(ref _accepted);
@@ -94,7 +96,7 @@ public sealed class TcpProxy : IAsyncDisposable
         var server = new TcpClient();
         try
         {
-            await server.ConnectAsync(_targetHost, _targetPort, _stop.Token);
+            await server.ConnectAsync(_broker.Host, _broker.Port, _stop.Token);
         }
         catch (Exception)
         {
