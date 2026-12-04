@@ -68,20 +68,24 @@ public class RecoveryTests
         await using var direct = await Clients.StartAsync();
         var queue = await client.QueueAsync(names.Queue("resume"), cancellationToken: Wait.Ct);
         var received = new ConcurrentQueue<string>();
+        int acked = 0;
         var subscription = await queue.SubscribeAsync(
-            m =>
+            async m =>
             {
                 received.Enqueue(m.BodyString);
-                return Task.CompletedTask;
+                await m.AckAsync(Wait.Ct);
+                // The reply comes on the same channel, so the broker has handled the ack by then
+                await m.Channel.QueueDeclareAsync(
+                    queue.Name,
+                    passive: true,
+                    cancellationToken: Wait.Ct
+                );
+                Interlocked.Increment(ref acked);
             },
             cancellationToken: Wait.Ct
         );
         await direct.PublishAsync("before", "", queue.Name, cancellationToken: Wait.Ct);
-        await Wait.UntilAsync(() => received.Count == 1, "the first message");
-        await Wait.UntilAsync(
-            async () => await Mgmt.UnackedAsync(queue.Name) == 0,
-            "the broker to get the ack"
-        );
+        await Wait.UntilAsync(() => Volatile.Read(ref acked) == 1, "the broker to get the ack");
         string? firstTag = subscription.ConsumerTag;
 
         proxy.Down = true;
@@ -946,9 +950,11 @@ public class RecoveryTests
             await message.AckAsync(Wait.Ct);
             if (bodies.Count == 2)
                 break;
-            await Wait.UntilAsync(
-                async () => await Mgmt.UnackedAsync(queue.Name) == 0,
-                "the broker to get the ack"
+            // The reply comes on the same channel, so the broker has handled the ack by then
+            await message.Channel.QueueDeclareAsync(
+                queue.Name,
+                passive: true,
+                cancellationToken: Wait.Ct
             );
             proxy.Cut();
             await Wait.UntilAsync(() => connects() == 2, "a reconnect");
