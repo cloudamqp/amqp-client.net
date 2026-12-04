@@ -158,6 +158,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
         _ready.TrySetException(new ConnectionClosedException("The client is stopped"));
         if (!inCallback)
             await _supervisor.ConfigureAwait(false);
+        // A reconnect that was past its last cancellation check has set its session only now
+        if (_session is { } late && late != session)
+            await late.Connection.CloseAsync().ConfigureAwait(false);
     }
 
     private static readonly AsyncLocal<bool> InOnConnected = new();

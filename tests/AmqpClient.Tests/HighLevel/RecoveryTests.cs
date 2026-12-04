@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using CloudAMQP.Amqp.Tests.Support;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -456,6 +457,43 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task StopAsync_closes_a_connection_that_a_reconnect_finishes_late()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var direct = await Clients.StartAsync();
+        AmqpClient? client = null;
+        Task? waiting = null;
+        Task? stop = null;
+        // The failed declare is the last step of the reconnect, and nothing after it is cancellable
+        var logger = new RestoreFailedHook(() =>
+        {
+            stop = client!.StopAsync();
+            // The stop fails the waiting operation after it has looked for a connection to close
+            ((IAsyncResult)waiting!).AsyncWaitHandle.WaitOne(Wait.Timeout);
+        });
+        client = await Clients.StartAsync(
+            proxy.Uri(),
+            Clients.Fast(new ClientOptions { Logger = logger })
+        );
+        await using var _ = client;
+        string name = names.Queue("late");
+        await client.QueueAsync(name, cancellationToken: Wait.Ct);
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Mgmt.DeleteQueueAsync(name);
+        await direct.QueueAsync(name, new QueueOptions { Durable = false }, Wait.Ct);
+        waiting = client.QueueAsync(cancellationToken: Wait.Ct);
+
+        proxy.Down = false;
+        await Wait.UntilAsync(() => stop is not null, "the reconnect to fail the declare");
+        await Wait.For(stop!);
+
+        Assert.False(client.IsConnected);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => waiting);
+    }
+
+    [Fact]
     public async Task StopAsync_during_the_reconnect_backoff_returns_promptly()
     {
         await using var proxy = new TcpProxy();
@@ -571,6 +609,26 @@ public class RecoveryTests
                 await client.RpcCallAsync(queue, 2, Wait.Timeout, cancellationToken: Wait.Ct)
             ).Parse<int>()
         );
+    }
+
+    private sealed class RestoreFailedHook(Action hook) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            if (eventId.Name == "RestoreFailed")
+                hook();
+        }
     }
 
     private static string? Source(JsonElement binding) => binding.GetProperty("source").GetString();
