@@ -35,20 +35,20 @@ public class FrameTests
     [Fact]
     public void Header_frame_without_properties_has_exact_bytes()
     {
-        var output = new ArrayBufferWriter<byte>();
-        FrameWriter.WriteHeader(output, 1, 5, null, 2);
+        byte[] frame = new byte[22];
+        FrameWriter.WriteHeader(frame, 1, 5, null, 2);
         Assert.Equal(
             "02" + "0001" + "0000000E" + "003C" + "0000" + "0000000000000005" + "0000" + "CE",
-            Hex(output)
+            Convert.ToHexString(frame)
         );
     }
 
     [Fact]
     public void Header_frame_with_properties_has_exact_bytes()
     {
-        var output = new ArrayBufferWriter<byte>();
         var p = new Properties { ContentType = "t", DeliveryMode = 2 };
-        FrameWriter.WriteHeader(output, 7, 0x1_0000_0000, p, p.EncodedSize());
+        byte[] frame = new byte[25];
+        FrameWriter.WriteHeader(frame, 7, 0x1_0000_0000, p, p.EncodedSize());
         Assert.Equal(
             "02"
                 + "0007"
@@ -60,7 +60,16 @@ public class FrameTests
                 + "0174"
                 + "02"
                 + "CE",
-            Hex(output)
+            Convert.ToHexString(frame)
+        );
+    }
+
+    [Fact]
+    public void Header_frame_with_properties_of_another_size_throws()
+    {
+        var p = new Properties { ContentType = "t" };
+        Assert.Throws<InvalidOperationException>(() =>
+            FrameWriter.WriteHeader(new byte[64], 1, 0, p, p.EncodedSize() + 1)
         );
     }
 

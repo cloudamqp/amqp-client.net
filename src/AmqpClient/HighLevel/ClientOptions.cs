@@ -15,6 +15,11 @@ public sealed record ClientOptions
     /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
     /// restored. The client is usable inside the callback. Exceptions are logged.
     /// </summary>
+    /// <remarks>
+    /// If the connection drops while the callback runs, client calls inside it throw
+    /// <see cref="ConnectionClosedException"/> instead of waiting for the reconnect. The client
+    /// reconnects when the callback returns, and then runs it again.
+    /// </remarks>
     public Func<AmqpClient, Task>? OnConnected { get; init; }
 
     /// <summary>
@@ -40,6 +45,22 @@ public sealed record ClientOptions
     /// Serializers and transforms (compression, encryption). Default: JSON and text.
     /// </summary>
     public MessageCodecs? Codecs { get; init; }
+
+    internal void Validate()
+    {
+        if (ReconnectDelay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                nameof(ReconnectDelay),
+                ReconnectDelay,
+                "Must not be negative"
+            );
+        if (MaxReconnectDelay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxReconnectDelay),
+                MaxReconnectDelay,
+                "Must not be negative"
+            );
+    }
 }
 
 /// <summary>Options for <see cref="AmqpClient.SubscribeAsync"/>.</summary>
@@ -92,6 +113,7 @@ public sealed record QueueOptions
 
     /// <summary>
     /// Deleted when its last consumer is cancelled. Default false, except for server-named queues.
+    /// The client stops restoring the queue and its bindings when its last subscription stops.
     /// </summary>
     public bool? AutoDelete { get; init; }
 

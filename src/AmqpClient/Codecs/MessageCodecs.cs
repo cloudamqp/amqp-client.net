@@ -27,7 +27,9 @@ public interface IMessageSerializer
 /// <summary>
 /// Changes the bytes of a body, for example to compress or encrypt it. Transforms run in the order
 /// they were added on publish, and in reverse order on consume. Each transform reads the properties
-/// to decide whether it applies, and may change them (headers, content encoding).
+/// to decide whether it applies, and may change them (headers, content encoding). A transform that
+/// runs after <see cref="AesGcmEncryption"/> on publish must not change the properties that the
+/// encryption authenticates.
 /// </summary>
 public interface IMessageTransform
 {
@@ -97,7 +99,10 @@ public sealed class MessageCodecs
     }
 
     /// <summary>
-    /// Adds a transform at the end of the pipeline. Add compression before encryption.
+    /// Adds a transform at the end of the pipeline. Add compression before encryption. A publish
+    /// fails with <see cref="InvalidOperationException"/> if a transform after
+    /// <see cref="AesGcmEncryption"/> changes the content type, content encoding, message ID or
+    /// an encryption header, because no consumer could decrypt that message.
     /// </summary>
     public MessageCodecs AddTransform(IMessageTransform transform)
     {
@@ -143,10 +148,27 @@ public sealed class MessageCodecs
     )
     {
         IMessageTransform[] transforms = _transforms;
-        foreach (IMessageTransform transform in transforms)
-            body = await transform
+        byte[]? authenticated = null;
+        for (int i = 0; i < transforms.Length; i++)
+        {
+            body = await transforms[i]
                 .EncodeAsync(body, context, cancellationToken)
                 .ConfigureAwait(false);
+            if (
+                authenticated is not null
+                && !authenticated
+                    .AsSpan()
+                    .SequenceEqual(AesGcmEncryption.AssociatedData(context.Properties))
+            )
+                throw new InvalidOperationException(
+                    $"{transforms[i].GetType().Name} changed the content type, content encoding, "
+                        + $"message ID or an encryption header after {nameof(AesGcmEncryption)} "
+                        + "authenticated them, so no consumer could decrypt the message. Add it "
+                        + "before the encryption."
+                );
+            if (transforms[i] is AesGcmEncryption && i < transforms.Length - 1)
+                authenticated = AesGcmEncryption.AssociatedData(context.Properties);
+        }
         return body;
     }
 

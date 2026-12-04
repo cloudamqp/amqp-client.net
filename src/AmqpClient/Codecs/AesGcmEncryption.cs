@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -81,7 +82,12 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
 /// <para>The key ID, content type, content encoding and message ID are authenticated, so changing
 /// them makes decryption fail. Exchange and routing key are not, so dead-lettered messages still
 /// decrypt.</para>
-/// <para>Add this transform after compression: ciphertext does not compress.</para>
+/// <para>Associated data: the algorithm name, key ID, content type, content encoding and message
+/// ID, in that order. Each is its UTF-8 length as a 32-bit big-endian integer and then its UTF-8
+/// bytes. A missing value has length 0, so it counts as the same value as an empty one.</para>
+/// <para>Add this transform after compression: ciphertext does not compress. A transform that is
+/// added after this one must not change the authenticated properties. If it does, the publish
+/// fails with <see cref="InvalidOperationException"/>.</para>
 /// </remarks>
 public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTransform
 {
@@ -123,7 +129,6 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
             .GetKeyAsync(keyId, cancellationToken)
             .ConfigureAwait(false);
         Properties p = context.Properties;
-        RefuseNewlines(keyId, p);
         var headers = p.Headers is null
             ? new Dictionary<string, object?>()
             : new Dictionary<string, object?>(p.Headers);
@@ -140,7 +145,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
             body.Span,
             output.AsSpan(NonceSize, body.Length),
             output.AsSpan(NonceSize + body.Length),
-            AssociatedData(keyId, p)
+            AssociatedData(p)
         );
         return output;
     }
@@ -181,7 +186,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
                 body.Span.Slice(NonceSize, length),
                 body.Span[^TagSize..],
                 plaintext,
-                AssociatedData(keyId, p)
+                AssociatedData(p)
             );
         }
         catch (AuthenticationTagMismatchException e)
@@ -194,26 +199,31 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
         return plaintext;
     }
 
-    private static byte[] AssociatedData(string keyId, Properties p) =>
-        Encoding.UTF8.GetBytes(
-            $"{Algorithm}\n{keyId}\n{p.ContentType}\n{p.ContentEncoding}\n{p.MessageId}"
-        );
-
-    // Fields are joined with newlines, so a newline in one would let two property sets collide
-    private static void RefuseNewlines(string keyId, Properties p)
+    internal static byte[] AssociatedData(Properties p)
     {
-        foreach (
-            (string name, string? value) in (ReadOnlySpan<(string, string?)>)
-                [
-                    ("Key ID", keyId),
-                    (nameof(p.ContentType), p.ContentType),
-                    (nameof(p.ContentEncoding), p.ContentEncoding),
-                    (nameof(p.MessageId), p.MessageId),
-                ]
-        )
+        object? algorithm = null;
+        object? keyId = null;
+        p.Headers?.TryGetValue(AlgorithmHeader, out algorithm);
+        p.Headers?.TryGetValue(KeyIdHeader, out keyId);
+        ReadOnlySpan<string?> fields =
+        [
+            algorithm as string,
+            keyId as string,
+            p.ContentType,
+            p.ContentEncoding,
+            p.MessageId,
+        ];
+        int size = 0;
+        foreach (string? field in fields)
+            size += 4 + Encoding.UTF8.GetByteCount(field ?? "");
+        byte[] data = new byte[size];
+        int offset = 0;
+        foreach (string? field in fields)
         {
-            if (value?.Contains('\n', StringComparison.Ordinal) == true)
-                throw new ArgumentException($"{name} contains a newline, which encryption refuses");
+            int length = Encoding.UTF8.GetBytes(field ?? "", data.AsSpan(offset + 4));
+            BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(offset), length);
+            offset += 4 + length;
         }
+        return data;
     }
 }

@@ -130,22 +130,27 @@ public sealed partial class AmqpChannel
             static (output, s) =>
             {
                 s.Channel.ThrowIfClosed();
-                s.Channel._confirms?.Register(s.Waiter);
+                // The method and header frames are committed together, so a publish that fails
+                // to encode sends nothing and takes no confirm sequence number
+                int methodSize = FrameType.Overhead + 4 + s.ArgsSize;
+                int headerSize = FrameType.Overhead + 12 + s.PropsSize;
+                Span<byte> span = output.GetSpan(methodSize + headerSize);
                 var w = new WireWriter(
-                    FrameWriter.BeginMethod(output, s.Channel.Id, Method.BasicPublish, s.ArgsSize)
+                    FrameWriter.BeginMethod(span, s.Channel.Id, Method.BasicPublish, s.ArgsSize)
                 );
                 w.WriteUInt16(0);
                 w.WriteShortString(s.Exchange);
                 w.WriteShortString(s.RoutingKey);
                 w.WriteUInt8(Bits(s.Mandatory));
-                FrameWriter.Finish(output, s.ArgsSize);
                 FrameWriter.WriteHeader(
-                    output,
+                    span[methodSize..],
                     s.Channel.Id,
                     s.Body.Length,
                     s.Properties,
                     s.PropsSize
                 );
+                s.Channel._confirms?.Register(s.Waiter);
+                output.Advance(methodSize + headerSize);
                 FrameWriter.WriteBody(
                     output,
                     s.Channel.Id,

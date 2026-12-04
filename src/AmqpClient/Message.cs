@@ -83,7 +83,9 @@ public sealed class Message
 
     /// <summary>
     /// Deserializes the body by its content type, with the serializers registered on the client.
-    /// Without a client, JSON with System.Text.Json defaults.
+    /// Without a client, JSON with the web defaults of System.Text.Json (camelCase). In a trimmed
+    /// or Native AOT app that reads only strings and bytes: deserialize <see cref="Body"/> with a
+    /// source-generated context for other types.
     /// </summary>
     public T? Parse<T>() => (Codecs ?? MessageCodecs.Default).Deserialize<T>(this);
 

@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Globalization;
+using System.Numerics;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -32,6 +34,54 @@ public class RpcTests
 
         Assert.Equal(new Response(42, "got 21"), reply.Parse<Response>());
         Assert.Equal("application/json", reply.Properties.ContentType);
+    }
+
+    [Fact]
+    public async Task A_reply_to_a_string_request_parses_as_the_response_type()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-types");
+        await using var server = await Clients.StartAsync();
+        await server.RpcServerAsync<string, int>(
+            queue,
+            s => Task.FromResult(s!.Length),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Message reply = await client.RpcCallAsync(
+            queue,
+            "four",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal(4, reply.Parse<int>());
+        Assert.Equal("application/json", reply.Properties.ContentType);
+    }
+
+    [Fact]
+    public async Task A_string_reply_to_an_object_request_is_text_plain()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-text");
+        await using var server = await Clients.StartAsync();
+        await server.RpcServerAsync<Request, string>(
+            queue,
+            r => Task.FromResult($"got {r!.Value}"),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync();
+
+        Message reply = await client.RpcCallAsync(
+            queue,
+            new Request(21),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal("got 21", reply.Parse<string>());
+        Assert.Equal("text/plain", reply.Properties.ContentType);
     }
 
     [Fact]
@@ -91,7 +141,7 @@ public class RpcTests
 
         var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
         Assert.Equal((byte)1, request.Properties.DeliveryMode);
-        Assert.NotNull(request.Properties.CorrelationId);
+        Assert.Matches("^[0-9a-f]{32}$", request.Properties.CorrelationId);
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
     }
 
@@ -167,6 +217,36 @@ public class RpcTests
         );
 
         Assert.Equal(5, reply.Parse<Response>()!.Doubled);
+    }
+
+    [Fact]
+    public async Task The_next_correlation_id_does_not_follow_from_the_previous_one()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var ids = new List<BigInteger>();
+
+        for (int i = 0; i < 2; i++)
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                client.RpcCallAsync(
+                    queue.Name,
+                    new Request(i),
+                    TimeSpan.FromMilliseconds(100),
+                    cancellationToken: Wait.Ct
+                )
+            );
+            var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+            ids.Add(
+                BigInteger.Parse(
+                    "0" + request.Properties.CorrelationId,
+                    NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture
+                )
+            );
+        }
+
+        Assert.NotEqual(ids[0] + 1, ids[1]);
     }
 
     [Fact]
