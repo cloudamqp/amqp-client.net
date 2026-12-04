@@ -17,9 +17,8 @@ internal delegate void FrameWriteAction<TState>(IBufferWriter<byte> output, TSta
 public sealed partial class AmqpConnection
 {
     /// <summary>
-    /// Writes frames atomically: no other frame can come between the frames that <paramref
-    /// name="write"/> adds.
-    /// Completes synchronously, without allocating, unless more than
+    /// Writes frames atomically: no other frame can come between the frames that
+    /// <paramref name="write"/> adds. Completes synchronously, without allocating, unless more than
     /// <see cref="ConnectionOptions.MaxPendingWriteBytes"/> are unsent; then writers wait for the
     /// socket.
     /// </summary>
@@ -194,8 +193,7 @@ public sealed partial class AmqpConnection
         }
         catch (Exception e)
         {
-            // A parse error or a bug: the stream position is unknown, so the connection can't
-            // continue.
+            // A parse error or a bug: the stream position is unknown, so the connection must close
             Shutdown(new AmqpProtocolException($"Read loop failed: {e.Message}", e));
             await _reader.CompleteAsync(e).ConfigureAwait(false);
         }

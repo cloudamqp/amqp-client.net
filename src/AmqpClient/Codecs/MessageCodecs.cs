@@ -26,9 +26,8 @@ public interface IMessageSerializer
 
 /// <summary>
 /// Changes the bytes of a body, for example to compress or encrypt it. Transforms run in the order
-/// they
-/// were added on publish, and in reverse order on consume. Each transform reads the properties to
-/// decide whether it applies, and may change them (headers, content encoding).
+/// they were added on publish, and in reverse order on consume. Each transform reads the properties
+/// to decide whether it applies, and may change them (headers, content encoding).
 /// </summary>
 public interface IMessageTransform
 {
@@ -54,8 +53,8 @@ public interface IMessageTransform
 public sealed record MessageContext(Properties Properties, string Exchange, string RoutingKey);
 
 /// <summary>
-/// The serializers and transforms that <see cref="AmqpClient"/> uses. JSON (System.Text.Json)
-/// and <c>text/plain</c> are registered by default.
+/// The serializers and transforms that <see cref="AmqpClient"/> uses. JSON (System.Text.Json) and
+/// <c>text/plain</c> are registered by default.
 /// </summary>
 public sealed class MessageCodecs
 {

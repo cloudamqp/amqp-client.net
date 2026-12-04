@@ -103,6 +103,8 @@ When the connection goes down, the client tries to connect again. The delay star
 
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.
 
+An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
+
 ## Encryption
 
 The client can encrypt message bodies, so that the broker keeps only ciphertext on disk. It uses AES-256-GCM:
@@ -144,6 +146,10 @@ AmqpConsumer consumer = await ch.BasicConsumeAsync(q.QueueName);
 await foreach (Message m in consumer.ReadAllAsync())
     await m.AckAsync();
 ```
+
+`AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer.
+
+Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
 
 All public members are thread safe. On 1 channel, synchronous methods (declare, bind, get) run one at a time. Publishes, acks and consumers on 1 channel can run at the same time.
 

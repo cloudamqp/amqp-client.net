@@ -6,8 +6,8 @@ using System.Collections.Generic;
 namespace CloudAMQP.Amqp.Protocol;
 
 /// <summary>
-/// Encodes and decodes AMQP field tables, using the type tags that RabbitMQ and LavinMQ use.
-/// Long strings decode to <see cref="string"/>, byte arrays ('x') to byte arrays.
+/// Encodes and decodes AMQP field tables, using the type tags that RabbitMQ and LavinMQ use. Long
+/// strings decode to <see cref="string"/>, byte arrays ('x') to byte arrays.
 /// </summary>
 internal static class FieldTable
 {

@@ -51,8 +51,7 @@ public sealed class Subscription : IAsyncDisposable
 
     /// <summary>
     /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/>
-    /// if the broker
-    /// cancelled it, for example because the queue was deleted.
+    /// if the broker cancelled it, for example because the queue was deleted.
     /// </summary>
     public Task Completion => _completion.Task;
 
@@ -142,8 +141,7 @@ public sealed class Subscription : IAsyncDisposable
             {
                 while (await consumer.Reader.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    // After a stop, leave buffered messages unacked so closing the channel requeues
-                    // them.
+                    // After a stop, leave the rest unacked so closing the channel requeues them
                     while (!IsStopped && consumer.Reader.TryRead(out Message? message))
                         await HandleAsync(message).ConfigureAwait(false);
                     if (IsStopped)

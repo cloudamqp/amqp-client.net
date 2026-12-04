@@ -396,8 +396,8 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         );
 
     /// <summary>
-    /// Starts a consumer. Read deliveries from the returned <see cref="AmqpConsumer"/>.
-    /// The consumer is registered before any delivery can arrive.
+    /// Starts a consumer. Read deliveries from the returned <see cref="AmqpConsumer"/>. The
+    /// consumer is registered before any delivery can arrive.
     /// </summary>
     public async Task<AmqpConsumer> BasicConsumeAsync(
         string queue,

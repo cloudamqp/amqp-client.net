@@ -7,8 +7,8 @@ using Xunit;
 namespace CloudAMQP.Amqp.Tests.LowLevel;
 
 /// <summary>
-/// Base for low-level integration tests. Every test gets a token that cancels after 10 seconds,
-/// and the connections and exchanges it creates are closed or deleted when it ends.
+/// Base for low-level integration tests. Every test gets a token that cancels after 10 seconds, and
+/// the connections and exchanges it creates are closed or deleted when it ends.
 /// </summary>
 public abstract class LowLevelTest : IAsyncDisposable
 {

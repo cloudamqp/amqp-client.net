@@ -4,8 +4,8 @@ using System.Text;
 namespace CloudAMQP.Amqp.Protocol;
 
 /// <summary>
-/// Remembers the last short string read and returns the same instance when the bytes repeat.
-/// Saves one string allocation per field per delivery. Only used on the read loop.
+/// Remembers the last short string read and returns the same instance when the bytes repeat. Saves
+/// one string allocation per field per delivery. Only used on the read loop.
 /// </summary>
 internal sealed class ShortStringCache
 {

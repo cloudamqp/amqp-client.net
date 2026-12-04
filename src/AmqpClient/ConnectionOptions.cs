@@ -63,17 +63,16 @@ public sealed record ConnectionOptions
     public (int Idle, int Interval, int Count)? Keepalive { get; init; } = (60, 10, 3);
 
     /// <summary>
-    /// Bytes of written but unsent frames before publishers wait. Limits memory when the
-    /// broker or the network is slower than the application.
+    /// Bytes of written but unsent frames before publishers wait. Limits memory when the broker or
+    /// the network is slower than the application.
     /// </summary>
     public int MaxPendingWriteBytes { get; init; } = 4 * 1024 * 1024;
 
     /// <summary>Parses an <c>amqp://</c> or <c>amqps://</c> URI.</summary>
     /// <remarks>
     /// Query parameters: <c>heartbeat</c>, <c>frame_max</c>, <c>channel_max</c>,
-    /// <c>connection_name</c>
-    /// (or <c>name</c>), <c>verify_peer</c>, <c>connect_timeout</c> (seconds) and <c>keepalive</c>
-    /// (<c>idle:interval:count</c>).
+    /// <c>connection_name</c> (or <c>name</c>), <c>verify_peer</c>, <c>connect_timeout</c>
+    /// (seconds) and <c>keepalive</c> (<c>idle:interval:count</c>).
     /// </remarks>
     public static ConnectionOptions Parse(string uri)
     {

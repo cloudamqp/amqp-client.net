@@ -13,8 +13,8 @@ using CloudAMQP.Amqp.Protocol;
 namespace CloudAMQP.Amqp;
 
 /// <summary>
-/// A low-level AMQP 0-9-1 connection. Maps 1:1 to the protocol and does not reconnect.
-/// Use <see cref="AmqpClient"/> for automatic recovery and a higher-level API.
+/// A low-level AMQP 0-9-1 connection. Maps 1:1 to the protocol and does not reconnect. Use
+/// <see cref="AmqpClient"/> for automatic recovery and a higher-level API.
 /// </summary>
 /// <remarks>All members are thread safe.</remarks>
 public sealed partial class AmqpConnection : IAsyncDisposable

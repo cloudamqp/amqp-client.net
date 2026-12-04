@@ -8,8 +8,7 @@ namespace CloudAMQP.Amqp;
 
 /// <summary>
 /// RPC calls over direct reply-to (<c>amq.rabbitmq.reply-to</c>): one channel per connection,
-/// replies
-/// matched to calls by correlation ID.
+/// replies matched to calls by correlation ID.
 /// </summary>
 internal sealed class RpcClient
 {
@@ -99,8 +98,7 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Sends <paramref name="request"/> to the queue <paramref name="queue"/> and waits for the
-    /// reply.
-    /// Read the reply with <see cref="Message.Parse{T}"/>.
+    /// reply. Read the reply with <see cref="Message.Parse{T}"/>.
     /// </summary>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
     /// seconds).</exception>
@@ -137,10 +135,8 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Serves RPC requests on <paramref name="queue"/>, which is declared first. The handler's
-    /// return value is
-    /// sent to the caller with the request's content type. If the handler throws, the request is
-    /// rejected
-    /// without requeue and the caller times out.
+    /// return value is sent to the caller with the request's content type. If the handler throws,
+    /// the request is rejected without requeue and the caller times out.
     /// </summary>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,

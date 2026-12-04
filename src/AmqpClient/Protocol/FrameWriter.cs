@@ -42,8 +42,8 @@ internal static class FrameWriter
     }
 
     /// <summary>
-    /// Writes a content header frame. <paramref name="propsSize"/> must come from <see
-    /// cref="Properties.EncodedSize"/>, or be 2 for null.
+    /// Writes a content header frame. <paramref name="propsSize"/> must come from
+    /// <see cref="Properties.EncodedSize"/>, or be 2 for null.
     /// </summary>
     public static void WriteHeader(
         IBufferWriter<byte> output,

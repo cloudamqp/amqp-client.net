@@ -66,12 +66,10 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
 /// Encrypts message bodies with AES-256-GCM, so the broker only stores ciphertext.
 /// </summary>
 /// <remarks>
-/// <para>Body on the wire: 12-byte nonce, ciphertext, 16-byte tag. The headers
-/// <c>x-encryption</c> (<c>aes-256-gcm</c>) and <c>x-encryption-key-id</c> mark encrypted
-/// messages.</para>
+/// <para>Body on the wire: 12-byte nonce, ciphertext, 16-byte tag. The headers <c>x-encryption</c>
+/// (<c>aes-256-gcm</c>) and <c>x-encryption-key-id</c> mark encrypted messages.</para>
 /// <para>The key ID, content type, content encoding and message ID are authenticated, so changing
-/// them
-/// makes decryption fail. Exchange and routing key are not, so dead-lettered messages still
+/// them makes decryption fail. Exchange and routing key are not, so dead-lettered messages still
 /// decrypt.</para>
 /// <para>Add this transform after compression: ciphertext does not compress.</para>
 /// </remarks>

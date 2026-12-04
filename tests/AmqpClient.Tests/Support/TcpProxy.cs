@@ -5,9 +5,9 @@ using System.Net.Sockets;
 namespace CloudAMQP.Amqp.Tests.Support;
 
 /// <summary>
-/// A TCP proxy in front of the broker, to simulate network failures:
-/// <see cref="Cut"/> drops every connection, <see cref="Down"/> refuses new ones,
-/// and <see cref="Freeze"/> stops forwarding while keeping sockets open (only heartbeats notice).
+/// A TCP proxy in front of the broker, to simulate network failures: <see cref="Cut"/> drops every
+/// connection, <see cref="Down"/> refuses new ones, and <see cref="Freeze"/> stops forwarding while
+/// keeping sockets open (only heartbeats notice).
 /// </summary>
 public sealed class TcpProxy : IAsyncDisposable
 {

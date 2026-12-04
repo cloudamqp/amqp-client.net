@@ -11,8 +11,7 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Declares a queue and returns it. Named queues are durable by default. An empty name declares
-    /// a
-    /// server-named, exclusive, auto-delete queue. Declaring the same name again returns the same
+    /// a server-named, exclusive, auto-delete queue. Declaring the same name again returns the same
     /// object.
     /// </summary>
     public async Task<AmqpQueue> QueueAsync(
@@ -93,9 +92,8 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Publishes a message and waits for the broker to confirm it. Messages are persistent unless
     /// <see cref="Properties.DeliveryMode"/> says otherwise. Strings, byte arrays and memory are
-    /// sent
-    /// as is; other objects are serialized by content type (default JSON).
-    /// Many concurrent calls are fine and are much faster than one at a time.
+    /// sent as is; other objects are serialized by content type (default JSON). Many concurrent
+    /// calls are fine and are much faster than one at a time.
     /// </summary>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>
     public async Task PublishAsync<T>(
@@ -122,8 +120,7 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Publishes a message without waiting for a confirm. Returns when the message is buffered for
-    /// sending.
-    /// Call <see cref="WaitForConfirmsAsync"/> to wait for every publish so far.
+    /// sending. Call <see cref="WaitForConfirmsAsync"/> to wait for every publish so far.
     /// </summary>
     public async Task PublishAndForgetAsync<T>(
         T body,
@@ -185,11 +182,9 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Consumes from <paramref name="queue"/> with <paramref name="handler"/>. Messages are
-    /// decrypted and
-    /// decompressed before the handler runs. A message is acked when the handler returns, and
-    /// rejected
-    /// (requeued by default) when it throws. Messages that can't be decoded are rejected without
-    /// requeue.
+    /// decrypted and decompressed before the handler runs. A message is acked when the handler
+    /// returns, and rejected (requeued by default) when it throws. Messages that can't be decoded
+    /// are rejected without requeue.
     /// </summary>
     public Task<Subscription> SubscribeAsync(
         string queue,

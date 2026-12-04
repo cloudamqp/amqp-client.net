@@ -13,8 +13,7 @@ public sealed record ClientOptions
 
     /// <summary>
     /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
-    /// restored.
-    /// The client is usable inside the callback. Exceptions are logged.
+    /// restored. The client is usable inside the callback. Exceptions are logged.
     /// </summary>
     public Func<AmqpClient, Task>? OnConnected { get; init; }
 
@@ -29,8 +28,8 @@ public sealed record ClientOptions
     public int? MaxRetries { get; init; }
 
     /// <summary>
-    /// First reconnect delay. Doubles per failed attempt, with jitter, up to <see
-    /// cref="MaxReconnectDelay"/>.
+    /// First reconnect delay. Doubles per failed attempt, with jitter, up to
+    /// <see cref="MaxReconnectDelay"/>.
     /// </summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 

@@ -250,7 +250,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
                 : new ConnectionClosedException("The client is stopped");
         }
         // The supervisor may not have seen the drop yet; don't hand out the closed session
-        // meanwhile.
         if (session is not null)
             ForgetSession(session);
         return new ValueTask<Session>(_ready.Task.WaitAsync(cancellationToken));

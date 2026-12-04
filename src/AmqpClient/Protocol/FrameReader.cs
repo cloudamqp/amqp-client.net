@@ -8,9 +8,9 @@ namespace CloudAMQP.Amqp.Protocol;
 internal static class FrameReader
 {
     /// <summary>
-    /// Tries to read one frame from the start of <paramref name="buffer"/>.
-    /// On success, <paramref name="payload"/> is the frame payload and <paramref name="buffer"/> is
-    /// advanced past the frame.
+    /// Tries to read one frame from the start of <paramref name="buffer"/>. On success,
+    /// <paramref name="payload"/> is the frame payload and <paramref name="buffer"/> is advanced
+    /// past the frame.
     /// </summary>
     public static bool TryRead(
         ref ReadOnlySequence<byte> buffer,

@@ -22,8 +22,7 @@ public sealed partial class AmqpChannel
 
     /// <summary>
     /// Publishes a message. Returns when the frames are buffered for sending; the body can be
-    /// reused
-    /// right away. On a confirm channel, use <see cref="BasicPublishConfirmAsync"/> or
+    /// reused right away. On a confirm channel, use <see cref="BasicPublishConfirmAsync"/> or
     /// <see cref="WaitForConfirmsAsync"/> to know the broker has it.
     /// </summary>
     public ValueTask BasicPublishAsync(
@@ -103,8 +102,7 @@ public sealed partial class AmqpChannel
         CancellationToken cancellationToken
     )
     {
-        // Validate and size everything before taking the write lock, so the write itself can't fail
-        // halfway.
+        // Validate and size everything before the write lock, so the write can't fail halfway
         int argsSize = 2 + Ss(exchange, nameof(exchange)) + Ss(routingKey, nameof(routingKey)) + 1;
         int propsSize = properties?.EncodedSize() ?? 2;
         if (propsSize + 12 + FrameType.Overhead > Connection.FrameMax)
@@ -206,9 +204,9 @@ public sealed partial class AmqpChannel
     ) => CallAsync(method, argsSize, state, args, reply, 0, null, cancellationToken);
 
     /// <summary>
-    /// Sends a synchronous method and waits for its reply. One call at a time per channel.
-    /// If the caller cancels after the request is sent, the channel is closed, because a late reply
-    /// would otherwise be taken as the reply to the next call.
+    /// Sends a synchronous method and waits for its reply. One call at a time per channel. If the
+    /// caller cancels after the request is sent, the channel is closed, because a late reply would
+    /// otherwise be taken as the reply to the next call.
     /// </summary>
     private async Task<object?> CallAsync<TState>(
         uint method,

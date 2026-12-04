@@ -12,9 +12,9 @@ namespace CloudAMQP.Amqp;
 /// <see cref="ReadAllAsync"/> or <see cref="Reader"/>.
 /// </summary>
 /// <remarks>
-/// Deliveries are buffered without a limit. Set a prefetch with <see
-/// cref="AmqpChannel.BasicQosAsync"/>
-/// to bound memory; in no-ack mode the broker sends as fast as it can.
+/// Deliveries are buffered without a limit. Set a prefetch with
+/// <see cref="AmqpChannel.BasicQosAsync"/> to bound memory; in no-ack mode the broker sends as fast
+/// as it can.
 /// </remarks>
 public sealed class AmqpConsumer : IAsyncDisposable
 {
@@ -52,9 +52,8 @@ public sealed class AmqpConsumer : IAsyncDisposable
     /// <summary>
     /// Completes when the consumer ends and every buffered message is read. Faults with
     /// <see cref="ChannelClosedException"/> or <see cref="ConnectionClosedException"/> if the
-    /// channel closes,
-    /// or <see cref="ConsumerCancelledException"/> if the broker cancels it, for example because
-    /// the queue was deleted.
+    /// channel closes, or <see cref="ConsumerCancelledException"/> if the broker cancels it, for
+    /// example because the queue was deleted.
     /// </summary>
     public Task Completion => _messages.Reader.Completion;
 

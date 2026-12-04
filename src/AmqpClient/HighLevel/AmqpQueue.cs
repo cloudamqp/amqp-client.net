@@ -84,8 +84,7 @@ public sealed class AmqpQueue
 
     /// <summary>
     /// Consumes as an async stream. Ack each message yourself. Breaking out of the loop cancels the
-    /// consumer
-    /// and returns unacked messages to the queue.
+    /// consumer and returns unacked messages to the queue.
     /// </summary>
     public async IAsyncEnumerable<Message> ConsumeAsync(
         ushort prefetch = 20,
