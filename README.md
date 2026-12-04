@@ -213,7 +213,7 @@ The broker sets the limit for most of these numbers. Do your own measurements wi
 ```sh
 mise install                                # .NET SDK from mise.toml
 dotnet test --project tests/AmqpClient.Tests # needs a broker on localhost:5672
-dotnet run --project tests/AmqpClient.AotCheck # the client without reflection-based JSON
+dotnet run --project tests/AmqpClient.AotCheck # the client without reflection-based JSON, needs a broker
 dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
 ```
 
