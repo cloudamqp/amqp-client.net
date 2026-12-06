@@ -267,6 +267,7 @@ internal sealed class Topology(AmqpClient client)
         foreach (AmqpQueue q in queues)
             await TryAsync(session, $"queue {q.Name}", async ch =>
                 {
+                    _declared.Remove(q);
                     await q.DeclareAsync(ch, cancellationToken).ConfigureAwait(false);
                     _declared.Add(q);
                 })

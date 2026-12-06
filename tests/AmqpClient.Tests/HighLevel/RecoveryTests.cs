@@ -596,6 +596,65 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_queue_that_the_next_restore_could_not_declare_again_is_not_deleted()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        Subscription? subscription = null;
+        var cut = Wait.Signal();
+        // The binding fails after the first restore has declared the queue again, and the declare
+        // fails in the next restore
+        var logger = new LogHook("RestoreFailed", () =>
+        {
+            if (cut.Task.IsCompleted)
+            {
+                subscription!.CancelAsync();
+                return;
+            }
+            proxy.Down = true;
+            proxy.Cut();
+            cut.SetResult();
+        });
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { Logger = logger }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var missing = await direct.FanoutExchangeAsync(
+            names.Exchange("missing"),
+            cancellationToken: Wait.Ct
+        );
+        var queue = await client.QueueAsync(
+            names.Queue("taken"),
+            new QueueOptions { AutoDelete = true },
+            Wait.Ct
+        );
+        await queue.BindAsync(missing.Name, cancellationToken: Wait.Ct);
+        await missing.DeleteAsync(cancellationToken: Wait.Ct);
+        subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(queue.Name) is null,
+            "the broker to delete the queue"
+        );
+        proxy.Down = false;
+        await Wait.For(cut.Task);
+        await direct.DeleteQueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        await direct.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.True(subscription.IsStopped);
+        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
     public async Task A_subscription_that_fails_to_resume_does_not_leak_a_channel()
     {
         await using var names = new Names();
