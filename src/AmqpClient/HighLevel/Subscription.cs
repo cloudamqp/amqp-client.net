@@ -352,9 +352,9 @@ public sealed class Subscription : IAsyncDisposable
     /// </summary>
     internal void Stop(Exception? error)
     {
+        _client.Unregister(this);
         if (Interlocked.Exchange(ref _stopped, 1) == 1)
             return;
-        _client.Unregister(this);
         _stop.Cancel(); // Wakes workers waiting for a reconnect; running handlers finish first
         _ = FinishAsync(error);
     }
