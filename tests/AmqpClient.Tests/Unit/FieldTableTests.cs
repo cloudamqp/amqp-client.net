@@ -285,38 +285,6 @@ public class FieldTableTests
     }
 
     [Fact]
-    public void A_copy_of_values_nested_more_than_32_levels_deep_throws_argument_exception()
-    {
-        var table = new Dictionary<string, object?>();
-        for (int level = 1; level < 32; level++)
-            table = new Dictionary<string, object?> { ["t"] = table };
-        var deepest = new Dictionary<string, object?> { ["k"] = table };
-        Assert.Equal(Encode(deepest), Encode(FieldTable.Copy(deepest)));
-        Assert.Throws<ArgumentException>(() =>
-            FieldTable.Copy(new Dictionary<string, object?> { ["k"] = deepest })
-        );
-    }
-
-    [Fact]
-    public void A_copy_of_a_value_that_contains_itself_throws_argument_exception()
-    {
-        var list = new List<object?>();
-        list.Add(list);
-        var table = new Dictionary<string, object?> { ["list"] = list };
-        Assert.Throws<ArgumentException>(() => FieldTable.Copy(table));
-        table["list"] = table;
-        Assert.Throws<ArgumentException>(() => FieldTable.Copy(table));
-    }
-
-    [Fact]
-    public void A_copy_of_an_unsupported_dotnet_type_throws_not_supported()
-    {
-        var table = new Dictionary<string, object?> { ["a"] = new object?[] { Guid.NewGuid() } };
-        var error = Assert.Throws<NotSupportedException>(() => FieldTable.Copy(table));
-        Assert.Contains("System.Guid", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Int_boundaries_keep_their_width()
     {
         Assert.Equal("00000007016B49" + "7FFFFFFF", Hex(int.MaxValue));

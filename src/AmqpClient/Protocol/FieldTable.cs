@@ -2,7 +2,6 @@ using System;
 using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace CloudAMQP.Amqp.Protocol;
 
@@ -279,31 +278,17 @@ internal static class FieldTable
     }
 
     /// <summary>
-    /// Copies the table and the tables, arrays and byte arrays in it, so that the copy does not
-    /// change with the original. <paramref name="depth"/> is the number of tables and arrays
-    /// around this table.
+    /// A copy that does not change with the original: the table as it is sent, read back. Throws
+    /// if a value cannot be encoded.
     /// </summary>
-    public static Dictionary<string, object?>? Copy(
-        IReadOnlyDictionary<string, object?>? table,
-        int depth = 0
-    ) => table?.ToDictionary(pair => pair.Key, pair => CopyValue(pair.Value, depth));
-
-    private static object? CopyValue(object? value, int depth) =>
-        value switch
-        {
-            null or string => value,
-            bool or sbyte or byte or short or ushort or int or uint or float => value,
-            long or double or DateTimeOffset or DateTime or decimal => value,
-            byte[] b => b.AsSpan().ToArray(),
-            ReadOnlyMemory<byte> m => new ReadOnlyMemory<byte>(m.ToArray()),
-            IEnumerable when depth == MaxDepth => throw new ArgumentException(
-                $"Field table values are nested more than {MaxDepth} levels deep"
-            ),
-            IReadOnlyDictionary<string, object?> t => Copy(t, depth + 1),
-            IDictionary<string, object?> t => Copy(AsReadOnly(t), depth + 1),
-            IEnumerable e => e.Cast<object?>().Select(v => CopyValue(v, depth + 1)).ToArray(),
-            _ => throw Unsupported(value),
-        };
+    public static Dictionary<string, object?>? Copy(IReadOnlyDictionary<string, object?>? table)
+    {
+        if (table is null)
+            return null;
+        byte[] encoded = new byte[Size(table)];
+        Write(encoded, table);
+        return Read(encoded.AsSpan(4));
+    }
 
     private static IReadOnlyDictionary<string, object?> AsReadOnly(
         IDictionary<string, object?> table
