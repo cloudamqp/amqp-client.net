@@ -503,10 +503,7 @@ public class RecoveryTests
         await Wait.UntilAsync(() => connects() == 2, "a reconnect");
 
         Assert.Equal(2, proxy.Accepted);
-        await Wait.UntilAsync(
-            async () => await Mgmt.QueueAsync(stale.Name) is null,
-            "the client to delete the queue after the refused delete"
-        );
+        Assert.Null(await Mgmt.QueueAsync(stale.Name));
         Assert.NotNull(await Mgmt.QueueAsync(inUse.Name));
         Assert.NotSame(inUse, await client.QueueAsync(inUse.Name, options, Wait.Ct));
     }
