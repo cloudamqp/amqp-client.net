@@ -301,7 +301,7 @@ internal sealed class Topology(AmqpClient client)
             catch (ChannelClosedException e)
             {
                 // 406: the queue is in use and stays
-                if (e.ReplyCode is not (404 or 406))
+                if (e.ReplyCode != 406)
                     Log.StaleQueueNotDeleted(client.Logger, q.Name, e.Message);
                 session.Ops = await session
                     .Connection.OpenChannelAsync(cancellationToken)
