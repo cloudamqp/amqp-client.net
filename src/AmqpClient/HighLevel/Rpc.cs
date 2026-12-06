@@ -164,7 +164,6 @@ public sealed partial class AmqpClient
                         CorrelationId = message.Properties.CorrelationId,
                         DeliveryMode = 1,
                     };
-                    // Transforms and key providers get this token, not the client's own
                     using var publish = CancellationTokenSource.CreateLinkedTokenSource(
                         StoppingToken
                     );

@@ -42,25 +42,6 @@ public class CodecTests
         return (queue, dlq);
     }
 
-    private sealed class DecodeTransform(Func<CancellationToken, Task> decode) : IMessageTransform
-    {
-        public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
-            ReadOnlyMemory<byte> body,
-            MessageContext context,
-            CancellationToken cancellationToken
-        ) => ValueTask.FromResult(body);
-
-        public async ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
-            ReadOnlyMemory<byte> body,
-            MessageContext context,
-            CancellationToken cancellationToken
-        )
-        {
-            await decode(cancellationToken);
-            return body;
-        }
-    }
-
     private static void AssertEncrypted(Message raw, string keyId = "k1")
     {
         Assert.False(Bytes.Contains(raw.Body, Secret));
@@ -285,7 +266,7 @@ public class CodecTests
     {
         await using var names = new Names();
         var codecs = new MessageCodecs().AddTransform(
-            new DecodeTransform(_ => throw new TaskCanceledException("key service timed out"))
+            new HookTransform(decode: _ => throw new TaskCanceledException("key service timed out"))
         );
         await using var client = await Clients.StartAsync(
             options: new ClientOptions { Codecs = codecs }
@@ -325,7 +306,7 @@ public class CodecTests
         await using var names = new Names();
         var decoding = Wait.Signal();
         var codecs = new MessageCodecs().AddTransform(
-            new DecodeTransform(async ct =>
+            new HookTransform(decode: async ct =>
             {
                 decoding.TrySetResult();
                 await Task.Delay(Timeout.Infinite, ct);

@@ -12,25 +12,6 @@ public class RpcTests
 
     private sealed record Response(int Doubled, string Echo);
 
-    private sealed class EncodeTransform(Func<CancellationToken, Task> encode) : IMessageTransform
-    {
-        public async ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
-            ReadOnlyMemory<byte> body,
-            MessageContext context,
-            CancellationToken cancellationToken
-        )
-        {
-            await encode(cancellationToken);
-            return body;
-        }
-
-        public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
-            ReadOnlyMemory<byte> body,
-            MessageContext context,
-            CancellationToken cancellationToken
-        ) => ValueTask.FromResult(body);
-    }
-
     [Fact]
     public async Task RpcCallAsync_gets_the_typed_response_from_RpcServerAsync()
     {
@@ -184,7 +165,7 @@ public class RpcTests
         string queue = names.Queue("rpc-token");
         int ran = 0;
         var codecs = new MessageCodecs().AddTransform(
-            new EncodeTransform(token =>
+            new HookTransform(encode: token =>
             {
                 token.Register(() =>
                 {
@@ -223,7 +204,7 @@ public class RpcTests
         string queue = names.Queue("rpc-stop-publish");
         var encoding = Wait.Signal<Task>();
         var codecs = new MessageCodecs().AddTransform(
-            new EncodeTransform(token =>
+            new HookTransform(encode: token =>
             {
                 Task wait = Task.Delay(Timeout.Infinite, token);
                 encoding.TrySetResult(wait);

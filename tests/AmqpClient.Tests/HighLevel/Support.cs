@@ -215,3 +215,32 @@ internal static class Bytes
     public static bool Contains(ReadOnlyMemory<byte> haystack, string needle) =>
         haystack.Span.IndexOf(Encoding.UTF8.GetBytes(needle)) >= 0;
 }
+
+/// <summary>Leaves the body as it is and runs a callback with the token it is given.</summary>
+internal sealed class HookTransform(
+    Func<CancellationToken, Task>? encode = null,
+    Func<CancellationToken, Task>? decode = null
+) : IMessageTransform
+{
+    public async ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
+        ReadOnlyMemory<byte> body,
+        MessageContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        if (encode is not null)
+            await encode(cancellationToken);
+        return body;
+    }
+
+    public async ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
+        ReadOnlyMemory<byte> body,
+        MessageContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        if (decode is not null)
+            await decode(cancellationToken);
+        return body;
+    }
+}
