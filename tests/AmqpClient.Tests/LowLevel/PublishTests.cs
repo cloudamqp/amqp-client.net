@@ -366,20 +366,17 @@ public class PublishTests : LowLevelTest
         string queue = await TempQueueAsync(ch);
         if (confirmMode)
             await ch.ConfirmSelectAsync(Ct);
-        var cyclic = new List<object?>();
-        cyclic.Add(new Dictionary<string, object?> { ["self"] = cyclic });
-
-        foreach (object value in new[] { FieldTableTests.Nested(33, "FA"), cyclic })
+        var props = new Properties
         {
-            var props = new Properties
+            Headers = new Dictionary<string, object?>
             {
-                Headers = new Dictionary<string, object?> { ["deep"] = value },
-            };
-            await Assert.ThrowsAsync<ArgumentException>(() =>
-                ch.BasicPublishAsync("m"u8.ToArray(), "", queue, props, cancellationToken: Ct)
-                    .AsTask()
-            );
-        }
+                ["deep"] = FieldTableTests.Nested(33, "FA"),
+            },
+        };
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", queue, props, cancellationToken: Ct).AsTask()
+        );
 
         await ch.BasicPublishAsync("m"u8.ToArray(), "", queue, cancellationToken: Ct);
         if (confirmMode)

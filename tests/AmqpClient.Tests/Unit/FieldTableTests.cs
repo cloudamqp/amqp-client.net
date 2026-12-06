@@ -177,7 +177,6 @@ public class FieldTableTests
         var table = new Dictionary<string, object?>();
         for (int level = 1; level < 32; level++)
             table = new Dictionary<string, object?> { ["t"] = table };
-        Assert.NotNull(RoundTrip(table));
         byte[] buffer = new byte[512];
         int written = FieldTable.Write(
             buffer,

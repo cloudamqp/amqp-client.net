@@ -93,8 +93,7 @@ internal static class FieldTable
             byte[] b => 4 + b.Length,
             ReadOnlyMemory<byte> m => 4 + m.Length,
             IEnumerable when depth == MaxDepth => throw new ArgumentException(
-                $"Field table values are nested more than {MaxDepth} levels deep",
-                nameof(value)
+                $"Field table values are nested more than {MaxDepth} levels deep"
             ),
             IReadOnlyDictionary<string, object?> t => Size(t, depth + 1),
             IDictionary<string, object?> t => Size(AsReadOnly(t), depth + 1),
