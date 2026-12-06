@@ -285,7 +285,10 @@ internal sealed class Topology(AmqpClient client)
 
         AmqpQueue[] stale;
         lock (_lock)
-            stale = [.. _declared.Where(q => q.AutoDelete && !_queues.Contains(q))];
+            stale =
+            [
+                .. _declared.Where(q => q.AutoDelete && !_queues.Exists(r => r.Name == q.Name)),
+            ];
         foreach (AmqpQueue q in stale)
         {
             try
