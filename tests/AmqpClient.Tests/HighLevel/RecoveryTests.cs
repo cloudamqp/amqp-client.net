@@ -549,6 +549,53 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task The_next_restore_deletes_the_stale_queue_of_a_restore_that_was_cut()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        Subscription? subscription = null;
+        // The binding fails after the restore has declared the queue again
+        var logger = new LogHook("RestoreFailed", () =>
+        {
+            subscription!.CancelAsync();
+            proxy.Cut();
+        });
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { Logger = logger }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var missing = await direct.FanoutExchangeAsync(
+            names.Exchange("missing"),
+            cancellationToken: Wait.Ct
+        );
+        var queue = await client.QueueAsync(
+            names.Queue("stale"),
+            new QueueOptions { AutoDelete = true },
+            Wait.Ct
+        );
+        await queue.BindAsync(missing.Name, cancellationToken: Wait.Ct);
+        await missing.DeleteAsync(cancellationToken: Wait.Ct);
+        subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(
+            async () => await Mgmt.QueueAsync(queue.Name) is null,
+            "the broker to delete the queue"
+        );
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.True(subscription.IsStopped);
+        Assert.Null(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
     public async Task A_subscription_that_fails_to_resume_does_not_leak_a_channel()
     {
         await using var names = new Names();

@@ -24,6 +24,10 @@ internal sealed class Topology(AmqpClient client)
     private readonly List<AmqpQueue> _starting = [];
     private readonly HashSet<AmqpQueue> _orphaned = [];
 
+    // Queues that a restore declared, until a restore has deleted the stale ones. Only RestoreAsync
+    // uses it, and restores run one at a time
+    private readonly HashSet<AmqpQueue> _declared = [];
+
     /// <summary>
     /// A queue or exchange binding. The destination is a queue object when known, so renames
     /// follow.
@@ -242,7 +246,14 @@ internal sealed class Topology(AmqpClient client)
             bindings = [.. _bindings];
             subscriptions = [.. _subscriptions];
         }
-        if (exchanges.Length + queues.Length + bindings.Length + subscriptions.Length == 0)
+        if (
+            exchanges.Length
+                + queues.Length
+                + bindings.Length
+                + subscriptions.Length
+                + _declared.Count
+            == 0
+        )
             return;
         session.Ops = await session
             .Connection.OpenChannelAsync(cancellationToken)
@@ -253,12 +264,11 @@ internal sealed class Topology(AmqpClient client)
                     x.DeclareAsync(ch, cancellationToken)
                 )
                 .ConfigureAwait(false);
-        var declared = new List<AmqpQueue>();
         foreach (AmqpQueue q in queues)
             await TryAsync(session, $"queue {q.Name}", async ch =>
                 {
                     await q.DeclareAsync(ch, cancellationToken).ConfigureAwait(false);
-                    declared.Add(q);
+                    _declared.Add(q);
                 })
                 .ConfigureAwait(false);
         foreach (Binding b in bindings)
@@ -274,7 +284,7 @@ internal sealed class Topology(AmqpClient client)
 
         AmqpQueue[] stale;
         lock (_lock)
-            stale = [.. declared.Where(q => q.AutoDelete && !_queues.Contains(q))];
+            stale = [.. _declared.Where(q => q.AutoDelete && !_queues.Contains(q))];
         foreach (AmqpQueue q in stale)
         {
             try
@@ -297,6 +307,7 @@ internal sealed class Topology(AmqpClient client)
                     .ConfigureAwait(false);
             }
         }
+        _declared.Clear();
     }
 
     internal static Task BindAsync(
