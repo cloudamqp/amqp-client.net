@@ -276,7 +276,8 @@ internal sealed class Topology(AmqpClient client)
 
     /// <summary>
     /// Declares a recorded queue and its bindings again on <paramref name="channel"/>. Not a
-    /// server-named queue, which would get another name.
+    /// server-named queue, which would get another name. A queue that leaves the record during
+    /// the declare is deleted again if it is unused.
     /// </summary>
     public async Task RestoreQueueAsync(
         AmqpQueue queue,
@@ -292,6 +293,17 @@ internal sealed class Topology(AmqpClient client)
             bindings = _bindings.FindAll(b => b.Queue == queue);
         }
         await queue.DeclareAsync(channel, cancellationToken).ConfigureAwait(false);
+        bool forgotten;
+        lock (_lock)
+            forgotten = !_queues.Contains(queue);
+        if (forgotten)
+        {
+            // Deleted or forgotten while the declare was on its way, so the declare brought it back
+            await channel
+                .QueueDeleteAsync(queue.Name, ifUnused: true, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
         foreach (Binding b in bindings)
             await BindAsync(channel, b, cancellationToken).ConfigureAwait(false);
     }

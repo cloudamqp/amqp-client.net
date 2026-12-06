@@ -564,6 +564,26 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_queue_that_is_deleted_during_the_declare_of_a_retry_is_deleted_again()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("deleted"), cancellationToken: Wait.Ct);
+        AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
+
+        proxy.Freeze();
+        Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
+        await direct.DeleteQueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        client.Topology.RemoveQueue(queue.Name);
+        proxy.Unfreeze();
+        await Wait.For(restore);
+
+        Assert.Null(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
     public async Task A_subscription_starts_again_when_its_missing_queue_is_back()
     {
         await using var names = new Names();
