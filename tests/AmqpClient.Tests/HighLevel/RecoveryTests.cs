@@ -39,12 +39,15 @@ public class RecoveryTests
     }
 
     /// <summary>
-    /// Delays short enough that a subscription the broker keeps refusing stops quickly.
+    /// Delays and a limit small enough that a subscription the broker keeps refusing stops quickly.
+    /// A failed connect counts toward the same limit, so hold the reconnect of such a client with
+    /// <see cref="TcpProxy.Freeze"/>, not with <see cref="TcpProxy.Down"/>.
     /// </summary>
     private static readonly ClientOptions Quick = new()
     {
         ReconnectDelay = TimeSpan.FromMilliseconds(10),
         MaxReconnectDelay = TimeSpan.FromMilliseconds(40),
+        MaxRetries = 3,
     };
 
     [Fact]
@@ -436,10 +439,10 @@ public class RecoveryTests
             cancellationToken: Wait.Ct
         );
 
-        proxy.Down = true;
+        proxy.Freeze();
         await CutAsync(proxy, client);
         await queue.DeleteAsync(cancellationToken: Wait.Ct);
-        proxy.Down = false;
+        proxy.Unfreeze();
         await Wait.UntilAsync(() => Volatile.Read(ref connects) == 2, "a reconnect");
 
         await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(subscription.Completion));
@@ -604,8 +607,13 @@ public class RecoveryTests
         Assert.False(subscription.IsStopped);
     }
 
-    [Fact]
-    public async Task A_subscription_stops_when_the_broker_keeps_refusing_it_after_a_reconnect()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task A_subscription_stops_when_the_broker_keeps_refusing_it_after_a_reconnect(
+        int maxRetries
+    )
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
@@ -614,6 +622,7 @@ public class RecoveryTests
             proxy.Uri(),
             Quick with
             {
+                MaxRetries = maxRetries,
                 Logger = new LogHook("SubscriptionResumeRefused", () =>
                     Interlocked.Increment(ref refused)
                 ),
@@ -627,19 +636,68 @@ public class RecoveryTests
             cancellationToken: Wait.Ct
         );
 
-        proxy.Down = true;
+        proxy.Freeze();
         await CutAsync(proxy, client);
         await queue.DeleteAsync(cancellationToken: Wait.Ct);
-        proxy.Down = false;
+        proxy.Unfreeze();
 
         var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
             Wait.For(subscription.Completion)
         );
         Assert.Equal(404, error.ReplyCode);
         Assert.True(subscription.IsStopped);
-        // The restore and every attempt but the last, which stopped the subscription
-        Assert.Equal(Subscription.ResumeAttempts, Volatile.Read(ref refused));
+        // The restore and every attempt but the last, which stopped the subscription. Like the
+        // reconnect, a limit below 1 allows 1 attempt
+        Assert.Equal(Math.Max(maxRetries, 1), Volatile.Read(ref refused));
         Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task A_refused_subscription_keeps_trying_when_MaxRetries_is_not_set()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var logger = new RestoreFaultLogger(new InvalidOperationException(), faults: 0);
+        int connects = 0;
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            Quick with
+            {
+                MaxRetries = null,
+                Logger = logger,
+                OnConnected = _ =>
+                {
+                    Interlocked.Increment(ref connects);
+                    return Task.CompletedTask;
+                },
+            }
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await direct.QueueAsync(names.Queue("refused"), cancellationToken: Wait.Ct);
+        var subscription = await client.SubscribeAsync(
+            queue.Name,
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        proxy.Freeze();
+        await CutAsync(proxy, client);
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        proxy.Unfreeze();
+        await Wait.UntilAsync(() => Volatile.Read(ref connects) == 2, "a reconnect");
+        int logged = logger.Entries.Count;
+        await Wait.UntilAsync(() => logger.Entries.Count >= logged + 12, "12 refused attempts");
+
+        Assert.False(subscription.IsStopped);
+        Assert.False(subscription.Completion.IsCompleted);
+        Assert.Null(subscription.ConsumerTag);
+        Assert.True(client.IsConnected);
+        // Each attempt logs its refusal and nothing else
+        Assert.All(logger.Entries.Skip(logged), e =>
+            Assert.Equal((LogLevel.Warning, 17), (e.Level, e.Id))
+        );
+        await Wait.For(subscription.CancelAsync());
+        await Wait.For(subscription.Completion);
     }
 
     [Theory]
@@ -670,20 +728,38 @@ public class RecoveryTests
             _ => Task.CompletedTask,
             cancellationToken: Wait.Ct
         );
+        // A running handler holds the client's stop, which would close the connection under the
+        // retries and end them that way
+        var busy = await client.QueueAsync(names.Queue("busy"), cancellationToken: Wait.Ct);
+        var handling = Wait.Signal();
+        var release = Wait.Signal();
+        await busy.SubscribeAsync(
+            async _ =>
+            {
+                handling.TrySetResult();
+                await Wait.For(release.Task);
+            },
+            cancellationToken: Wait.Ct
+        );
 
         proxy.Down = true;
         await CutAsync(proxy, client);
         await queue.DeleteAsync(cancellationToken: Wait.Ct);
         proxy.Down = false;
         await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 1, "the refusal");
-        await Wait.For(stopClient ? client.StopAsync() : subscription.CancelAsync());
+        await busy.PublishAsync("held", cancellationToken: Wait.Ct);
+        await Wait.For(handling.Task);
+        Task stop = stopClient ? client.StopAsync() : subscription.CancelAsync();
+        await Wait.For(subscription.Completion);
         int before = Volatile.Read(ref refused);
 
-        await Wait.For(subscription.Completion);
         Assert.True(subscription.IsStopped);
         await Task.Delay(3 * delay, Wait.Ct);
         // An attempt that was in progress at the stop can still be refused
         Assert.InRange(Volatile.Read(ref refused), before, before + 1);
+        Assert.True(client.IsConnected);
+        release.TrySetResult();
+        await Wait.For(stop);
     }
 
     [Fact]
@@ -1010,10 +1086,10 @@ public class RecoveryTests
             "the consumer"
         );
 
-        proxy.Down = true;
+        proxy.Freeze();
         await CutAsync(proxy, client);
         await Mgmt.DeleteQueueAsync(name);
-        proxy.Down = false;
+        proxy.Unfreeze();
 
         await Assert.ThrowsAsync<ChannelClosedException>(() => consume);
         Assert.True(client.IsConnected);
@@ -1292,7 +1368,15 @@ public class RecoveryTests
     public async Task A_subscription_stops_when_its_queue_is_gone_after_a_channel_close()
     {
         await using var names = new Names();
-        await using var client = await Clients.StartAsync(options: Quick);
+        int refused = 0;
+        await using var client = await Clients.StartAsync(
+            options: Quick with
+            {
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+            }
+        );
         var queue = await client.QueueAsync(names.Queue("gone"), cancellationToken: Wait.Ct);
         int handled = 0;
         var subscription = await queue.SubscribeAsync(
@@ -1315,6 +1399,8 @@ public class RecoveryTests
         Assert.Null(subscription.ConsumerTag);
         Assert.True(client.IsConnected);
         Assert.Equal(1, handled);
+        // Every attempt but the last, which stopped the subscription
+        Assert.Equal(Quick.MaxRetries - 1, Volatile.Read(ref refused));
     }
 
     [Fact]

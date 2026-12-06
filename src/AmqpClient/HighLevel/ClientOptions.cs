@@ -33,6 +33,14 @@ public sealed record ClientOptions
     /// <summary>
     /// Consecutive failed reconnects before the client gives up. Null retries forever.
     /// </summary>
+    /// <remarks>
+    /// Also limits how many times a subscription tries to start again while the broker refuses it,
+    /// after a reconnect or after its channel closed. After that many refused attempts the
+    /// subscription stops and <see cref="Subscription.Completion"/> fails with the broker's error.
+    /// The client stays connected and does not call <see cref="OnFailed"/>. With null, such a
+    /// subscription tries until it is cancelled or the client stops. If its queue is gone for good,
+    /// it logs a warning at each attempt and does not complete.
+    /// </remarks>
     public int? MaxRetries { get; init; }
 
     /// <summary>
