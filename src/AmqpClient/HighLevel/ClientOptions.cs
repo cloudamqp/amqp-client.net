@@ -31,7 +31,8 @@ public sealed record ClientOptions
     public Action<Exception>? OnFailed { get; init; }
 
     /// <summary>
-    /// Consecutive failed reconnects before the client gives up. Null retries forever.
+    /// Consecutive failed reconnects before the client gives up. Null retries forever. A value
+    /// below 1 works like 1.
     /// </summary>
     /// <remarks>
     /// Also limits how many more times a subscription tries after the broker refused to start it
