@@ -531,6 +531,70 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Confirms_that_arrive_before_a_close_settle_after_a_slow_return_handler()
+    {
+        static byte[] Content(byte type, ushort channel, byte[] payload) =>
+            [
+                type,
+                .. FakeBroker.U16(channel),
+                .. FakeBroker.U32((uint)payload.Length),
+                .. payload,
+                0xCE,
+            ];
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        Task select = ch.ConfirmSelectAsync(Ct);
+        Assert.Equal(Method.ConfirmSelect, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(ch.Id, Method.ConfirmSelectOk, [], Ct);
+        await Within(select);
+        using var release = new ManualResetEventSlim();
+        TaskCompletionSource<bool> handling = Signal<bool>();
+        ch.MessageReturned += _ =>
+        {
+            handling.TrySetResult(true);
+            release.Wait(Ct);
+        };
+
+        Task returned = ch.BasicPublishConfirmAsync(
+                "a"u8.ToArray(),
+                "",
+                "nowhere",
+                mandatory: true,
+                cancellationToken: Ct
+            )
+            .AsTask();
+        Task acked = ch.BasicPublishConfirmAsync("b"u8.ToArray(), "", "q", cancellationToken: Ct)
+            .AsTask();
+        for (int i = 0; i < 6; i++)
+            await broker.ReadAsync(Ct);
+        await broker.SendFramesAsync(
+            [
+                .. FakeBroker.MethodFrame(
+                    ch.Id,
+                    Method.BasicReturn,
+                    [.. FakeBroker.U16(312), 8, .. "NO_ROUTE"u8, 0, 7, .. "nowhere"u8]
+                ),
+                .. Content(2, ch.Id, [0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]),
+                .. Content(3, ch.Id, "a"u8.ToArray()),
+                .. FakeBroker.MethodFrame(ch.Id, Method.BasicAck, [0, 0, 0, 0, 0, 0, 0, 2, 1]),
+                .. FakeBroker.MethodFrame(
+                    ch.Id,
+                    Method.ChannelClose,
+                    [.. FakeBroker.U16(404), 9, .. "NOT_FOUND"u8, 0, 0, 0, 0]
+                ),
+            ],
+            Ct
+        );
+        await Within(handling.Task);
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
+        release.Set();
+
+        await Assert.ThrowsAsync<PublishReturnedException>(() => Within(returned));
+        await Within(acked);
+    }
+
+    [Fact]
     public async Task An_event_after_the_close_runs_after_the_events_queued_before_it()
     {
         await using var broker = new FakeBroker();

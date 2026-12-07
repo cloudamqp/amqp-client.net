@@ -430,7 +430,11 @@ public sealed partial class AmqpChannel
         if (Interlocked.CompareExchange(ref _closeReason, reason, null) is not null)
             return false;
         _rpc?.Result.TrySetException(ClosedError(reason));
-        _confirms?.Close(reason);
+        ConfirmTracker? confirms = _confirms;
+        if (confirms is not null && Volatile.Read(ref _queuedEvents) > 0)
+            QueueEvent(static s => s.confirms.Close(s.reason), (confirms, reason));
+        else
+            confirms?.Close(reason);
         foreach (AmqpConsumer consumer in _consumers.Values)
             consumer.Complete(ClosedError(reason));
         _consumers.Clear();
