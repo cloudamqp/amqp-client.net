@@ -96,4 +96,11 @@ internal static partial class Log
         string queue,
         string reason
     );
+
+    [LoggerMessage(
+        18,
+        LogLevel.Warning,
+        "Could not delete queue {Queue} that lost its last subscription in the reconnect: {Reason}"
+    )]
+    public static partial void StaleQueueNotDeleted(ILogger logger, string queue, string reason);
 }

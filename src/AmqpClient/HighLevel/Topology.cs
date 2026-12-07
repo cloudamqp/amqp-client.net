@@ -25,6 +25,10 @@ internal sealed class Topology(AmqpClient client)
     private readonly List<AmqpQueue> _starting = [];
     private readonly HashSet<AmqpQueue> _orphaned = [];
 
+    // Queues that a restore declared, until a restore has deleted the stale ones. Only RestoreAsync
+    // uses it, and restores run one at a time
+    private readonly HashSet<AmqpQueue> _declared = [];
+
     /// <summary>
     /// A queue or exchange binding. The destination is a queue object when known, so renames
     /// follow.
@@ -230,7 +234,9 @@ internal sealed class Topology(AmqpClient client)
 
     /// <summary>
     /// Declares everything again on a new connection. A failing item is logged and skipped. A
-    /// refused subscription tries again beside the restore.
+    /// refused subscription tries again beside the restore. An auto-delete queue that lost its
+    /// last subscription in the meantime is deleted at the end if it is unused, because the broker
+    /// deletes such a queue only after it had a consumer.
     /// </summary>
     public async Task RestoreAsync(AmqpClient.Session session, CancellationToken cancellationToken)
     {
@@ -245,7 +251,14 @@ internal sealed class Topology(AmqpClient client)
             bindings = [.. _bindings];
             subscriptions = [.. _subscriptions];
         }
-        if (exchanges.Length + queues.Length + bindings.Length + subscriptions.Length == 0)
+        if (
+            exchanges.Length
+                + queues.Length
+                + bindings.Length
+                + subscriptions.Length
+                + _declared.Count
+            == 0
+        )
             return;
         session.Ops = await session
             .Connection.OpenChannelAsync(cancellationToken)
@@ -257,7 +270,12 @@ internal sealed class Topology(AmqpClient client)
                 )
                 .ConfigureAwait(false);
         foreach (AmqpQueue q in queues)
-            await TryAsync(session, $"queue {q.Name}", ch => q.DeclareAsync(ch, cancellationToken))
+            await TryAsync(session, $"queue {q.Name}", async ch =>
+                {
+                    _declared.Remove(q);
+                    await q.DeclareAsync(ch, cancellationToken).ConfigureAwait(false);
+                    _declared.Add(q);
+                })
                 .ConfigureAwait(false);
         foreach (Binding b in bindings)
             await TryAsync(session, $"binding {b.Source} -> {b.DestinationName}", ch =>
@@ -276,6 +294,36 @@ internal sealed class Topology(AmqpClient client)
                 _ = s.ResumeLaterAsync(session.Connection, e, restoring: true);
             }
         }
+
+        AmqpQueue[] stale;
+        lock (_lock)
+            stale =
+            [
+                .. _declared.Where(q => q.AutoDelete && !_queues.Exists(r => r.Name == q.Name)),
+            ];
+        foreach (AmqpQueue q in stale)
+        {
+            try
+            {
+                await session
+                    .Ops.QueueDeleteAsync(
+                        q.Name,
+                        ifUnused: true,
+                        cancellationToken: cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (ChannelClosedException e)
+            {
+                // 406: the queue is in use and stays
+                if (e.ReplyCode != 406)
+                    Log.StaleQueueNotDeleted(client.Logger, q.Name, e.Message);
+                session.Ops = await session
+                    .Connection.OpenChannelAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        _declared.Clear();
     }
 
     /// <summary>
