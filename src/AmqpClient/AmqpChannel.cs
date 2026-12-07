@@ -87,7 +87,8 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// the close-ok too.
     /// </summary>
     /// <exception cref="TimeoutException">
-    /// The broker did not answer within 30 seconds. The channel is closed anyway.
+    /// The broker did not answer within 30 seconds. The channel is closed anyway, and its ID is
+    /// not used again on this connection.
     /// </exception>
     public async Task CloseAsync(string reason = "", ushort code = 200)
     {
@@ -123,7 +124,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         finally
         {
             OnClosed(closing);
-            if (Volatile.Read(ref _closing) == closing)
+            if (Volatile.Read(ref _closing) == closing && _closeOk.Task.IsCompleted)
                 Connection.ReleaseChannel(this);
         }
     }

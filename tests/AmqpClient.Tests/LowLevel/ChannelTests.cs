@@ -254,6 +254,42 @@ public class ChannelTests : LowLevelTest
     }
 
     [Fact]
+    public async Task A_close_that_times_out_keeps_the_id()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        ch.CloseTimeout = TimeSpan.FromMilliseconds(100);
+
+        Task closing = ch.CloseAsync();
+        Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
+        await Assert.ThrowsAsync<TimeoutException>(() => Within(closing));
+
+        AmqpChannel other = await broker.OpenChannelAsync(Ct);
+        Assert.NotEqual(ch.Id, other.Id);
+    }
+
+    [Fact]
+    public async Task An_abort_that_times_out_keeps_the_id()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        ch.CloseTimeout = TimeSpan.FromMilliseconds(50);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        Task qos = ch.BasicQosAsync(1, cancellationToken: cts.Token);
+        Assert.Equal(Method.BasicQos, (await broker.ReadAsync(Ct)).Method);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(qos));
+        Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
+        await Task.Delay(300, Ct);
+
+        AmqpChannel other = await broker.OpenChannelAsync(Ct);
+        Assert.NotEqual(ch.Id, other.Id);
+    }
+
+    [Fact]
     public async Task Disposing_a_consumer_while_its_channel_closes_returns_and_keeps_the_connection()
     {
         await using var proxy = new TcpProxy();

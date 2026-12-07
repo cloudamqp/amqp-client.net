@@ -308,13 +308,10 @@ public sealed partial class AmqpChannel
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
-            await _closeOk.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            await _closeOk.Task.WaitAsync(CloseTimeout).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is AmqpException or TimeoutException)
-        {
-            // The connection is closing or the broker didn't answer; the ID is released below
-            // either way.
-        }
-        Connection.ReleaseChannel(this);
+        catch (Exception e) when (e is AmqpException or TimeoutException) { }
+        if (_closeOk.Task.IsCompleted)
+            Connection.ReleaseChannel(this);
     }
 }
