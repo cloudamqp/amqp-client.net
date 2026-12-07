@@ -1,4 +1,5 @@
 using CloudAMQP.Amqp.Tests.Support;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -769,6 +770,40 @@ public class LifecycleTests
         release.SetResult();
         await Wait.For(stop);
         await client.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task The_connected_log_entry_has_the_broker_as_text_without_the_password()
+    {
+        var logger = new StateLogger();
+        await using (await Clients.StartAsync(options: new ClientOptions { Logger = logger })) { }
+
+        var state = Assert.Single(logger.States);
+        object? broker = Assert.Single(state, pair => pair.Key == "Broker").Value;
+        Assert.Equal(ConnectionOptions.Parse(Broker.Uri).ToString(), Assert.IsType<string>(broker));
+    }
+
+    private sealed class StateLogger : ILogger
+    {
+        public List<KeyValuePair<string, object?>[]> States { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            if (eventId.Id == 1 && state is IEnumerable<KeyValuePair<string, object?>> pairs)
+                lock (States)
+                    States.Add([.. pairs]);
+        }
     }
 
     [Fact]

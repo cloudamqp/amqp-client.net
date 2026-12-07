@@ -6,7 +6,7 @@ namespace CloudAMQP.Amqp;
 internal static partial class Log
 {
     [LoggerMessage(1, LogLevel.Information, "AMQP client connected to {Broker}")]
-    public static partial void Connected(ILogger logger, ConnectionOptions broker);
+    public static partial void Connected(ILogger logger, string broker);
 
     [LoggerMessage(2, LogLevel.Warning, "AMQP connection lost: {Reason}")]
     public static partial void ConnectionLost(ILogger logger, string reason);
