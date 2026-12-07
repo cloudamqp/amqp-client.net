@@ -6,8 +6,8 @@ using CloudAMQP.Amqp.Protocol;
 namespace CloudAMQP.Amqp.Tests.Support;
 
 /// <summary>
-/// A hand-written broker for 1 connection. It does the handshake; after that it sends only what
-/// the test tells it to, and the test reads what the client sends.
+/// A hand-written broker for 1 connection, to see exactly which frames the client sends. It does
+/// the handshake; after that it sends only what the test tells it to.
 /// </summary>
 internal sealed class FakeBroker : IAsyncDisposable
 {
@@ -15,17 +15,12 @@ internal sealed class FakeBroker : IAsyncDisposable
     private TcpClient? _peer;
     private AmqpConnection? _connection;
 
-    public FakeBroker() => _listener.Start();
-
     public sealed record Frame(byte Type, ushort Channel, byte[] Payload)
     {
         public uint Method => Type == 1 ? BinaryPrimitives.ReadUInt32BigEndian(Payload) : 0;
     }
 
-    public static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
-
-    public static byte[] U32(uint value) =>
-        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
+    public FakeBroker() => _listener.Start();
 
     public async Task<AmqpConnection> ConnectAsync(CancellationToken ct)
     {
@@ -56,6 +51,10 @@ internal sealed class FakeBroker : IAsyncDisposable
     {
         Task<AmqpChannel> open = _connection!.OpenChannelAsync(ct);
         Frame request = await ReadAsync(ct);
+        if (request.Method != Method.ChannelOpen)
+            throw new InvalidOperationException(
+                $"Expected channel.open, got {Method.Name(request.Method)}"
+            );
         await SendAsync(request.Channel, Method.ChannelOpenOk, U32(0), ct);
         return await open;
     }
@@ -80,6 +79,11 @@ internal sealed class FakeBroker : IAsyncDisposable
         byte[] frame = [1, .. U16(channel), .. U32((uint)payload.Length), .. payload, 0xCE];
         await _peer!.GetStream().WriteAsync(frame, ct);
     }
+
+    public static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
+
+    public static byte[] U32(uint value) =>
+        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
 
     public async ValueTask DisposeAsync()
     {
