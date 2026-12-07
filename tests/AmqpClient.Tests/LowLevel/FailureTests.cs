@@ -184,6 +184,32 @@ public class FailureTests : LowLevelTest
     }
 
     [Fact]
+    public async Task CloseAsync_keeps_its_time_limit_when_the_write_buffer_is_full()
+    {
+        await using var proxy = new TcpProxy();
+        ConnectionOptions options = ConnectionOptions.Parse(proxy.Uri("?heartbeat=0")) with
+        {
+            MaxPendingWriteBytes = 256 * 1024,
+        };
+        AmqpConnection conn = await ConnectAsync(options);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        proxy.Freeze();
+        byte[] body = new byte[1024 * 1024];
+        Task waiting;
+        do
+        {
+            waiting = ch.BasicPublishAsync(body, "", Broker.Name("nowhere"), cancellationToken: Ct)
+                .AsTask();
+        } while (await Task.WhenAny(waiting, Task.Delay(300, Ct)) == waiting);
+        var sw = Stopwatch.StartNew();
+
+        await Within(conn.CloseAsync());
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(7), $"Took {sw.Elapsed}");
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(waiting));
+    }
+
+    [Fact]
     public async Task Channel_open_cancelled_after_sending_keeps_the_connection_usable()
     {
         await using var proxy = new TcpProxy();

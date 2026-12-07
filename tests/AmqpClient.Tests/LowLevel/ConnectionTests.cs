@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -165,6 +167,41 @@ public class ConnectionTests : LowLevelTest
             ch.QueueDeclareAsync("", false, true, true, cancellationToken: Ct)
         );
         Assert.Equal(320, chError.ReplyCode);
+    }
+
+    [Fact]
+    public async Task Close_ok_is_sent_when_the_broker_closes_the_connection()
+    {
+        const int Connections = 100;
+        byte[] closeOk = FakeBroker.MethodFrame(0, Method.ConnectionCloseOk, []);
+        int sent = 0;
+        for (int i = 0; i < Connections; i++)
+        {
+            await using var broker = new FakeBroker();
+            AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+            await broker.SendCloseAsync(Ct);
+
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+            if ((await broker.ReadToEndAsync(Ct)).AsSpan().IndexOf(closeOk) >= 0)
+                sent++;
+        }
+
+        Assert.Equal(Connections, sent);
+    }
+
+    [Fact]
+    public async Task CloseAsync_returns_after_the_socket_closes_when_the_broker_closes_too()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        Task close = conn.CloseAsync();
+        await broker.SkipFrameAsync(Ct); // connection.close
+
+        await broker.SendCloseAsync(Ct);
+
+        await Within(close);
+        Assert.True(conn.Completion.IsCompleted);
     }
 
     [Fact]

@@ -268,7 +268,7 @@ public sealed partial class AmqpConnection
                 ushort classId = reader.ReadUInt16();
                 ushort methodId = reader.ReadUInt16();
                 _ = SendCloseOkAsync();
-                Shutdown(new ConnectionClosedException(code, text, classId, methodId));
+                Shutdown(new ConnectionClosedException(code, text, classId, methodId), drain: true);
                 return false;
             case Method.ConnectionCloseOk:
                 _closeOk.TrySetResult();
