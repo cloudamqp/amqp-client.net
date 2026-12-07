@@ -285,17 +285,19 @@ internal sealed class Topology(AmqpClient client)
         CancellationToken cancellationToken
     )
     {
-        List<Binding> bindings;
         lock (_lock)
         {
             if (queue.RequestedName.Length == 0 || !_queues.Contains(queue))
                 return;
-            bindings = _bindings.FindAll(b => b.Queue == queue);
         }
         await queue.DeclareAsync(channel, cancellationToken).ConfigureAwait(false);
         bool forgotten;
+        List<Binding> bindings;
         lock (_lock)
-            forgotten = !_queues.Contains(queue);
+        {
+            forgotten = !_queues.Exists(q => q.Name == queue.Name);
+            bindings = _bindings.FindAll(b => b.Queue == queue);
+        }
         if (forgotten)
         {
             // Deleted or forgotten while the declare was on its way, so the declare brought it back

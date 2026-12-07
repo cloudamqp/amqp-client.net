@@ -584,6 +584,54 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_queue_that_is_replaced_during_the_declare_of_a_retry_is_kept()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("replaced"), cancellationToken: Wait.Ct);
+        AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
+
+        proxy.Freeze();
+        Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
+        await direct.DeleteQueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        client.Topology.RemoveQueue(queue.Name);
+        await direct.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        client.Topology.AddOrGet(new AmqpQueue(client, queue.Name, new QueueOptions()));
+        proxy.Unfreeze();
+        await Wait.For(restore);
+
+        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+    }
+
+    [Fact]
+    public async Task A_binding_that_is_removed_during_the_declare_of_a_retry_is_not_restored()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        await using var direct = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        AmqpChannel other = await direct.OpenChannelAsync(Wait.Ct);
+        var queue = await client.QueueAsync(names.Queue("unbound"), cancellationToken: Wait.Ct);
+        await queue.BindAsync("amq.fanout", cancellationToken: Wait.Ct);
+        AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
+
+        proxy.Freeze();
+        Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
+        await other.QueueUnbindAsync(queue.Name, "amq.fanout", cancellationToken: Wait.Ct);
+        client.Topology.Remove(
+            new Topology.Binding(false, queue, queue.Name, "amq.fanout", "", null)
+        );
+        proxy.Unfreeze();
+        await Wait.For(restore);
+
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.fanout"
+        );
+    }
+
+    [Fact]
     public async Task A_subscription_starts_again_when_its_missing_queue_is_back()
     {
         await using var names = new Names();
