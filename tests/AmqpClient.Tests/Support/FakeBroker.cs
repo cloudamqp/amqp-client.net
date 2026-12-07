@@ -95,6 +95,13 @@ internal sealed class FakeBroker : IAsyncDisposable
         return received.ToArray();
     }
 
+    /// <summary>Writes frames that are already encoded, in 1 write.</summary>
+    public async Task SendFramesAsync(byte[] frames, CancellationToken ct) =>
+        await _peer!.GetStream().WriteAsync(frames, ct);
+
+    /// <summary>Closes the socket without a close handshake.</summary>
+    public void Drop() => _peer?.Dispose();
+
     public static byte[] MethodFrame(ushort channel, uint method, byte[] args)
     {
         byte[] payload = [.. U32(method), .. args];
