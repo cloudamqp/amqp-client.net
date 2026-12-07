@@ -12,14 +12,12 @@ public sealed class LifecycleFuzzDefinition;
 /// <summary>
 /// Random interleavings of client and broker actions on 1 connection with several channels,
 /// against a <see cref="CheckingBroker"/> that checks every frame the client sends. Each run has
-/// a seed. AMQP_FUZZ_SEED replays 1 run, AMQP_FUZZ_ITERATIONS sets the number of runs (100), and
-/// AMQP_FUZZ_STRICT=1 also fails on the known issues that the default run lets pass.
+/// a seed. AMQP_FUZZ_ITERATIONS sets the number of runs (100). AMQP_FUZZ_SEED replays 1 seed as 8
+/// parallel runs, because a failure found among parallel runs often depends on their load.
 /// </summary>
 /// <remarks>
-/// The known issues: AmqpConnection.CloseAsync keeps sending frames after connection.close until
-/// close-ok (the broker discards them), and a wait that a cancel or a close abandons leaves a
-/// faulted task that is never observed. The test runs alone, so that the check for unobserved
-/// task exceptions sees only its own.
+/// AMQP_FUZZ_STRICT=1 also fails on #78 and #79; make it the default once they are fixed. The test
+/// runs alone, so that the check for unobserved task exceptions sees only its own.
 /// </remarks>
 [Collection(nameof(LifecycleFuzzTests))]
 public class LifecycleFuzzTests
@@ -39,7 +37,7 @@ public class LifecycleFuzzTests
                     .Range(0, count is null ? 100 : int.Parse(count, CultureInfo.InvariantCulture))
                     .Select(_ => Random.Shared.Next()),
             ]
-            : [int.Parse(replay, CultureInfo.InvariantCulture)];
+            : [.. Enumerable.Repeat(int.Parse(replay, CultureInfo.InvariantCulture), 8)];
         var failed = new ConcurrentQueue<string>();
         var unobserved = new ConcurrentQueue<Exception>();
         void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e) =>
@@ -79,11 +77,16 @@ public class LifecycleFuzzTests
         );
         Assert.True(
             failed.IsEmpty && (unobserved.IsEmpty || !Strict),
-            $"{failed.Count} of {seeds.Length} runs failed; replay one with AMQP_FUZZ_SEED.\n"
+            $"{failed.Count} of {seeds.Length} runs failed; replay a seed with AMQP_FUZZ_SEED, "
+                + "which runs it 8 times in parallel.\n"
                 + string.Join("\n", failed.Select(r => r.Split('\n')[0]))
                 + "\n\n"
                 + string.Join("\n\n", failed.Take(3))
-                + string.Concat(unobserved.Select(e => $"\nUnobserved task exception: {e}"))
+                + (
+                    Strict
+                        ? string.Concat(unobserved.Select(e => $"\nUnobserved task exception: {e}"))
+                        : ""
+                )
         );
     }
 
@@ -132,6 +135,7 @@ public class LifecycleFuzzTests
 #pragma warning restore CA1001
     {
         private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan ConnectionCloseTimeout = TimeSpan.FromMilliseconds(500);
 
         private readonly Random _rng = new(seed);
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -152,6 +156,7 @@ public class LifecycleFuzzTests
                 {
                     using (var connect = new CancellationTokenSource(Bound))
                         _conn = await _broker.ConnectAsync(connect.Token);
+                    _conn.CloseTimeout = ConnectionCloseTimeout;
                     _closeTimeout = TimeSpan.FromMilliseconds(_rng.Next(10, 150));
                     bool frozen = _rng.Next(15) == 0;
                     int steps = _rng.Next(5, 60);
@@ -414,8 +419,10 @@ public class LifecycleFuzzTests
 
         private Task? CloseConnection() =>
             Begin(new Op(_nextId++, "connection close", null, null), Ends.Succeeds, _ =>
-                _conn.CloseAsync()
-            );
+            {
+                _broker.ClientCloses(_conn.CloseTimeout);
+                return _conn.CloseAsync();
+            });
 
         // ---- Broker actions ----
 
@@ -426,16 +433,15 @@ public class LifecycleFuzzTests
         /// </summary>
         private async Task<Task?> ReplyAsync(int pick, int variant, bool thenCancel)
         {
-            List<CheckingBroker.Request> pending = _broker.PendingRequests();
+            List<(CheckingBroker.Request Request, Op? Op)> pending =
+            [
+                .. _broker.PendingRequests().Select(r => (r, OpFor(r))),
+            ];
             if (thenCancel)
-                pending =
-                [
-                    .. pending.Where(r => OpFor(r)?.Cts is { IsCancellationRequested: false }),
-                ];
+                pending = [.. pending.Where(p => p.Op?.Cts is { IsCancellationRequested: false })];
             if (pending.Count == 0)
                 return Task.CompletedTask;
-            CheckingBroker.Request request = pending[pick % pending.Count];
-            Op? op = OpFor(request);
+            (CheckingBroker.Request request, Op? op) = pending[pick % pending.Count];
             await _broker.ReplyAsync(request, empty: variant % 2 == 0, marker: thenCancel);
             if (!thenCancel)
                 return op?.Task;
@@ -456,19 +462,28 @@ public class LifecycleFuzzTests
                 Thread.SpinWait(10);
         }
 
-        /// <summary>The call that sent the request, as far as the test can tell.</summary>
+        /// <summary>
+        /// The call that sent the request, or null when the test cannot tell: a request without
+        /// an ID is matched only when 1 call that can have sent it is in flight.
+        /// </summary>
         private Op? OpFor(CheckingBroker.Request request)
         {
             if (request.Id != CheckingBroker.NoId)
                 return _ops.FirstOrDefault(o => o.Id == request.Id);
-            if (request.Method == Protocol.Method.ChannelOpen)
-                return _ops.FirstOrDefault(o => o.Name == "open" && !o.Task.IsCompleted);
-            // confirm.select, from ConfirmSelectAsync or the first BasicPublishConfirmAsync
-            return _ops.FirstOrDefault(o =>
-                o.Channel?.Id == request.Channel
-                && o.Name is "confirm.select" or "publish-confirm"
-                && !o.Task.IsCompleted
-            );
+            // channel.open, or confirm.select from ConfirmSelectAsync or BasicPublishConfirmAsync
+            List<Op> candidates =
+            [
+                .. _ops.Where(o =>
+                    !o.Task.IsCompleted
+                    && (
+                        request.Method == Protocol.Method.ChannelOpen
+                            ? o.Name == "open"
+                            : o.Channel?.Id == request.Channel
+                                && o.Name is "confirm.select" or "publish-confirm"
+                    )
+                ),
+            ];
+            return candidates.Count == 1 ? candidates[0] : null;
         }
 
         private async Task<Task?> ConfirmAsync(int pick, int variant)

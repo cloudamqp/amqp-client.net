@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp.Tests.Support;
@@ -77,8 +78,7 @@ internal sealed class FakeBroker : IAsyncDisposable
         await _peer!.GetStream().WriteAsync(MethodFrame(channel, method, args), ct);
 
     /// <summary>Sends connection.close with 320 CONNECTION_FORCED.</summary>
-    public Task SendCloseAsync(CancellationToken ct) =>
-        SendAsync(0, Method.ConnectionClose, [.. U16(320), 6, .. "FORCED"u8, 0, 0, 0, 0], ct);
+    public Task SendCloseAsync(CancellationToken ct) => SendFramesAsync(ForcedClose, ct);
 
     /// <summary>Everything the client sends until it closes the socket.</summary>
     public async Task<byte[]> ReadToEndAsync(CancellationToken ct)
@@ -105,13 +105,25 @@ internal sealed class FakeBroker : IAsyncDisposable
     public static byte[] MethodFrame(ushort channel, uint method, byte[] args)
     {
         byte[] payload = [.. U32(method), .. args];
-        return [1, .. U16(channel), .. U32((uint)payload.Length), .. payload, 0xCE];
+        return EncodeFrame(FrameType.Method, channel, payload);
     }
 
     public static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
 
     public static byte[] U32(uint value) =>
         [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
+
+    public static byte[] U64(ulong value) => [.. U32((uint)(value >> 32)), .. U32((uint)value)];
+
+    public static byte[] ShortString(string text) =>
+        [(byte)Encoding.UTF8.GetByteCount(text), .. Encoding.UTF8.GetBytes(text)];
+
+    public static byte[] EncodeFrame(byte type, ushort channel, byte[] payload) =>
+        [type, .. U16(channel), .. U32((uint)payload.Length), .. payload, FrameType.End];
+
+    /// <summary>connection.close with 320 CONNECTION_FORCED.</summary>
+    public static byte[] ForcedClose =>
+        MethodFrame(0, Method.ConnectionClose, [.. U16(320), .. ShortString("FORCED"), 0, 0, 0, 0]);
 
     public async ValueTask DisposeAsync()
     {

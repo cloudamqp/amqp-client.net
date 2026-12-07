@@ -289,6 +289,7 @@ public class FailureTests : LowLevelTest
             MaxPendingWriteBytes = 256 * 1024,
         };
         AmqpConnection conn = await ConnectAsync(options);
+        conn.CloseTimeout = TimeSpan.FromSeconds(1);
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         proxy.Freeze();
         byte[] body = new byte[1024 * 1024];
@@ -319,7 +320,7 @@ public class FailureTests : LowLevelTest
 
         await Within(conn.CloseAsync());
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(7), $"Took {sw.Elapsed}");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Took {sw.Elapsed}");
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
     }
 

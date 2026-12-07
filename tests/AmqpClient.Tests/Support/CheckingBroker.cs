@@ -51,7 +51,7 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
     private TaskCompletionSource _readable = Signal(done: true);
     private TaskCompletionSource _frameRead = Signal(done: false);
     private Task _readLoop = Task.CompletedTask;
-    private long _clientCloseAt;
+    private long _closeLimitAt = long.MaxValue;
     private bool _clientClose;
     private bool _clientCloseOk;
     private bool _brokerClose;
@@ -153,6 +153,18 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
         AmqpConnection connection = await _broker.ConnectAsync(ct);
         _readLoop = Task.Run(ReadLoopAsync, CancellationToken.None);
         return connection;
+    }
+
+    /// <summary>
+    /// The test calls this when the client starts <see cref="AmqpConnection.CloseAsync"/>. Once
+    /// the first <paramref name="limit"/> has run out, the client may close the socket without
+    /// connection.close-ok.
+    /// </summary>
+    public void ClientCloses(TimeSpan limit)
+    {
+        long at = Environment.TickCount64 + (long)limit.TotalMilliseconds;
+        lock (_lock)
+            _closeLimitAt = Math.Min(_closeLimitAt, at);
     }
 
     /// <summary>Stops reading the socket, after the frame that is being read.</summary>
@@ -351,13 +363,7 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
             _closeUnread |= !_readable.Task.IsCompleted;
         }
         log("broker > connection.close");
-        return SendAsync(
-            MethodFrame(
-                0,
-                Method.ConnectionClose,
-                [.. U16(320), .. ShortString("FORCED"), 0, 0, 0, 0]
-            )
-        );
+        return SendAsync(ForcedClose);
     }
 
     /// <summary>Answers the client's connection.close, if the broker has read it.</summary>
@@ -435,14 +441,13 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
             lock (_lock)
             {
                 _ended = true;
-                bool crossedLongAgo =
-                    _clientClose && Environment.TickCount64 - _clientCloseAt > 4000;
+                bool limitRanOut = Environment.TickCount64 >= _closeLimitAt;
                 if (
                     _brokerClose
                     && !_clientCloseOk
                     && !_dropped
                     && !_closeUnread
-                    && !crossedLongAgo
+                    && !limitRanOut
                     && !_stop.IsCancellationRequested
                 )
                     Violation($"socket closed ({e.GetType().Name}) without connection.close-ok");
@@ -483,7 +488,6 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
         {
             case Method.ConnectionClose:
                 _clientClose = true;
-                _clientCloseAt = Environment.TickCount64;
                 break;
             case Method.ConnectionCloseOk when _brokerClose:
                 _clientCloseOk = true;
@@ -653,13 +657,10 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
         return
         [
             .. getOk,
-            .. ContentFrame(FrameType.Header, request.Channel, header),
-            .. ContentFrame(FrameType.Body, request.Channel, "m"u8.ToArray()),
+            .. EncodeFrame(FrameType.Header, request.Channel, header),
+            .. EncodeFrame(FrameType.Body, request.Channel, "m"u8.ToArray()),
         ];
     }
-
-    private static byte[] ContentFrame(byte type, ushort channel, byte[] payload) =>
-        [type, .. U16(channel), .. U32((uint)payload.Length), .. payload, FrameType.End];
 
     private static string PublishKey(FakeBroker.Frame frame)
     {
@@ -675,11 +676,6 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
 
     private static int CallId(string text) =>
         text.Length > 1 && int.TryParse(text.AsSpan(1), out int id) ? id : NoId;
-
-    private static byte[] ShortString(string text) =>
-        [(byte)Encoding.UTF8.GetByteCount(text), .. Encoding.UTF8.GetBytes(text)];
-
-    private static byte[] U64(ulong value) => [.. U32((uint)(value >> 32)), .. U32((uint)value)];
 
     private static TaskCompletionSource Signal(bool done)
     {
