@@ -455,9 +455,9 @@ public class PublishTests
         await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
 
         proxy.Freeze();
+        Task bad = client.PublishAsync("x", Broker.Name("missing"), "", cancellationToken: Wait.Ct);
         for (int i = 0; i < 5; i++)
             await client.PublishAndForgetAsync(i, "", queue.Name, cancellationToken: Wait.Ct);
-        Task bad = client.PublishAsync("x", Broker.Name("missing"), "", cancellationToken: Wait.Ct);
         Task<bool>? early = waitFirst ? client.WaitForConfirmsAsync(Wait.Ct) : null;
         proxy.Unfreeze();
         await Assert.ThrowsAnyAsync<ChannelClosedException>(() => Wait.For(bad));
