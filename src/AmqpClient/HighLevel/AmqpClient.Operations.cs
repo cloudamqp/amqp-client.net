@@ -134,6 +134,8 @@ public sealed partial class AmqpClient
                 exchange,
                 routingKey,
                 properties,
+                RpcRole.None,
+                null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -209,9 +211,23 @@ public sealed partial class AmqpClient
                 exchange,
                 routingKey,
                 properties,
+                RpcRole.None,
+                null,
                 cancellationToken
             )
             .ConfigureAwait(false);
+        await SendAndForgetAsync(bytes, exchange, routingKey, props, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task SendAndForgetAsync(
+        ReadOnlyMemory<byte> bytes,
+        string exchange,
+        string routingKey,
+        Properties props,
+        CancellationToken cancellationToken
+    )
+    {
         for (int attempt = 1; ; attempt++)
         {
             AmqpChannel channel = await PublishChannelAsync(cancellationToken)
@@ -307,6 +323,8 @@ public sealed partial class AmqpClient
         string exchange,
         string routingKey,
         Properties? properties,
+        RpcRole rpcRole,
+        string? rpcQueue,
         CancellationToken cancellationToken
     )
     {
@@ -320,7 +338,11 @@ public sealed partial class AmqpClient
             bytes = await Codecs
                 .EncodeAsync(
                     bytes,
-                    new MessageContext(props, exchange, routingKey),
+                    new MessageContext(props, exchange, routingKey)
+                    {
+                        RpcRole = rpcRole,
+                        RpcQueue = rpcQueue,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -411,7 +433,9 @@ public sealed partial class AmqpClient
             return null;
         try
         {
-            await Codecs.DecodeAsync(message, cancellationToken).ConfigureAwait(false);
+            await Codecs
+                .DecodeAsync(message, RpcRole.None, null, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception e) when (e is MessageDecodeException or OperationCanceledException)
         {

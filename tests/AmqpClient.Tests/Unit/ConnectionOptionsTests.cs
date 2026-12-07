@@ -121,6 +121,7 @@ public class ConnectionOptionsTests
     [InlineData("heartbeat=")]
     [InlineData("frame_max=1.5")]
     [InlineData("channel_max=99999999999")]
+    [InlineData("connect_timeout=1e300")]
     public void Invalid_numbers_throw_argument_exception(string query)
     {
         Assert.Throws<ArgumentException>(() => ConnectionOptions.Parse($"amqp://h?{query}"));
@@ -183,6 +184,23 @@ public class ConnectionOptionsTests
             }
         ).Validate();
         (new ConnectionOptions() with { ChannelMax = 65535, Heartbeat = 65535 }).Validate();
+        (
+            new ConnectionOptions() with
+            {
+                Keepalive = (1, 1, 1),
+                ConnectTimeout = TimeSpan.FromTicks(1),
+                MaxPendingWriteBytes = 1,
+            }
+        ).Validate();
+        (
+            new ConnectionOptions() with
+            {
+                Keepalive = (32767, 32767, 127),
+                ConnectTimeout = TimeSpan.FromMilliseconds(4294967294d),
+                MaxPendingWriteBytes = int.MaxValue,
+            }
+        ).Validate();
+        (new ConnectionOptions() with { Keepalive = null }).Validate();
     }
 
     [Theory]
@@ -206,6 +224,55 @@ public class ConnectionOptionsTests
         };
         var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
         Assert.Equal(param, error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0, 10, 3)]
+    [InlineData(-1, 10, 3)]
+    [InlineData(60, 0, 3)]
+    [InlineData(60, 10, 0)]
+    [InlineData(32768, 10, 3)]
+    [InlineData(60, 32768, 3)]
+    [InlineData(60, 10, 128)]
+    public void Validate_rejects_a_keepalive_out_of_range(int idle, int interval, int count)
+    {
+        var o = new ConnectionOptions { Keepalive = (idle, interval, count) };
+        var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
+        Assert.Equal(nameof(ConnectionOptions.Keepalive), error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-5000)]
+    [InlineData(4294967295d)]
+    public void Validate_rejects_a_connect_timeout_that_the_timer_cannot_use(double milliseconds)
+    {
+        var o = new ConnectionOptions { ConnectTimeout = TimeSpan.FromMilliseconds(milliseconds) };
+        var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
+        Assert.Equal(nameof(ConnectionOptions.ConnectTimeout), error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-2)]
+    public void Validate_rejects_a_max_pending_write_bytes_below_1(int bytes)
+    {
+        var o = new ConnectionOptions { MaxPendingWriteBytes = bytes };
+        var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
+        Assert.Equal(nameof(ConnectionOptions.MaxPendingWriteBytes), error.ParamName);
+    }
+
+    [Fact]
+    public async Task Both_layers_validate_the_options_before_they_connect()
+    {
+        var o = ConnectionOptions.Parse("amqp://localhost:1?keepalive=0:10:3");
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new AmqpClient(o));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            AmqpConnection.ConnectAsync(o, TestContext.Current.CancellationToken)
+        );
     }
 
     [Fact]

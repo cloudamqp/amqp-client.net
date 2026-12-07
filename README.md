@@ -158,7 +158,20 @@ var codecs = new MessageCodecs()
 await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
 ```
 
-Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding, message ID and correlation ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value.
+
+The encryption also authenticates the role of the message in RPC (a request of `RpcCallAsync`, a reply of `RpcServerAsync`, or neither) and, on a request and its reply, the queue of the call. Neither is sent; each side knows them from the method it uses and the queue it calls or serves. Thus a reply cannot be moved to another call, a request cannot be moved to the queue of another RPC server, a request that is sent back is not accepted as its own reply, and a message from a queue is not accepted as an RPC request or reply, nor the other way around. These guarantees need `RequireEncryption = true`, the default: without it, a plain message is accepted as a request or a reply. Both sides of an encrypted RPC call must use `RpcCallAsync` and `RpcServerAsync`, and the caller must use the queue name that the server consumes from. For a server-named queue, that is `Subscription.Queue.Name`, which changes after a reconnect.
+
+When the handler of `RpcServerAsync` throws, the request is rejected without requeue, so it goes to the dead-letter queue if there is one. `SubscribeAsync`, `ConsumeAsync` and `GetAsync` cannot decrypt the requests there, because they decrypt with no RPC role. To read one, fetch it with a client without transforms, and call `AesGcmEncryption.DecodeAsync` with a `MessageContext` whose `RpcRole` is `RpcRole.Request` and whose `RpcQueue` is the queue of the server.
+
+The encryption does not authenticate:
+
+- the exchange and routing key, thus dead-lettered messages decrypt correctly, except RPC requests (see above)
+- the reply-to, because the broker rewrites it for direct reply-to
+- the timestamp and the expiration, because a broker can change them
+- the other properties and headers
+
+The encryption cannot detect a replay: a message that is published again unchanged to the same queue decrypts again. If a consumer must not act twice on the same message, it has to deduplicate, for example by message ID.
 
 Add the encryption after the compression, because ciphertext does not compress. A transform that you add after the encryption must not change the authenticated values. If it does, for example a `GzipTransform` with `CompressAll` that sets the content encoding, the publish fails with `InvalidOperationException`.
 
@@ -252,8 +265,10 @@ A handler that blocks holds up the later events of the connection, and the confi
 | `channel_max` | 2048 | Maximum number of channels. |
 | `connection_name` or `name` | process name | Name that the broker management UI shows. |
 | `verify_peer` | `true` | Use `false` to skip TLS certificate verification. |
-| `connect_timeout` | 30 | Seconds for TCP, TLS and the AMQP handshake. |
-| `keepalive` | `60:10:3` | TCP keepalive `idle:interval:count`. Use `0` to turn it off. |
+| `connect_timeout` | 30 | Seconds for TCP, TLS and the AMQP handshake. At most about 49.7 days. |
+| `keepalive` | `60:10:3` | TCP keepalive `idle:interval:count`. Idle time and interval are 1 to 32767 seconds, the count is 1 to 127. Use `0` to turn it off. |
+
+The client ignores query parameters that it does not know, so a URI that other clients also use works.
 
 To set client certificates and other options, use `ConnectionOptions`:
 

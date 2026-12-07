@@ -256,7 +256,7 @@ public sealed partial class AmqpConnection
         }
     }
 
-    private bool HandleConnectionMethod(ReadOnlySpan<byte> payload)
+    internal bool HandleConnectionMethod(ReadOnlySpan<byte> payload)
     {
         var reader = new WireReader(payload);
         uint method = reader.ReadUInt32();
@@ -267,8 +267,7 @@ public sealed partial class AmqpConnection
                 string text = reader.ReadShortString();
                 ushort classId = reader.ReadUInt16();
                 ushort methodId = reader.ReadUInt16();
-                _ = SendCloseOkAsync();
-                Shutdown(new ConnectionClosedException(code, text, classId, methodId));
+                Shutdown(new ConnectionClosedException(code, text, classId, methodId), drain: true);
                 return false;
             case Method.ConnectionCloseOk:
                 _closeOk.TrySetResult();
@@ -280,30 +279,14 @@ public sealed partial class AmqpConnection
                 RaiseUnblocked();
                 return true;
             case Method.ConnectionUpdateSecretOk:
-                _updateSecretOk?.TrySetResult();
+                TaskCompletionSource? ok = _updateSecretOk;
+                if (++_updateSecretOksRead >= (long?)ok?.Task.AsyncState)
+                    ok!.TrySetResult();
                 return true;
             default:
                 throw new AmqpProtocolException(
                     $"Unexpected method {Method.Name(method)} on channel 0"
                 );
-        }
-    }
-
-    private async Task SendCloseOkAsync()
-    {
-        try
-        {
-            await WriteAsync(
-                    0,
-                    static (output, _) =>
-                        FrameWriter.WriteMethod(output, 0, Method.ConnectionCloseOk),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
-        }
-        catch (AmqpException)
-        {
-            // Shutdown has started; the broker closes the socket after its close anyway.
         }
     }
 

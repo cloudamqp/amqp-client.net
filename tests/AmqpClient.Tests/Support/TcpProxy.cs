@@ -8,7 +8,7 @@ namespace CloudAMQP.Amqp.Tests.Support;
 /// A TCP proxy in front of the broker, to simulate network failures: <see cref="Cut"/> drops every
 /// connection, <see cref="Down"/> refuses new ones, and <see cref="Freeze"/> stops forwarding while
 /// keeping sockets open (only heartbeats notice). <see cref="FreezeReplies"/> stops only the
-/// broker's bytes.
+/// broker's bytes, <see cref="FreezeRequests"/> only the client's.
 /// </summary>
 public sealed class TcpProxy : IAsyncDisposable
 {
@@ -19,7 +19,9 @@ public sealed class TcpProxy : IAsyncDisposable
     private readonly Task _acceptLoop;
     private volatile TaskCompletionSource _thawed = Thawed();
     private volatile TaskCompletionSource _repliesThawed = Thawed();
+    private volatile TaskCompletionSource _requestsThawed = Thawed();
     private int _accepted;
+    private long _forwarded;
 
     private sealed record Pair(TcpClient Client, TcpClient Server);
 
@@ -45,6 +47,9 @@ public sealed class TcpProxy : IAsyncDisposable
 
     /// <summary>Connections accepted so far.</summary>
     public int Accepted => Volatile.Read(ref _accepted);
+
+    /// <summary>Bytes of the client forwarded to the broker so far.</summary>
+    public long Forwarded => Interlocked.Read(ref _forwarded);
 
     /// <summary>When true, new connections are accepted and closed right away.</summary>
     public bool Down { get; set; }
@@ -74,11 +79,26 @@ public sealed class TcpProxy : IAsyncDisposable
             );
     }
 
+    /// <summary>
+    /// Stops forwarding the client's bytes. The broker's bytes still reach the client.
+    /// </summary>
+    public void FreezeRequests()
+    {
+        if (_requestsThawed.Task.IsCompleted)
+            _requestsThawed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+    }
+
+    /// <summary>Forwards the broker's bytes again after <see cref="FreezeReplies"/>.</summary>
+    public void UnfreezeReplies() => _repliesThawed.TrySetResult();
+
     /// <summary>Forwards bytes again.</summary>
     public void Unfreeze()
     {
         _thawed.TrySetResult();
         _repliesThawed.TrySetResult();
+        _requestsThawed.TrySetResult();
     }
 
     private static TaskCompletionSource Thawed()
@@ -146,9 +166,10 @@ public sealed class TcpProxy : IAsyncDisposable
                 if (read == 0)
                     return;
                 await _thawed.Task.WaitAsync(_stop.Token);
-                if (replies)
-                    await _repliesThawed.Task.WaitAsync(_stop.Token);
+                await (replies ? _repliesThawed : _requestsThawed).Task.WaitAsync(_stop.Token);
                 await output.WriteAsync(buffer.AsMemory(0, read), _stop.Token);
+                if (!replies)
+                    Interlocked.Add(ref _forwarded, read);
             }
         }
         catch (Exception)

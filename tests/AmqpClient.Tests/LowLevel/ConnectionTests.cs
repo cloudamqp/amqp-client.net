@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -170,6 +171,110 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Close_ok_is_sent_when_the_broker_closes_the_connection()
+    {
+        const int Connections = 100;
+        byte[] closeOk = FakeBroker.MethodFrame(0, Method.ConnectionCloseOk, []);
+        int sent = 0;
+        for (int i = 0; i < Connections; i++)
+        {
+            await using var broker = new FakeBroker();
+            AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+            await broker.SendCloseAsync(Ct);
+
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+            if ((await broker.ReadToEndAsync(Ct)).AsSpan().IndexOf(closeOk) >= 0)
+                sent++;
+        }
+
+        Assert.Equal(Connections, sent);
+    }
+
+    [Fact]
+    public async Task Close_ok_is_sent_when_the_broker_closes_while_the_write_buffer_is_full()
+    {
+        byte[] closeOk = FakeBroker.MethodFrame(0, Method.ConnectionCloseOk, []);
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        byte[] body = new byte[1024 * 1024];
+        int published = 0;
+        Task publisher = Task.Run(
+            async () =>
+            {
+                while (true)
+                {
+                    await ch.BasicPublishAsync(body, "", "q", cancellationToken: Ct);
+                    Interlocked.Increment(ref published);
+                }
+            },
+            Ct
+        );
+        int seen;
+        do
+        {
+            seen = Volatile.Read(ref published);
+            await Task.Delay(200, Ct);
+        } while (Volatile.Read(ref published) != seen);
+
+        await broker.SendCloseAsync(Ct);
+
+        List<byte[]> frames = Frames(await broker.ReadToEndAsync(Ct));
+        Assert.Contains(frames, f => f.AsSpan().SequenceEqual(closeOk));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
+    }
+
+    [Fact]
+    public async Task Close_ok_is_the_last_frame_when_the_broker_closes_during_publishing()
+    {
+        byte[] closeOk = FakeBroker.MethodFrame(0, Method.ConnectionCloseOk, []);
+        for (int i = 0; i < 20; i++)
+        {
+            await using var broker = new FakeBroker();
+            await broker.ConnectAsync(Ct);
+            AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+            Task<byte[]> received = broker.ReadToEndAsync(Ct);
+            var publishing = Signal<bool>();
+            Task publisher = Task.Run(
+                async () =>
+                {
+                    while (true)
+                    {
+                        await ch.BasicPublishAsync("m"u8.ToArray(), "", "q", cancellationToken: Ct);
+                        publishing.TrySetResult(true);
+                    }
+                },
+                Ct
+            );
+            await Within(publishing.Task);
+
+            await broker.SendCloseAsync(Ct);
+
+            List<byte[]> frames = Frames(await Within(received));
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
+            Assert.Equal(
+                frames.Count - 1,
+                frames.FindIndex(f => f.AsSpan().SequenceEqual(closeOk))
+            );
+        }
+    }
+
+    [Fact]
+    public async Task CloseAsync_returns_after_the_socket_closes_when_the_broker_closes_too()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        Task close = conn.CloseAsync();
+        await broker.ReadAsync(Ct); // connection.close
+
+        await broker.SendCloseAsync(Ct);
+
+        await Within(close);
+        Assert.True(conn.Completion.IsCompleted);
+    }
+
+    [Fact]
     public async Task CloseAsync_is_graceful_and_idempotent()
     {
         AmqpConnection conn = await ConnectAsync();
@@ -248,6 +353,97 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task The_reply_to_a_cancelled_UpdateSecretAsync_does_not_complete_the_next_call()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task first = conn.UpdateSecretAsync("one", "test", cts.Token);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+        Task second = conn.UpdateSecretAsync("two", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        // The broker's reply to the first call. It has not answered the second one.
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Task.WhenAny(second, Task.Delay(300, Ct));
+        Assert.False(second.IsCompleted, "The second call returned on the reply to the first one");
+
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Within(second);
+        Task third = conn.UpdateSecretAsync("three", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Within(third);
+        Assert.False(conn.IsClosed);
+    }
+
+    [Fact]
+    public async Task An_unsolicited_update_secret_ok_does_not_make_later_calls_hang()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+
+        for (int i = 0; i < 3; i++)
+        {
+            Task call = conn.UpdateSecretAsync("secret", "test", Ct);
+            Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+            await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+            await Within(call);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateSecretAsync_after_a_cancelled_call_fails_when_the_connection_closes()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task first = conn.UpdateSecretAsync("one", "test", cts.Token);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Task second = conn.UpdateSecretAsync("two", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+
+        // No reply to either call
+        await broker.SendCloseAsync(Ct);
+
+        var closed = await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(second));
+        Assert.Equal(320, closed.ReplyCode);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Within(conn.UpdateSecretAsync("three", "test", Ct))
+        );
+    }
+
+    [Fact]
+    public async Task A_cancel_right_after_update_secret_ok_returns()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task call = conn.UpdateSecretAsync("s", "test", cts.Token);
+            Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+            // The read loop's work for the reply, done here so that the cancel is right behind it
+            conn.HandleConnectionMethod(FakeBroker.U32(Method.ConnectionUpdateSecretOk));
+#pragma warning disable CA1849 // CancelAsync would give the reply time to reach the caller
+            cts.Cancel();
+#pragma warning restore CA1849
+
+            await Within(call);
+        }
+        Task next = conn.UpdateSecretAsync("s", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Within(next);
+    }
+
+    [Fact]
     public async Task UpdateSecretAsync_larger_than_frame_max_throws_and_keeps_the_connection()
     {
         AmqpConnection conn = await ConnectAsync();
@@ -280,7 +476,8 @@ public class ConnectionTests : LowLevelTest
             unblocked.Set();
         };
 
-        await broker.WriteAsync([.. BlockedFrame, .. UnblockedFrame], Ct);
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendAsync(0, Method.ConnectionUnblocked, [], Ct);
 
         Assert.False(
             await Within(overtaken.Task),
@@ -299,7 +496,8 @@ public class ConnectionTests : LowLevelTest
         conn.Blocked += _ => throw new InvalidOperationException("A bug in the handler");
         conn.Unblocked += () => unblocked.TrySetResult(true);
 
-        await broker.WriteAsync([.. BlockedFrame, .. UnblockedFrame], Ct);
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendAsync(0, Method.ConnectionUnblocked, [], Ct);
 
         Assert.True(await Within(unblocked.Task));
         Assert.False(conn.IsClosed);
@@ -320,13 +518,9 @@ public class ConnectionTests : LowLevelTest
             release.Wait(Ct);
         };
         ch.Closed += (_, _) => closed.TrySetResult(release.IsSet);
-        byte[] close = MethodFrame(
-            0,
-            Method.ConnectionClose,
-            [.. U16(320), 0, .. U16(0), .. U16(0)]
-        );
 
-        await broker.WriteAsync([.. BlockedFrame, .. close], Ct);
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendCloseAsync(Ct);
 
         await Within(blocked.Task);
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
@@ -349,12 +543,8 @@ public class ConnectionTests : LowLevelTest
             blocked.TrySetResult(true);
             release.Wait(Ct);
         };
-        byte[] close = MethodFrame(
-            0,
-            Method.ConnectionClose,
-            [.. U16(320), 0, .. U16(0), .. U16(0)]
-        );
-        await broker.WriteAsync([.. BlockedFrame, .. close], Ct);
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendCloseAsync(Ct);
         await Within(blocked.Task);
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
 
@@ -366,93 +556,16 @@ public class ConnectionTests : LowLevelTest
         Assert.True(await Within(late.Task));
     }
 
-    private static readonly byte[] BlockedFrame = MethodFrame(
-        0,
-        Method.ConnectionBlocked,
-        [3, (byte)'l', (byte)'o', (byte)'w']
-    );
-
-    private static readonly byte[] UnblockedFrame = MethodFrame(0, Method.ConnectionUnblocked, []);
-
-    private static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
-
-    private static byte[] U32(uint value) =>
-        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
-
-    private static byte[] MethodFrame(ushort channel, uint method, byte[] args) =>
-        [1, .. U16(channel), .. U32((uint)args.Length + 4), .. U32(method), .. args, 0xCE];
-
-    /// <summary>
-    /// A hand-written broker for 1 connection. It does the handshake and opens channels; after
-    /// that it sends only what the test tells it to.
-    /// </summary>
-    private sealed class FakeBroker : IAsyncDisposable
+    /// <summary>Splits what the client sent into frames; a cut last frame is kept as it is.</summary>
+    private static List<byte[]> Frames(byte[] bytes)
     {
-        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-        private TcpClient? _peer;
-        private AmqpConnection? _connection;
-
-        public FakeBroker() => _listener.Start();
-
-        public async Task<AmqpConnection> ConnectAsync(CancellationToken ct)
+        var frames = new List<byte[]>();
+        for (int i = 0; i < bytes.Length; )
         {
-            Task handshake = HandshakeAsync(ct);
-            _connection = await AmqpConnection.ConnectAsync(
-                $"amqp://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/",
-                ct
-            );
-            await handshake;
-            return _connection;
+            int end = i + 8 + BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(i + 3));
+            frames.Add(bytes[i..Math.Min(end, bytes.Length)]);
+            i = end;
         }
-
-        private async Task HandshakeAsync(CancellationToken ct)
-        {
-            _peer = await _listener.AcceptTcpClientAsync(ct);
-            await _peer.GetStream().ReadExactlyAsync(new byte[8], ct);
-            byte[] plain = [.. U32(5), .. "PLAIN"u8];
-            byte[] locale = [.. U32(5), .. "en_US"u8];
-            await WriteAsync(
-                MethodFrame(0, Method.ConnectionStart, [0, 9, .. U32(0), .. plain, .. locale]),
-                ct
-            );
-            await ReadAsync(ct); // start-ok
-            await WriteAsync(
-                MethodFrame(0, Method.ConnectionTune, [.. U16(2047), .. U32(131_072), .. U16(0)]),
-                ct
-            );
-            await ReadAsync(ct); // tune-ok
-            await ReadAsync(ct); // open
-            await WriteAsync(MethodFrame(0, Method.ConnectionOpenOk, [0]), ct);
-        }
-
-        public async Task<AmqpChannel> OpenChannelAsync(CancellationToken ct)
-        {
-            Task<AmqpChannel> open = _connection!.OpenChannelAsync(ct);
-            ushort channel = await ReadAsync(ct);
-            await WriteAsync(MethodFrame(channel, Method.ChannelOpenOk, U32(0)), ct);
-            return await open;
-        }
-
-        /// <summary>Reads 1 frame from the client. Returns its channel.</summary>
-        private async Task<ushort> ReadAsync(CancellationToken ct)
-        {
-            NetworkStream stream = _peer!.GetStream();
-            byte[] header = new byte[7];
-            await stream.ReadExactlyAsync(header, ct);
-            int size = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(3));
-            await stream.ReadExactlyAsync(new byte[size + 1], ct);
-            return BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1));
-        }
-
-        public async Task WriteAsync(byte[] bytes, CancellationToken ct) =>
-            await _peer!.GetStream().WriteAsync(bytes, ct);
-
-        public async ValueTask DisposeAsync()
-        {
-            _peer?.Dispose();
-            _listener.Dispose();
-            if (_connection is not null)
-                await _connection.DisposeAsync().AsTask().WaitAsync(Timeout);
-        }
+        return frames;
     }
 }
