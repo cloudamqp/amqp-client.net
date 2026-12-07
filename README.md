@@ -65,6 +65,18 @@ for (int i = 0; i < 100_000; i++)
 bool allConfirmed = await client.WaitForConfirmsAsync();
 ```
 
+### When a publish closes the channel
+
+The broker closes the channel when a publish fails, for example with 404 (NOT_FOUND) for a missing exchange. All publishes of a client share 1 channel, so the close also reaches the other publishes that wait for their confirm. The broker does not say which publish caused the close. It can close the channel before it has confirmed the publishes that it handled before that one, and it drops the publishes that came after that one. So `PublishAsync` does this:
+
+- A publish that was the only one that waited for its confirm throws `ChannelClosedException` with the reply code and text of the broker. This publish caused the close.
+- When more than 1 publish waited, each of them throws `PublishOutcomeUnknownException`. The broker may or may not have the message. `InnerException` is the `ChannelClosedException` from the broker, which can be about another publish. Publish the message again if duplicates are acceptable, or if the consumer is idempotent.
+- A publish that the client has not sent yet goes to a new channel, and the caller does not see the close. If the channel closes 3 times before the client can send the message, the publish throws a `ChannelClosedException` that says that the message was not sent.
+
+`PublishOutcomeUnknownException` derives from `ChannelClosedException`, so catch it first.
+
+`PublishAndForgetAsync` uses the same channel, and also sends on a new channel when it finds the channel closed. For its messages that the broker did not confirm before the close, `WaitForConfirmsAsync` throws `ChannelClosedException` 1 time.
+
 ### Consume as a stream
 
 ```csharp
