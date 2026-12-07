@@ -164,7 +164,10 @@ public sealed partial class AmqpClient
                         CorrelationId = message.Properties.CorrelationId,
                         DeliveryMode = 1,
                     };
-                    await PublishAndForgetAsync(response, "", replyTo, props, StoppingToken)
+                    using var publish = CancellationTokenSource.CreateLinkedTokenSource(
+                        StoppingToken
+                    );
+                    await PublishAndForgetAsync(response, "", replyTo, props, publish.Token)
                         .ConfigureAwait(false);
                 },
                 options,

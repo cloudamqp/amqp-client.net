@@ -348,7 +348,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// 75 to 125 % of the doubled delay. Capped, 60 to 100 % of
     /// <see cref="ClientOptions.MaxReconnectDelay"/>.
     /// </summary>
-    internal TimeSpan Backoff(int failures)
+    internal TimeSpan Backoff(long failures)
     {
         double longest = Math.Min(
             _options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, Math.Min(failures, 16)) * 1.25,
@@ -462,7 +462,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     internal CancellationToken StoppingToken => _stopping.Token;
 
-    internal TimeSpan ReconnectDelay => _options.ReconnectDelay;
+    internal int? MaxRetries => _options.MaxRetries;
 
     internal sealed class Session(AmqpConnection connection)
     {
@@ -472,5 +472,5 @@ public sealed partial class AmqpClient : IAsyncDisposable
         public RpcClient? Rpc { get; set; }
     }
 
-    private Topology Topology { get; }
+    internal Topology Topology { get; }
 }

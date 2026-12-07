@@ -87,6 +87,17 @@ internal static partial class Log
     );
 
     [LoggerMessage(
+        17,
+        LogLevel.Warning,
+        "Subscription on {Queue} was refused, trying again: {Reason}"
+    )]
+    public static partial void SubscriptionResumeRefused(
+        ILogger logger,
+        string queue,
+        string reason
+    );
+
+    [LoggerMessage(
         18,
         LogLevel.Warning,
         "Could not delete queue {Queue} that lost its last subscription in the reconnect: {Reason}"

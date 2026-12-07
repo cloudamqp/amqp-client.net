@@ -11,23 +11,28 @@ namespace CloudAMQP.Amqp.Protocol;
 /// </summary>
 internal static class FieldTable
 {
-    /// <summary>How many tables and arrays deep a value in a decoded table can be nested.</summary>
+    /// <summary>How many tables and arrays deep a value in a table can be nested.</summary>
     private const int MaxDepth = 32;
 
-    /// <summary>Encoded size of the table, including the 4-byte length prefix.</summary>
-    public static int Size(IReadOnlyDictionary<string, object?>? table)
+    /// <summary>
+    /// Encoded size of the table, including the 4-byte length prefix. <paramref name="depth"/> is
+    /// the number of tables and arrays around this table. Throws if a value cannot be encoded.
+    /// </summary>
+    public static int Size(IReadOnlyDictionary<string, object?>? table, int depth = 0)
     {
         int size = 4;
         if (table is Dictionary<string, object?> dictionary)
         {
             // The struct enumerator avoids boxing an enumerator on every publish with headers.
             foreach (var (key, value) in dictionary)
-                size += WireWriter.ShortStringSize(key, "field table key") + ValueSize(value);
+                size +=
+                    WireWriter.ShortStringSize(key, "field table key") + ValueSize(value, depth);
         }
         else if (table is not null)
         {
             foreach (var (key, value) in table)
-                size += WireWriter.ShortStringSize(key, "field table key") + ValueSize(value);
+                size +=
+                    WireWriter.ShortStringSize(key, "field table key") + ValueSize(value, depth);
         }
         return size;
     }
@@ -74,7 +79,7 @@ internal static class FieldTable
         return table;
     }
 
-    private static int ValueSize(object? value) =>
+    private static int ValueSize(object? value, int depth) =>
         1
         + value switch
         {
@@ -87,17 +92,20 @@ internal static class FieldTable
             decimal m => DecimalSize(m, out _),
             byte[] b => 4 + b.Length,
             ReadOnlyMemory<byte> m => 4 + m.Length,
-            IReadOnlyDictionary<string, object?> t => Size(t),
-            IDictionary<string, object?> t => Size(AsReadOnly(t)),
-            IEnumerable e => ArraySize(e),
+            IEnumerable when depth == MaxDepth => throw new ArgumentException(
+                $"Field table values are nested more than {MaxDepth} levels deep"
+            ),
+            IReadOnlyDictionary<string, object?> t => Size(t, depth + 1),
+            IDictionary<string, object?> t => Size(AsReadOnly(t), depth + 1),
+            IEnumerable e => ArraySize(e, depth + 1),
             _ => throw Unsupported(value),
         };
 
-    private static int ArraySize(IEnumerable values)
+    private static int ArraySize(IEnumerable values, int depth)
     {
         int size = 4;
         foreach (object? value in values)
-            size += ValueSize(value);
+            size += ValueSize(value, depth);
         return size;
     }
 
@@ -267,6 +275,19 @@ internal static class FieldTable
         while (content.Remaining > 0)
             values.Add(ReadValue(ref content, depth));
         return values.ToArray();
+    }
+
+    /// <summary>
+    /// A copy that does not change with the original: the table as it is sent, read back. Throws
+    /// if a value cannot be encoded.
+    /// </summary>
+    public static Dictionary<string, object?>? Copy(IReadOnlyDictionary<string, object?>? table)
+    {
+        if (table is null)
+            return null;
+        byte[] encoded = new byte[Size(table)];
+        Write(encoded, table);
+        return Read(encoded.AsSpan(4));
     }
 
     private static IReadOnlyDictionary<string, object?> AsReadOnly(

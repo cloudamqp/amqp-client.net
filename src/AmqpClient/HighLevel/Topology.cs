@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
@@ -41,6 +42,9 @@ internal sealed class Topology(AmqpClient client)
         IReadOnlyDictionary<string, object?>? Arguments
     )
     {
+        public IReadOnlyDictionary<string, object?>? Arguments { get; } =
+            FieldTable.Copy(Arguments);
+
         public string DestinationName => Queue?.Name ?? Destination;
 
         /// <summary>
@@ -229,9 +233,10 @@ internal sealed class Topology(AmqpClient client)
     }
 
     /// <summary>
-    /// Declares everything again on a new connection. A failing item is logged and skipped. An
-    /// auto-delete queue that lost its last subscription in the meantime is deleted at the end if
-    /// it is unused, because the broker deletes such a queue only after it had a consumer.
+    /// Declares everything again on a new connection. A failing item is logged and skipped. A
+    /// refused subscription tries again beside the restore. An auto-delete queue that lost its
+    /// last subscription in the meantime is deleted at the end if it is unused, because the broker
+    /// deletes such a queue only after it had a consumer.
     /// </summary>
     public async Task RestoreAsync(AmqpClient.Session session, CancellationToken cancellationToken)
     {
@@ -278,10 +283,17 @@ internal sealed class Topology(AmqpClient client)
                 )
                 .ConfigureAwait(false);
         foreach (Subscription s in subscriptions.Where(s => !s.IsStopped))
-            await TryAsync(session, $"subscription on {s.Queue.Name}", _ =>
-                    s.ResumeAsync(session.Connection, cancellationToken)
-                )
-                .ConfigureAwait(false);
+        {
+            try
+            {
+                await s.ResumeAsync(session.Connection, declare: false, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ChannelClosedException e)
+            {
+                _ = s.ResumeLaterAsync(session.Connection, e, restoring: true);
+            }
+        }
 
         AmqpQueue[] stale;
         lock (_lock)
@@ -312,6 +324,42 @@ internal sealed class Topology(AmqpClient client)
             }
         }
         _declared.Clear();
+    }
+
+    /// <summary>
+    /// Declares a recorded queue and its bindings again on <paramref name="channel"/>. Not a
+    /// server-named queue, which would get another name. A queue that leaves the record during
+    /// the declare is deleted again if it is unused.
+    /// </summary>
+    public async Task RestoreQueueAsync(
+        AmqpQueue queue,
+        AmqpChannel channel,
+        CancellationToken cancellationToken
+    )
+    {
+        lock (_lock)
+        {
+            if (queue.RequestedName.Length == 0 || !_queues.Contains(queue))
+                return;
+        }
+        await queue.DeclareAsync(channel, cancellationToken).ConfigureAwait(false);
+        bool forgotten;
+        List<Binding> bindings;
+        lock (_lock)
+        {
+            forgotten = !_queues.Exists(q => q.Name == queue.Name);
+            bindings = _bindings.FindAll(b => b.Queue == queue);
+        }
+        if (forgotten)
+        {
+            // Deleted or forgotten while the declare was on its way, so the declare brought it back
+            await channel
+                .QueueDeleteAsync(queue.Name, ifUnused: true, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+        foreach (Binding b in bindings)
+            await BindAsync(channel, b, cancellationToken).ConfigureAwait(false);
     }
 
     internal static Task BindAsync(

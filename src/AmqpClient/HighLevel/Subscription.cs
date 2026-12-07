@@ -3,13 +3,17 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
 /// <summary>
 /// A consumer created by <see cref="AmqpClient.SubscribeAsync"/>. It runs on its own channel and
 /// starts again on the new connection after a reconnect, or on a new channel when its channel
-/// closes.
+/// closes. If the broker refuses that, for example because another consumer holds the queue for a
+/// moment or because the queue is gone, the subscription tries again with the reconnect backoff.
+/// By default it keeps trying until it is cancelled or the client stops. With
+/// <see cref="ClientOptions.MaxRetries"/> it stops after that many refused attempts.
 /// </summary>
 public sealed class Subscription : IAsyncDisposable
 {
@@ -35,7 +39,7 @@ public sealed class Subscription : IAsyncDisposable
         _client = client;
         Queue = queue;
         _handler = handler;
-        _options = options;
+        _options = options with { Arguments = FieldTable.Copy(options.Arguments) };
     }
 
     /// <summary>The queue consumed from.</summary>
@@ -47,15 +51,19 @@ public sealed class Subscription : IAsyncDisposable
 
     /// <summary>
     /// True after <see cref="CancelAsync"/> or <see cref="AmqpClient.StopAsync"/>, when the broker
-    /// cancelled the consumer, or when the client gave up reconnecting.
+    /// cancelled the consumer or refused to start it again
+    /// <see cref="ClientOptions.MaxRetries"/> times, or when the client gave up reconnecting.
     /// </summary>
     public bool IsStopped => Volatile.Read(ref _stopped) == 1;
 
     /// <summary>
     /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/>
     /// if the broker cancelled it, for example because the queue was deleted, with
-    /// <see cref="ChannelClosedException"/> if it could not start again after a reconnect, and with
-    /// <see cref="ConnectionClosedException"/> if the client gave up reconnecting.
+    /// <see cref="ChannelClosedException"/> if the broker refused to start it again
+    /// <see cref="ClientOptions.MaxRetries"/> times after a reconnect or after its channel closed,
+    /// and with <see cref="ConnectionClosedException"/> if the client gave up reconnecting. Without
+    /// <see cref="ClientOptions.MaxRetries"/>, a subscription that the broker keeps refusing does
+    /// not complete: it keeps trying.
     /// </summary>
     public Task Completion => _completion.Task;
 
@@ -72,14 +80,25 @@ public sealed class Subscription : IAsyncDisposable
         _workers = Task.WhenAll(workers);
     }
 
-    /// <summary>Starts consuming on <paramref name="connection"/>, on a new channel.</summary>
-    internal async Task ResumeAsync(AmqpConnection connection, CancellationToken cancellationToken)
+    /// <summary>
+    /// Starts consuming on <paramref name="connection"/>, on a new channel. With
+    /// <paramref name="declare"/> it first declares the queue and its bindings again there.
+    /// </summary>
+    internal async Task ResumeAsync(
+        AmqpConnection connection,
+        bool declare,
+        CancellationToken cancellationToken
+    )
     {
         AmqpChannel channel = await connection
             .OpenChannelAsync(cancellationToken)
             .ConfigureAwait(false);
         try
         {
+            if (declare)
+                await _client
+                    .Topology.RestoreQueueAsync(Queue, channel, cancellationToken)
+                    .ConfigureAwait(false);
             await channel
                 .BasicQosAsync(_options.Prefetch, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
@@ -109,11 +128,9 @@ public sealed class Subscription : IAsyncDisposable
             if (stopped)
                 await channel.DisposeAsync().ConfigureAwait(false);
         }
-        catch (Exception e)
+        catch
         {
             await channel.DisposeAsync().ConfigureAwait(false);
-            if (e is ChannelClosedException)
-                Stop(e); // The queue is gone or locked; retrying won't help
             throw;
         }
     }
@@ -142,7 +159,11 @@ public sealed class Subscription : IAsyncDisposable
             next = _current.Task;
         }
         if (channelClosed)
-            _ = ResumeOnNewChannelAsync(ended!.Channel);
+            _ = ResumeLaterAsync(
+                ended!.Channel.Connection,
+                ended.Channel.CloseReason!,
+                restoring: false
+            );
         try
         {
             return await next.WaitAsync(_stop.Token).ConfigureAwait(false);
@@ -153,13 +174,41 @@ public sealed class Subscription : IAsyncDisposable
         }
     }
 
-    private async Task ResumeOnNewChannelAsync(AmqpChannel closed)
+    /// <summary>
+    /// Starts consuming again on <paramref name="connection"/> after <paramref name="reason"/>:
+    /// the broker closed the channel, or with <paramref name="restoring"/> it refused the
+    /// subscription after a reconnect. In that case each attempt declares the queue and its
+    /// bindings again, which the broker may have refused for the same reason. While the broker
+    /// refuses, it tries again with the reconnect backoff, until the subscription stops or the
+    /// connection is lost. After <see cref="ClientOptions.MaxRetries"/> refused attempts, counted
+    /// like the failed reconnects, it stops the subscription. Nothing awaits this task.
+    /// </summary>
+    internal async Task ResumeLaterAsync(
+        AmqpConnection connection,
+        Exception reason,
+        bool restoring
+    )
     {
         try
         {
-            Log.SubscriptionChannelClosed(_client.Logger, Queue.Name, closed.CloseReason!.Message);
-            await Task.Delay(_client.ReconnectDelay, _stop.Token).ConfigureAwait(false);
-            await ResumeAsync(closed.Connection, _stop.Token).ConfigureAwait(false);
+            if (restoring)
+                Log.SubscriptionResumeRefused(_client.Logger, Queue.Name, reason.Message);
+            else
+                Log.SubscriptionChannelClosed(_client.Logger, Queue.Name, reason.Message);
+            for (long attempt = 1; ; attempt++)
+            {
+                await Task.Delay(_client.Backoff(attempt - 1), _stop.Token).ConfigureAwait(false);
+                try
+                {
+                    await ResumeAsync(connection, restoring, _stop.Token).ConfigureAwait(false);
+                    return;
+                }
+                catch (ChannelClosedException e)
+                    when (attempt < (_client.MaxRetries ?? long.MaxValue))
+                {
+                    Log.SubscriptionResumeRefused(_client.Logger, Queue.Name, e.Message);
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -170,7 +219,7 @@ public sealed class Subscription : IAsyncDisposable
 #pragma warning restore CA1031
         {
             // After a connection loss, the reconnect starts the subscription again.
-            if (closed.Connection.IsClosed)
+            if (connection.IsClosed)
                 return;
             Stop(e);
             Log.SubscriptionResumeFailed(_client.Logger, e, Queue.Name);
