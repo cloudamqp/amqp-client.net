@@ -6,28 +6,21 @@ using CloudAMQP.Amqp.Protocol;
 namespace CloudAMQP.Amqp.Tests.Support;
 
 /// <summary>
-/// A hand-written broker for 1 connection. It does the handshake; after that it sends only what
-/// the test tells it to, and the test reads what the client sends.
+/// A hand-written broker for 1 connection, to see exactly which frames the client sends. It does
+/// the handshake; after that it sends only what the test tells it to.
 /// </summary>
 internal sealed class FakeBroker : IAsyncDisposable
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private TcpClient? _peer;
     private AmqpConnection? _connection;
 
-    public FakeBroker() => _listener.Start();
-
-    private static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
-
-    private static byte[] U32(uint value) =>
-        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
-
-    public static byte[] MethodFrame(ushort channel, uint method, byte[] args)
+    public sealed record Frame(byte Type, ushort Channel, byte[] Payload)
     {
-        byte[] payload = [.. U32(method), .. args];
-        return [1, .. U16(channel), .. U32((uint)payload.Length), .. payload, 0xCE];
+        public uint Method => Type == 1 ? BinaryPrimitives.ReadUInt32BigEndian(Payload) : 0;
     }
+
+    public FakeBroker() => _listener.Start();
 
     public async Task<AmqpConnection> ConnectAsync(CancellationToken ct)
     {
@@ -47,24 +40,45 @@ internal sealed class FakeBroker : IAsyncDisposable
         byte[] plain = [.. U32(5), .. "PLAIN"u8];
         byte[] locale = [.. U32(5), .. "en_US"u8];
         await SendAsync(0, Method.ConnectionStart, [0, 9, .. U32(0), .. plain, .. locale], ct);
-        await SkipFrameAsync(ct); // start-ok
+        await ReadAsync(ct); // start-ok
         await SendAsync(0, Method.ConnectionTune, [.. U16(2047), .. U32(131_072), .. U16(0)], ct);
-        await SkipFrameAsync(ct); // tune-ok
-        await SkipFrameAsync(ct); // open
+        await ReadAsync(ct); // tune-ok
+        await ReadAsync(ct); // open
         await SendAsync(0, Method.ConnectionOpenOk, [0], ct);
     }
 
-    /// <summary>Reads 1 frame from the client and drops it.</summary>
-    public async Task SkipFrameAsync(CancellationToken ct)
+    public async Task<AmqpChannel> OpenChannelAsync(CancellationToken ct)
+    {
+        Task<AmqpChannel> open = _connection!.OpenChannelAsync(ct);
+        Frame request = await ReadAsync(ct);
+        if (request.Method != Method.ChannelOpen)
+            throw new InvalidOperationException(
+                $"Expected channel.open, got {Method.Name(request.Method)}"
+            );
+        await SendAsync(request.Channel, Method.ChannelOpenOk, U32(0), ct);
+        return await open;
+    }
+
+    public async Task<Frame> ReadAsync(CancellationToken ct)
     {
         NetworkStream stream = _peer!.GetStream();
         byte[] header = new byte[7];
         await stream.ReadExactlyAsync(header, ct);
-        await stream.ReadExactlyAsync(
-            new byte[BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(3)) + 1],
-            ct
+        byte[] payload = new byte[BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(3)) + 1];
+        await stream.ReadExactlyAsync(payload, ct);
+        return new Frame(
+            header[0],
+            BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1)),
+            payload[..^1]
         );
     }
+
+    public async Task SendAsync(ushort channel, uint method, byte[] args, CancellationToken ct) =>
+        await _peer!.GetStream().WriteAsync(MethodFrame(channel, method, args), ct);
+
+    /// <summary>Sends connection.close with 320 CONNECTION_FORCED.</summary>
+    public Task SendCloseAsync(CancellationToken ct) =>
+        SendAsync(0, Method.ConnectionClose, [.. U16(320), 6, .. "FORCED"u8, 0, 0, 0, 0], ct);
 
     /// <summary>Everything the client sends until it closes the socket.</summary>
     public async Task<byte[]> ReadToEndAsync(CancellationToken ct)
@@ -81,18 +95,22 @@ internal sealed class FakeBroker : IAsyncDisposable
         return received.ToArray();
     }
 
-    private async Task SendAsync(ushort channel, uint method, byte[] args, CancellationToken ct) =>
-        await _peer!.GetStream().WriteAsync(MethodFrame(channel, method, args), ct);
+    public static byte[] MethodFrame(ushort channel, uint method, byte[] args)
+    {
+        byte[] payload = [.. U32(method), .. args];
+        return [1, .. U16(channel), .. U32((uint)payload.Length), .. payload, 0xCE];
+    }
 
-    /// <summary>Sends connection.close with 320 CONNECTION_FORCED.</summary>
-    public Task SendCloseAsync(CancellationToken ct) =>
-        SendAsync(0, Method.ConnectionClose, [.. U16(320), 6, .. "FORCED"u8, 0, 0, 0, 0], ct);
+    public static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
+
+    public static byte[] U32(uint value) =>
+        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
 
     public async ValueTask DisposeAsync()
     {
         _peer?.Dispose();
         _listener.Dispose();
         if (_connection is not null)
-            await _connection.DisposeAsync().AsTask().WaitAsync(Timeout);
+            await _connection.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
     }
 }

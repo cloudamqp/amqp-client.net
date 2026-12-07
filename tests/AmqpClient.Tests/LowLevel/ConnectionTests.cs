@@ -196,7 +196,7 @@ public class ConnectionTests : LowLevelTest
         await using var broker = new FakeBroker();
         AmqpConnection conn = await broker.ConnectAsync(Ct);
         Task close = conn.CloseAsync();
-        await broker.SkipFrameAsync(Ct); // connection.close
+        await broker.ReadAsync(Ct); // connection.close
 
         await broker.SendCloseAsync(Ct);
 
