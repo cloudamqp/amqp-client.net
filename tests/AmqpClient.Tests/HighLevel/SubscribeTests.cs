@@ -349,6 +349,10 @@ public class SubscribeTests
 
         Assert.True(subscription.IsStopped);
         Assert.Equal(1, Volatile.Read(ref calls));
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(queue.Name)).MessageCount == 4,
+            "the broker to requeue the 4 other messages"
+        );
         Assert.Equal(4u, await queue.PurgeAsync(Wait.Ct));
         await Wait.For(subscription.Completion);
     }
@@ -378,6 +382,10 @@ public class SubscribeTests
         await Wait.For(subscription.Completion);
 
         Assert.Equal(1, Volatile.Read(ref calls));
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(queue.Name)).MessageCount == 1,
+            "the broker to requeue the other message"
+        );
         Assert.Equal(1u, await queue.PurgeAsync(Wait.Ct));
     }
 
