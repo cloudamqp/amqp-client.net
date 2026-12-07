@@ -230,8 +230,10 @@ All public members are thread safe. On 1 channel, synchronous methods (declare, 
 | `channel_max` | 2048 | Maximum number of channels. |
 | `connection_name` or `name` | process name | Name that the broker management UI shows. |
 | `verify_peer` | `true` | Use `false` to skip TLS certificate verification. |
-| `connect_timeout` | 30 | Seconds for TCP, TLS and the AMQP handshake. |
-| `keepalive` | `60:10:3` | TCP keepalive `idle:interval:count`. Use `0` to turn it off. |
+| `connect_timeout` | 30 | Seconds for TCP, TLS and the AMQP handshake. At most about 49.7 days. |
+| `keepalive` | `60:10:3` | TCP keepalive `idle:interval:count`. Idle time and interval are 1 to 32767 seconds, the count is 1 to 127. Use `0` to turn it off. |
+
+The client ignores query parameters that it does not know, so a URI that other clients also use works.
 
 To set client certificates and other options, use `ConnectionOptions`:
 

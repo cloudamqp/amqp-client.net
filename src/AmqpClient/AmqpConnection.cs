@@ -163,7 +163,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private static Socket CreateSocket(ConnectionOptions options)
     {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-        if (options.Keepalive is var (idle, interval, count))
+        if (options.Keepalive is not var (idle, interval, count))
+            return socket;
+        try
         {
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
             socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, idle);
@@ -177,6 +179,11 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 SocketOptionName.TcpKeepAliveRetryCount,
                 count
             );
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
         }
         return socket;
     }
