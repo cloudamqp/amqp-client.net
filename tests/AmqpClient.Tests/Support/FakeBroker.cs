@@ -80,9 +80,9 @@ internal sealed class FakeBroker : IAsyncDisposable
         await _peer!.GetStream().WriteAsync(frame, ct);
     }
 
-    private static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
+    public static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
 
-    private static byte[] U32(uint value) =>
+    public static byte[] U32(uint value) =>
         [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
 
     public async ValueTask DisposeAsync()
