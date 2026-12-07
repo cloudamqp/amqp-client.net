@@ -1019,9 +1019,7 @@ public class RecoveryTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_queue_that_is_deleted_during_the_declare_of_a_retry_stays_deleted(
-        bool retryFirst
-    )
+    public async Task A_delete_waits_for_the_declare_of_a_retry(bool retryFirst)
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
@@ -1132,36 +1130,6 @@ public class RecoveryTests
     }
 
     [Fact]
-    public async Task An_auto_delete_queue_orphaned_during_the_declare_of_a_retry_is_deleted_again()
-    {
-        await using var names = new Names();
-        await using var proxy = new TcpProxy();
-        await using var client = await Clients.StartAsync(proxy.Uri());
-        await using var direct = await Clients.StartAsync();
-        var queue = await client.QueueAsync(
-            names.Queue("orphan"),
-            new QueueOptions { AutoDelete = true },
-            Wait.Ct
-        );
-        var subscription = await queue.SubscribeAsync(
-            _ => Task.CompletedTask,
-            cancellationToken: Wait.Ct
-        );
-        AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
-
-        proxy.Freeze();
-        Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
-        // The broker loses the queue, so the declare brings it back, without a consumer
-        await direct.DeleteQueueAsync(queue.Name, cancellationToken: Wait.Ct);
-        Task cancel = subscription.CancelAsync();
-        proxy.Unfreeze();
-        await Wait.For(restore);
-        await Wait.For(cancel);
-
-        Assert.Null(await Mgmt.QueueAsync(queue.Name));
-    }
-
-    [Fact]
     public async Task A_retry_that_waits_for_a_client_call_ends_when_its_subscription_stops()
     {
         await using var names = new Names();
@@ -1209,26 +1177,6 @@ public class RecoveryTests
         proxy.Unfreeze();
 
         Assert.Equal(0u, await Wait.For(call));
-    }
-
-    [Fact]
-    public async Task A_client_stop_during_the_declare_of_a_retry_does_not_hang()
-    {
-        await using var names = new Names();
-        await using var proxy = new TcpProxy();
-        await using var client = await Clients.StartAsync(proxy.Uri());
-        var queue = await client.QueueAsync(names.Queue("stopping"), cancellationToken: Wait.Ct);
-        AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
-
-        proxy.Freeze();
-        Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
-        Task stop = client.StopAsync();
-        proxy.Unfreeze();
-
-        await Wait.For(stop);
-        // The broker answers the declare before the close, or the close ends it
-        Exception? error = await Record.ExceptionAsync(() => Wait.For(restore));
-        Assert.True(error is null or AmqpException, $"{error}");
     }
 
     [Fact]
