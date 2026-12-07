@@ -146,8 +146,8 @@ public sealed partial class AmqpChannel
         string text = r.ReadShortString();
         ushort classId = r.ReadUInt16();
         ushort methodId = r.ReadUInt16();
-        _closeOk.TrySetResult(); // A close crossing our own close counts as its reply
         OnClosed(new ChannelClosedException(Id, code, text, classId, methodId));
+        _closeOk.TrySetResult(); // A close crossing our own close counts as its reply
         _ = SendCloseOkAndReleaseAsync();
     }
 
@@ -185,11 +185,13 @@ public sealed partial class AmqpChannel
         {
             await Connection
                 .WriteAsync(
-                    (Id, method, size, state, args),
+                    (channel: this, method, size, state, args),
                     static (output, s) =>
                     {
+                        if (s.method != Method.ChannelCloseOk)
+                            s.channel.ThrowIfClosed();
                         var w = new WireWriter(
-                            FrameWriter.BeginMethod(output, s.Id, s.method, s.size)
+                            FrameWriter.BeginMethod(output, s.channel.Id, s.method, s.size)
                         );
                         s.args(ref w, s.state);
                         FrameWriter.Finish(output, s.size);
@@ -200,7 +202,7 @@ public sealed partial class AmqpChannel
         }
         catch (AmqpException)
         {
-            // The connection closed; the broker no longer needs the reply.
+            // The channel or the connection closed; the broker no longer needs the reply.
         }
     }
 

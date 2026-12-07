@@ -26,6 +26,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     private PendingRpc? _rpc;
     private ConfirmTracker? _confirms;
     private Exception? _closeReason;
+    private ChannelClosedException? _closing;
 
     internal AmqpChannel(AmqpConnection connection, ushort id)
     {
@@ -55,6 +56,9 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     internal Exception? LostConfirmsError => _confirms?.LostError;
 
+    /// <summary>How long <see cref="CloseAsync"/> waits for close-ok. Tests shorten it.</summary>
+    internal TimeSpan CloseTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// Raised for mandatory messages the broker could not route. Runs on the thread pool.
     /// </summary>
@@ -75,46 +79,68 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Closes the channel. Unacked messages go back to their queues.</summary>
+    /// <summary>
+    /// Closes the channel and waits for the broker's close-ok. Unacked messages go back to their
+    /// queues. Once the close is sent, every send on the channel throws
+    /// <see cref="ChannelClosedException"/>, while deliveries and confirms that the broker sent
+    /// before it are still handled. A second call during the close sends nothing and waits for
+    /// the close-ok too.
+    /// </summary>
+    /// <exception cref="TimeoutException">
+    /// The broker did not answer within 30 seconds. The channel is closed anyway.
+    /// </exception>
     public async Task CloseAsync(string reason = "", ushort code = 200)
     {
         if (IsClosed)
             return;
         int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
+        var closing = new ChannelClosedException($"Channel {Id} closed by the client");
         try
         {
-            await SendAsync(
-                    Method.ChannelClose,
-                    size,
-                    (reason, code),
-                    static (ref WireWriter w, in (string reason, ushort code) s) =>
+            ThrowIfOverFrameMax(size);
+            await Connection
+                .WriteAsync(
+                    (channel: this, closing, reason, code, size),
+                    static (output, s) =>
                     {
+                        AmqpChannel ch = s.channel;
+                        if (ch._closing is not null)
+                            return;
+                        ch.ThrowIfClosed();
+                        var w = new WireWriter(
+                            FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, s.size)
+                        );
                         w.WriteUInt16(s.code);
                         w.WriteShortString(s.reason);
                         w.WriteUInt32(0);
+                        FrameWriter.Finish(output, s.size);
+                        Volatile.Write(ref ch._closing, s.closing);
                     },
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
-            await _closeOk.Task.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            await _closeOk.Task.WaitAsync(CloseTimeout).ConfigureAwait(false);
         }
         finally
         {
-            OnClosed(new ChannelClosedException($"Channel {Id} closed by the client"));
+            OnClosed(closing);
             Connection.ReleaseChannel(this);
         }
     }
 
-    /// <summary>Closes the channel.</summary>
+    /// <summary>
+    /// Closes the channel like <see cref="CloseAsync"/>, but does not throw when the channel is
+    /// already closed or the broker does not answer.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         try
         {
             await CloseAsync().ConfigureAwait(false);
         }
-        catch (AmqpException)
+        catch (Exception e) when (e is AmqpException or TimeoutException)
         {
-            // Already closed by the broker or the connection.
+            // Already closed by the broker or the connection, or the broker didn't answer.
         }
     }
 
@@ -703,7 +729,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     internal void ThrowIfClosed()
     {
-        Exception? reason = Volatile.Read(ref _closeReason);
+        Exception? reason = Volatile.Read(ref _closeReason) ?? Volatile.Read(ref _closing);
         if (reason is not null)
             throw ClosedError(reason);
     }
