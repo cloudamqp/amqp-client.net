@@ -1,4 +1,5 @@
 using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.HighLevel;
 using CloudAMQP.Amqp.Tests.Support;
 using CloudAMQP.Amqp.Tests.Unit;
 using Xunit;
@@ -7,6 +8,16 @@ namespace CloudAMQP.Amqp.Tests.LowLevel;
 
 public class ChannelTests : LowLevelTest
 {
+    /// <summary>The arguments of channel.close with 404 NOT_FOUND for queue.declare.</summary>
+    private static readonly byte[] NotFound =
+    [
+        .. FakeBroker.U16(404),
+        9,
+        .. "NOT_FOUND"u8,
+        .. FakeBroker.U16(50),
+        .. FakeBroker.U16(10),
+    ];
+
     [Fact]
     public async Task Opens_many_channels_concurrently_with_distinct_ids()
     {
@@ -176,21 +187,70 @@ public class ChannelTests : LowLevelTest
         AmqpConnection conn = await ConnectAsync(ConnectionOptions.Parse(proxy.Uri()));
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         proxy.FreezeReplies();
+        long forwarded = proxy.Forwarded;
         Task declare = ch.QueueDeclareAsync(
             Broker.Name("missing"),
             passive: true,
             cancellationToken: Ct
         );
+        await Wait.UntilAsync(() => proxy.Forwarded > forwarded, "the declare to be forwarded");
+        proxy.FreezeRequests();
         Task closing = ch.CloseAsync();
 
-        proxy.Unfreeze();
+        proxy.UnfreezeReplies();
         var e = await Assert.ThrowsAsync<ChannelClosedException>(() => Within(declare));
+        Task<AmqpChannel> opening = conn.OpenChannelAsync(Ct);
+        proxy.Unfreeze();
+        AmqpChannel other = await Within(opening);
         await Within(closing);
 
         Assert.Equal(404, e.ReplyCode);
-        Assert.True(ch.IsClosed);
-        await TempQueueAsync(await conn.OpenChannelAsync(Ct));
+        var after = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.BasicQosAsync(1, cancellationToken: Ct)
+        );
+        Assert.Equal(404, after.ReplyCode);
+        Assert.NotEqual(ch.Id, other.Id);
+        AmqpChannel next = await conn.OpenChannelAsync(Ct);
+        Assert.Equal(ch.Id, next.Id);
+        await TempQueueAsync(next);
         Assert.False(conn.IsClosed);
+    }
+
+    [Fact]
+    public async Task A_close_crossed_by_a_close_from_the_broker_keeps_the_id_until_its_close_ok()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+
+        Task closing = ch.CloseAsync();
+        Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(ch.Id, Method.ChannelClose, NotFound, Ct);
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
+        AmqpChannel other = await broker.OpenChannelAsync(Ct);
+        Assert.NotEqual(ch.Id, other.Id);
+        Assert.False(closing.IsCompleted);
+
+        await broker.SendAsync(ch.Id, Method.ChannelCloseOk, [], Ct);
+        await Within(closing);
+        AmqpChannel next = await broker.OpenChannelAsync(Ct);
+        Assert.Equal(ch.Id, next.Id);
+    }
+
+    [Fact]
+    public async Task A_close_crossed_by_a_close_from_the_broker_returns_when_the_connection_closes()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+
+        Task closing = ch.CloseAsync();
+        Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(ch.Id, Method.ChannelClose, NotFound, Ct);
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendCloseAsync(Ct);
+
+        await Within(closing);
     }
 
     [Fact]

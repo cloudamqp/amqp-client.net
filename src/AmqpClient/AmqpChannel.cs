@@ -97,7 +97,6 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         var closing = new ChannelClosedException($"Channel {Id} closed by the client");
         try
         {
-            ThrowIfOverFrameMax(size);
             await Connection
                 .WriteAsync(
                     (channel: this, closing, reason, code, size),
@@ -124,7 +123,8 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         finally
         {
             OnClosed(closing);
-            Connection.ReleaseChannel(this);
+            if (Volatile.Read(ref _closing) == closing)
+                Connection.ReleaseChannel(this);
         }
     }
 
