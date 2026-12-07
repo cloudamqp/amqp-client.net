@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -259,6 +260,89 @@ public class CodecTests
             async () => await Mgmt.QueueCountAsync(queue.Name, "messages") == 0,
             "the broker to drop the message"
         );
+    }
+
+    [Fact]
+    public async Task An_encrypted_rpc_request_is_not_accepted_as_a_plain_message()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var requests = await client.QueueAsync(
+            names.Queue("rpc-requests"),
+            cancellationToken: Wait.Ct
+        );
+        var plain = await client.QueueAsync(names.Queue("plain"), cancellationToken: Wait.Ct);
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.RpcCallAsync(
+                requests.Name,
+                Secret,
+                TimeSpan.FromMilliseconds(100),
+                cancellationToken: Wait.Ct
+            )
+        );
+        Message request = await RawGetAsync(requests.Name);
+        AssertEncrypted(request);
+
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        var channel = await connection.OpenChannelAsync(Wait.Ct);
+        await channel.BasicPublishAsync(
+            request.Body,
+            "",
+            plain.Name,
+            request.Properties,
+            cancellationToken: Wait.Ct
+        );
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(plain.Name)).MessageCount == 1,
+            "the moved request"
+        );
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            client.GetAsync(plain.Name, cancellationToken: Wait.Ct)
+        );
+    }
+
+    [Fact]
+    public async Task A_dead_lettered_rpc_request_decrypts_only_as_a_request_to_its_queue()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var (queue, dlq) = await DeadLetteredQueueAsync(client, names);
+        await client.RpcServerAsync<string, string>(
+            queue.Name,
+            _ => throw new InvalidOperationException("handler failed"),
+            cancellationToken: Wait.Ct
+        );
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.RpcCallAsync(
+                queue.Name,
+                Secret,
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken: Wait.Ct
+            )
+        );
+        Message request = await RawGetAsync(dlq.Name);
+        AssertEncrypted(request);
+
+        var aes = new AesGcmEncryption("k1", Clients.Key(1));
+        var context = new MessageContext(request.Properties, request.Exchange, request.RoutingKey);
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(request.Body, context, Wait.Ct).AsTask()
+        );
+        ReadOnlyMemory<byte> body = await aes.DecodeAsync(
+            request.Body,
+            context with
+            {
+                RpcRole = RpcRole.Request,
+                RpcQueue = queue.Name,
+            },
+            Wait.Ct
+        );
+        Assert.Equal(Secret, Encoding.UTF8.GetString(body.Span));
     }
 
     [Fact]

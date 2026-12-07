@@ -135,6 +135,8 @@ public sealed record SubscribeOptions
     /// Called when a handler throws or a message can't be decoded. Exceptions are also logged.
     /// </summary>
     public Action<Message, Exception>? OnError { get; init; }
+
+    internal RpcRole RpcRole { get; init; }
 }
 
 /// <summary>Options for declaring a queue with <see cref="AmqpClient.QueueAsync"/>.</summary>
