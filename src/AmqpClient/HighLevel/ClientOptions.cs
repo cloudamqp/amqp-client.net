@@ -13,7 +13,8 @@ public sealed record ClientOptions
 
     /// <summary>
     /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
-    /// restored. The client is usable inside the callback. Exceptions are logged.
+    /// restored. A subscription that the broker refused can still be trying to start again. The
+    /// client is usable inside the callback. Exceptions are logged.
     /// </summary>
     /// <remarks>
     /// If the connection drops while the callback runs, client calls inside it throw
@@ -30,14 +31,24 @@ public sealed record ClientOptions
     public Action<Exception>? OnFailed { get; init; }
 
     /// <summary>
-    /// Consecutive failed reconnects before the client gives up. Null retries forever.
+    /// Consecutive failed reconnects before the client gives up. Null retries forever. A value
+    /// below 1 works like 1.
     /// </summary>
+    /// <remarks>
+    /// Also limits how many more times a subscription tries after the broker refused to start it
+    /// again on a reconnect, and how many times it tries on a new channel after its channel
+    /// closed. When the broker refuses the last of these attempts too, the subscription stops and
+    /// <see cref="Subscription.Completion"/> fails with the broker's error.
+    /// The client stays connected and does not call <see cref="OnFailed"/>. With null, such a
+    /// subscription tries until it is cancelled or the client stops. If its queue is gone for good,
+    /// it logs a warning at each attempt and does not complete.
+    /// </remarks>
     public int? MaxRetries { get; init; }
 
     /// <summary>
     /// First reconnect delay. Doubles per failed attempt, with jitter, up to
-    /// <see cref="MaxReconnectDelay"/>. Also the delay before a subscription starts again after
-    /// its channel closed.
+    /// <see cref="MaxReconnectDelay"/>. A subscription waits the same delays between its attempts
+    /// to start again after its channel closed, or after the broker refused it on a reconnect.
     /// </summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 

@@ -229,7 +229,8 @@ internal sealed class Topology(AmqpClient client)
     }
 
     /// <summary>
-    /// Declares everything again on a new connection. A failing item is logged and skipped.
+    /// Declares everything again on a new connection. A failing item is logged and skipped. A
+    /// refused subscription tries again beside the restore.
     /// </summary>
     public async Task RestoreAsync(AmqpClient.Session session, CancellationToken cancellationToken)
     {
@@ -264,10 +265,53 @@ internal sealed class Topology(AmqpClient client)
                 )
                 .ConfigureAwait(false);
         foreach (Subscription s in subscriptions.Where(s => !s.IsStopped))
-            await TryAsync(session, $"subscription on {s.Queue.Name}", _ =>
-                    s.ResumeAsync(session.Connection, cancellationToken)
-                )
+        {
+            try
+            {
+                await s.ResumeAsync(session.Connection, declare: false, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ChannelClosedException e)
+            {
+                _ = s.ResumeLaterAsync(session.Connection, e, restoring: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Declares a recorded queue and its bindings again on <paramref name="channel"/>. Not a
+    /// server-named queue, which would get another name. A queue that leaves the record during
+    /// the declare is deleted again if it is unused.
+    /// </summary>
+    public async Task RestoreQueueAsync(
+        AmqpQueue queue,
+        AmqpChannel channel,
+        CancellationToken cancellationToken
+    )
+    {
+        lock (_lock)
+        {
+            if (queue.RequestedName.Length == 0 || !_queues.Contains(queue))
+                return;
+        }
+        await queue.DeclareAsync(channel, cancellationToken).ConfigureAwait(false);
+        bool forgotten;
+        List<Binding> bindings;
+        lock (_lock)
+        {
+            forgotten = !_queues.Exists(q => q.Name == queue.Name);
+            bindings = _bindings.FindAll(b => b.Queue == queue);
+        }
+        if (forgotten)
+        {
+            // Deleted or forgotten while the declare was on its way, so the declare brought it back
+            await channel
+                .QueueDeleteAsync(queue.Name, ifUnused: true, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
+            return;
+        }
+        foreach (Binding b in bindings)
+            await BindAsync(channel, b, cancellationToken).ConfigureAwait(false);
     }
 
     internal static Task BindAsync(

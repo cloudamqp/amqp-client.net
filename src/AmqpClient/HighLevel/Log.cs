@@ -85,4 +85,15 @@ internal static partial class Log
         Exception error,
         string queue
     );
+
+    [LoggerMessage(
+        17,
+        LogLevel.Warning,
+        "Subscription on {Queue} was refused, trying again: {Reason}"
+    )]
+    public static partial void SubscriptionResumeRefused(
+        ILogger logger,
+        string queue,
+        string reason
+    );
 }

@@ -49,4 +49,17 @@ public class ReconnectDelayTests
             Assert.True(delays.Distinct().Count() > 1);
         }
     }
+
+    [Fact]
+    public async Task The_delay_stays_at_MaxReconnectDelay_after_more_failures_than_an_int_holds()
+    {
+        await using var client = new AmqpClient("amqp://localhost");
+
+        foreach (long failures in new[] { int.MaxValue, int.MaxValue + 1L, long.MaxValue })
+            Assert.InRange(
+                client.Backoff(failures),
+                TimeSpan.FromSeconds(18),
+                TimeSpan.FromSeconds(30)
+            );
+    }
 }
