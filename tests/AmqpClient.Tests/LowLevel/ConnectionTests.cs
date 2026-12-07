@@ -336,6 +336,36 @@ public class ConnectionTests : LowLevelTest
         await Within(conn.EventLoop);
     }
 
+    [Fact]
+    public async Task An_event_after_the_close_runs_after_the_events_queued_before_it()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        using var release = new ManualResetEventSlim();
+        var blocked = Signal<bool>();
+        var late = Signal<bool>();
+        conn.Blocked += _ =>
+        {
+            blocked.TrySetResult(true);
+            release.Wait(Ct);
+        };
+        byte[] close = MethodFrame(
+            0,
+            Method.ConnectionClose,
+            [.. U16(320), 0, .. U16(0), .. U16(0)]
+        );
+        await broker.WriteAsync([.. BlockedFrame, .. close], Ct);
+        await Within(blocked.Task);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+
+        conn.QueueEvent(() => late.TrySetResult(release.IsSet));
+
+        await Task.WhenAny(late.Task, Task.Delay(100, Ct));
+        Assert.False(late.Task.IsCompleted, "The event ran while the Blocked handler was running");
+        release.Set();
+        Assert.True(await Within(late.Task));
+    }
+
     private static readonly byte[] BlockedFrame = MethodFrame(
         0,
         Method.ConnectionBlocked,

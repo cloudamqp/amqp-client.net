@@ -380,6 +380,27 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
+    public async Task A_return_fails_the_publish_that_is_left_after_the_others_with_its_key_are_acked()
+    {
+        var tracker = new ConfirmTracker();
+        var first = new ConfirmWaiter(tracker);
+        tracker.Register(first, ("", "q"));
+        var second = new ConfirmWaiter(tracker);
+        tracker.Register(second, ("", "q"));
+        var third = new ConfirmWaiter(tracker);
+        tracker.Register(third, ("", "q"));
+
+        tracker.Settle(1, multiple: false, ack: true);
+        tracker.Settle(3, multiple: false, ack: true);
+        tracker.Return(312, "NO_ROUTE", "", "q");
+        tracker.Settle(2, multiple: false, ack: true);
+
+        Assert.True(await first.Task);
+        Assert.True(await third.Task);
+        await Assert.ThrowsAsync<PublishReturnedException>(async () => await second.Task);
+    }
+
+    [Fact]
     public async Task A_multiple_ack_past_the_last_publish_settles_what_is_pending()
     {
         var (tracker, w) = WithWaiters(2);

@@ -480,12 +480,19 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     /// <summary>
     /// Runs <paramref name="run"/> on the event loop, after the events queued before it. Once the
-    /// connection is closed and the loop takes no more events, runs it on the thread pool.
+    /// connection is closed and the loop takes no more events, runs it on the thread pool after the
+    /// loop has run the queued events.
     /// </summary>
     internal void QueueEvent(Action run)
     {
         if (!_events.Writer.TryWrite(run))
-            ThreadPool.QueueUserWorkItem(RunEvent, run, false);
+            _eventLoop.ContinueWith(
+                static (_, s) => RunEvent((Action)s!),
+                run,
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default
+            );
     }
 
     /// <summary>Completes when the event loop has run every queued event, after the close.</summary>

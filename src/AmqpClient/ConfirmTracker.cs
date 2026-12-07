@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
@@ -18,6 +19,13 @@ internal sealed class ConfirmTracker
     private readonly List<Barrier> _barriers = [];
     private readonly List<ulong> _nacked = [];
     private readonly Dictionary<ulong, (string Exchange, string RoutingKey)> _mandatory = [];
+
+    // The publishes in _mandatory per exchange and routing key: how many, and the XOR of their
+    // sequence numbers, which is the sequence number of the only one when there is 1
+    private readonly Dictionary<
+        (string Exchange, string RoutingKey),
+        (int Count, ulong Xor)
+    > _unmatched = [];
     private readonly Dictionary<ulong, PublishReturnedException> _returned = [];
     private readonly ConcurrentQueue<ConfirmWaiter> _pool = new();
     private ulong _nextSeq = 1;
@@ -72,7 +80,12 @@ internal sealed class ConfirmTracker
             ulong seq = _nextSeq++;
             _pending[seq] = waiter;
             if (mandatory is { } publish)
+            {
                 _mandatory[seq] = publish;
+                ref (int Count, ulong Xor) unmatched =
+                    ref CollectionsMarshal.GetValueRefOrAddDefault(_unmatched, publish, out _);
+                unmatched = (unmatched.Count + 1, unmatched.Xor ^ seq);
+            }
             return seq;
         }
     }
@@ -87,17 +100,16 @@ internal sealed class ConfirmTracker
     {
         lock (_lock)
         {
-            ulong match = 0;
-            foreach ((ulong seq, (string Exchange, string RoutingKey) publish) in _mandatory)
-            {
-                if (publish.Exchange != exchange || publish.RoutingKey != routingKey)
-                    continue;
-                if (match != 0)
-                    return;
-                match = seq;
-            }
-            if (match == 0)
+            if (
+                !_unmatched.TryGetValue(
+                    (exchange, routingKey),
+                    out (int Count, ulong Xor) unmatched
+                )
+                || unmatched.Count != 1
+            )
                 return;
+            ulong match = unmatched.Xor;
+            _unmatched.Remove((exchange, routingKey));
             _mandatory.Remove(match);
             _returned[match] = new PublishReturnedException(
                 replyCode,
@@ -143,7 +155,17 @@ internal sealed class ConfirmTracker
     {
         if (!_pending.Remove(seq, out ConfirmWaiter? waiter))
             return;
-        _mandatory.Remove(seq);
+        if (_mandatory.Remove(seq, out (string Exchange, string RoutingKey) key))
+        {
+            ref (int Count, ulong Xor) unmatched = ref CollectionsMarshal.GetValueRefOrNullRef(
+                _unmatched,
+                key
+            );
+            if (unmatched.Count == 1)
+                _unmatched.Remove(key);
+            else
+                unmatched = (unmatched.Count - 1, unmatched.Xor ^ seq);
+        }
         if (_returned.Remove(seq, out PublishReturnedException? returned) && ack)
             waiter?.SetException(returned);
         else if (waiter is not null)
@@ -214,6 +236,7 @@ internal sealed class ConfirmTracker
             _pending.Clear();
             _barriers.Clear();
             _mandatory.Clear();
+            _unmatched.Clear();
             _returned.Clear();
         }
     }
