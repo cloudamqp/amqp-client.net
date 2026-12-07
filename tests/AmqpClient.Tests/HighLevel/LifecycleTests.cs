@@ -800,7 +800,7 @@ public class LifecycleTests
             Func<TState, Exception?, string> formatter
         )
         {
-            if (eventId.Id == 1 && state is IEnumerable<KeyValuePair<string, object?>> pairs)
+            if (eventId.Name == "Connected" && state is IEnumerable<KeyValuePair<string, object?>> pairs)
                 lock (States)
                     States.Add([.. pairs]);
         }
