@@ -290,6 +290,47 @@ public class ChannelTests : LowLevelTest
     }
 
     [Fact]
+    public async Task An_abort_crossed_by_a_close_from_the_broker_keeps_the_id_until_its_close_ok()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        Task qos = ch.BasicQosAsync(1, cancellationToken: cts.Token);
+        Assert.Equal(Method.BasicQos, (await broker.ReadAsync(Ct)).Method);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(qos));
+        Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(ch.Id, Method.ChannelClose, NotFound, Ct);
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
+
+        AmqpChannel other = await broker.OpenChannelAsync(Ct);
+        Assert.NotEqual(ch.Id, other.Id);
+    }
+
+    [Fact]
+    public async Task An_abort_during_a_close_sends_no_second_close()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        Task qos = ch.BasicQosAsync(1, cancellationToken: cts.Token);
+        Assert.Equal(Method.BasicQos, (await broker.ReadAsync(Ct)).Method);
+        Task closing = ch.CloseAsync();
+        Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(qos));
+        await broker.SendAsync(ch.Id, Method.ChannelCloseOk, [], Ct);
+        await Within(closing);
+
+        AmqpChannel next = await broker.OpenChannelAsync(Ct);
+        Assert.Equal(ch.Id, next.Id);
+    }
+
+    [Fact]
     public async Task Disposing_a_consumer_while_its_channel_closes_returns_and_keeps_the_connection()
     {
         await using var proxy = new TcpProxy();

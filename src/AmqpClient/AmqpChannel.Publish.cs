@@ -283,20 +283,24 @@ public sealed partial class AmqpChannel
     /// </summary>
     private void Abort(string reason)
     {
-        if (!OnClosed(new ChannelClosedException($"Channel {Id}: {reason}")))
+        var closing = new ChannelClosedException($"Channel {Id}: {reason}");
+        if (!OnClosed(closing))
             return;
-        _ = AbortAsync();
+        _ = AbortAsync(closing);
     }
 
-    private async Task AbortAsync()
+    private async Task AbortAsync(ChannelClosedException closing)
     {
         try
         {
             await Connection
                 .WriteAsync(
-                    this,
-                    static (output, ch) =>
+                    (channel: this, closing),
+                    static (output, s) =>
                     {
+                        AmqpChannel ch = s.channel;
+                        if (ch._closing is not null || Volatile.Read(ref ch._closedByBroker))
+                            return;
                         var w = new WireWriter(
                             FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, 2 + 1 + 4)
                         );
@@ -304,14 +308,17 @@ public sealed partial class AmqpChannel
                         w.WriteShortString("");
                         w.WriteUInt32(0);
                         FrameWriter.Finish(output, 7);
+                        Volatile.Write(ref ch._closing, s.closing);
                     },
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
+            if (Volatile.Read(ref _closing) != closing)
+                return;
             await _closeOk.Task.WaitAsync(CloseTimeout).ConfigureAwait(false);
         }
         catch (Exception e) when (e is AmqpException or TimeoutException) { }
-        if (_closeOk.Task.IsCompleted)
+        if (Volatile.Read(ref _closing) == closing && _closeOk.Task.IsCompleted)
             Connection.ReleaseChannel(this);
     }
 }

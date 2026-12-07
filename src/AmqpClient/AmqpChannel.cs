@@ -27,6 +27,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     private ConfirmTracker? _confirms;
     private Exception? _closeReason;
     private ChannelClosedException? _closing;
+    private bool _closedByBroker;
 
     internal AmqpChannel(AmqpConnection connection, ushort id)
     {
