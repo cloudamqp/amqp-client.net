@@ -16,7 +16,8 @@ public sealed record Properties
     /// <summary>
     /// Application headers. Null on a received message if the client could not decode them, for
     /// example because tables and arrays are nested more than 32 levels deep; see
-    /// <see cref="Message.PropertiesError"/>.
+    /// <see cref="Message.PropertiesError"/>. A publish with headers that are nested deeper than
+    /// that throws <see cref="ArgumentException"/>.
     /// </summary>
     public IDictionary<string, object?>? Headers { get; set; }
 
