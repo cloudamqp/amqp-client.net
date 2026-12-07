@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -255,6 +256,32 @@ public class AesGcmEncryptionTests
         );
     }
 
+    [Theory]
+    [InlineData(RpcRole.Request, "refund")]
+    [InlineData(RpcRole.Request, null)]
+    [InlineData(RpcRole.Reply, "refund")]
+    [InlineData(RpcRole.Reply, null)]
+    public async Task A_message_decrypts_only_for_the_rpc_queue_it_was_encrypted_for(
+        RpcRole role,
+        string? decrypted
+    )
+    {
+        var aes = new AesGcmEncryption("k1", KeyA);
+        var p = new Properties { ContentType = "text/plain", CorrelationId = "call-1" };
+        MessageContext approve = Context(p) with { RpcRole = role, RpcQueue = "approve" };
+        ReadOnlyMemory<byte> body = await aes.EncodeAsync(Plaintext, approve, Ct);
+        p = OverTheWire(p);
+
+        Assert.Equal(
+            Plaintext,
+            (await aes.DecodeAsync(body, approve with { Properties = p }, Ct)).ToArray()
+        );
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(body, approve with { Properties = p, RpcQueue = decrypted }, Ct)
+                .AsTask()
+        );
+    }
+
     [Fact]
     public void The_associated_data_is_each_field_with_its_utf8_length_in_a_fixed_order()
     {
@@ -281,19 +308,33 @@ public class AesGcmEncryptionTests
             (4, "m-\u00e4"),
             (3, "c-1"),
             (5, "reply"),
+            (7, "approve"),
         ];
         Assert.Equal(
             Expected(fields),
-            AesGcmEncryption.AssociatedData(Context(p) with { RpcRole = RpcRole.Reply })
+            AesGcmEncryption.AssociatedData(
+                Context(p) with
+                {
+                    RpcRole = RpcRole.Reply,
+                    RpcQueue = "approve",
+                }
+            )
         );
 
         var empty = new Properties { Headers = p.Headers };
-        fields = [(11, "aes-256-gcm"), (2, "k1"), (0, ""), (0, ""), (0, ""), (0, ""), (0, "")];
+        fields = [(11, "aes-256-gcm"), (2, "k1"), .. Enumerable.Repeat((0, ""), 6)];
         Assert.Equal(Expected(fields), AesGcmEncryption.AssociatedData(Context(empty)));
-        fields[^1] = (7, "request");
+        fields[^2] = (7, "request");
+        fields[^1] = (6, "refund");
         Assert.Equal(
             Expected(fields),
-            AesGcmEncryption.AssociatedData(Context(empty) with { RpcRole = RpcRole.Request })
+            AesGcmEncryption.AssociatedData(
+                Context(empty) with
+                {
+                    RpcRole = RpcRole.Request,
+                    RpcQueue = "refund",
+                }
+            )
         );
 
         static byte[] Expected((int Length, string Text)[] fields) =>
@@ -423,7 +464,7 @@ public class AesGcmEncryptionTests
         Assert.False(encoded.Span[..2].SequenceEqual(new byte[] { 0x1F, 0x8B }));
 
         Message message = MessageCodecsTests.Delivered(OverTheWire(p), encoded);
-        await codecs.DecodeAsync(message, RpcRole.None, Ct);
+        await codecs.DecodeAsync(message, RpcRole.None, null, Ct);
         Assert.Equal(body, message.Body.ToArray());
     }
 
@@ -485,7 +526,7 @@ public class AesGcmEncryptionTests
     }
 
     [Fact]
-    public async Task The_codecs_encrypt_and_decrypt_in_the_rpc_role_they_are_given()
+    public async Task The_codecs_encrypt_and_decrypt_in_the_rpc_role_and_queue_they_are_given()
     {
         var codecs = new MessageCodecs()
             .AddTransform(new AesGcmEncryption("k1", KeyA))
@@ -497,6 +538,7 @@ public class AesGcmEncryptionTests
             Context(p) with
             {
                 RpcRole = RpcRole.Request,
+                RpcQueue = "approve",
             },
             Ct
         );
@@ -506,12 +548,23 @@ public class AesGcmEncryptionTests
                 .DecodeAsync(
                     MessageCodecsTests.Delivered(OverTheWire(p), encoded),
                     RpcRole.None,
+                    null,
+                    Ct
+                )
+                .AsTask()
+        );
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            codecs
+                .DecodeAsync(
+                    MessageCodecsTests.Delivered(OverTheWire(p), encoded),
+                    RpcRole.Request,
+                    "refund",
                     Ct
                 )
                 .AsTask()
         );
         Message message = MessageCodecsTests.Delivered(OverTheWire(p), encoded);
-        await codecs.DecodeAsync(message, RpcRole.Request, Ct);
+        await codecs.DecodeAsync(message, RpcRole.Request, "approve", Ct);
         Assert.Equal(Plaintext, message.Body.ToArray());
     }
 
@@ -541,24 +594,5 @@ public class AesGcmEncryptionTests
         byte[] copy = key.ToArray();
         key[0] ^= 0xFF;
         Assert.Equal(copy, (await ring.GetKeyAsync("k", Ct)).ToArray());
-    }
-
-    private sealed class PropertiesChangingTransform(Action<Properties> change) : IMessageTransform
-    {
-        public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
-            ReadOnlyMemory<byte> body,
-            MessageContext context,
-            CancellationToken cancellationToken
-        )
-        {
-            change(context.Properties);
-            return ValueTask.FromResult(body);
-        }
-
-        public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
-            ReadOnlyMemory<byte> body,
-            MessageContext context,
-            CancellationToken cancellationToken
-        ) => ValueTask.FromResult(body);
     }
 }

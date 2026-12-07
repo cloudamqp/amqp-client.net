@@ -434,6 +434,37 @@ public class RpcTests
     }
 
     [Fact]
+    public async Task A_transform_does_not_change_the_reply_to_or_delivery_mode_of_a_request()
+    {
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(
+                    new PropertiesChangingTransform(p =>
+                    {
+                        p.ReplyTo = "elsewhere";
+                        p.DeliveryMode = 2;
+                    })
+                ),
+            }
+        );
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.RpcCallAsync(
+                queue.Name,
+                "hi",
+                TimeSpan.FromMilliseconds(200),
+                cancellationToken: Wait.Ct
+            )
+        );
+
+        var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+        Assert.Equal((byte)1, request.Properties.DeliveryMode);
+        Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Encrypted_rpc_round_trips_over_direct_reply_to()
     {
         await using var names = new Names();
@@ -472,21 +503,15 @@ public class RpcTests
         await using var server = await Clients.StartAsync(
             options: new ClientOptions { Codecs = Clients.Encrypted(1) }
         );
-        await server.RpcServerAsync<string, string>(
-            queue,
-            s => Task.FromResult("answer to " + s),
-            cancellationToken: Wait.Ct
-        );
         await using var client = await Clients.StartAsync(
             options: new ClientOptions { Codecs = Clients.Encrypted(1) }
         );
-        // A party without the key that reads the request queue and relays to the real server
+        // A party without the key that reads the request queue before the real server does
         await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
         AmqpChannel relay = await connection.OpenChannelAsync(Wait.Ct);
-        string relayed = names.Queue("rpc-relayed");
-        await relay.QueueDeclareAsync(relayed, cancellationToken: Wait.Ct);
+        await relay.QueueDeclareAsync(queue, cancellationToken: Wait.Ct);
         AmqpConsumer requests = await relay.BasicConsumeAsync(
-            relayed,
+            queue,
             noAck: true,
             cancellationToken: Wait.Ct
         );
@@ -504,12 +529,13 @@ public class RpcTests
         );
 
         Task<Message> first = client.RpcCallAsync(
-            relayed,
+            queue,
             "call 1",
             Wait.Timeout,
             cancellationToken: Wait.Ct
         );
         Message request = await Wait.For(requests.Reader.ReadAsync(Wait.Ct).AsTask());
+        await requests.CancelAsync(Wait.Ct);
         await relay.BasicPublishAsync(
             request.Body,
             "",
@@ -518,6 +544,11 @@ public class RpcTests
             {
                 ReplyTo = replyQueue,
             },
+            cancellationToken: Wait.Ct
+        );
+        Subscription serving = await server.RpcServerAsync<string, string>(
+            queue,
+            s => Task.FromResult("answer to " + s),
             cancellationToken: Wait.Ct
         );
         Message reply = await Wait.For(replies.Reader.ReadAsync(Wait.Ct).AsTask());
@@ -530,8 +561,10 @@ public class RpcTests
         );
         Assert.Equal("answer to call 1", (await Wait.For(first)).BodyString);
 
+        await serving.CancelAsync();
+        requests = await relay.BasicConsumeAsync(queue, noAck: true, cancellationToken: Wait.Ct);
         Task<Message> second = client.RpcCallAsync(
-            relayed,
+            queue,
             "call 2",
             Wait.Timeout,
             cancellationToken: Wait.Ct
@@ -629,5 +662,84 @@ public class RpcTests
         );
 
         await Assert.ThrowsAsync<MessageDecodeException>(() => Wait.For(call));
+    }
+
+    [Fact]
+    public async Task Encrypted_rpc_to_a_server_named_queue_round_trips()
+    {
+        await using var server = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        Subscription subscription = await server.RpcServerAsync<string, string>(
+            "",
+            s => Task.FromResult("answer to " + s),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+
+        Message reply = await client.RpcCallAsync(
+            subscription.Queue.Name,
+            "call 1",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal("answer to call 1", reply.BodyString);
+    }
+
+    [Fact]
+    public async Task An_encrypted_request_moved_to_another_rpc_queue_is_not_served()
+    {
+        await using var names = new Names();
+        string approve = names.Queue("rpc-approve");
+        string refund = names.Queue("rpc-refund");
+        int refunds = 0;
+        var rejected = Wait.Signal<Exception>();
+        await using var server = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await server.RpcServerAsync<string, string>(
+            refund,
+            s =>
+            {
+                Interlocked.Increment(ref refunds);
+                return Task.FromResult("refunded " + s);
+            },
+            new SubscribeOptions { OnError = (_, e) => rejected.TrySetResult(e) },
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        // A party without the key that reads the approve queue and publishes to the refund queue
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        AmqpChannel channel = await connection.OpenChannelAsync(Wait.Ct);
+        await channel.QueueDeclareAsync(approve, cancellationToken: Wait.Ct);
+        AmqpConsumer requests = await channel.BasicConsumeAsync(
+            approve,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+
+        Task<Message> call = client.RpcCallAsync(
+            approve,
+            "invoice 7",
+            TimeSpan.FromSeconds(2),
+            cancellationToken: Wait.Ct
+        );
+        Message request = await Wait.For(requests.Reader.ReadAsync(Wait.Ct).AsTask());
+        await channel.BasicPublishAsync(
+            request.Body,
+            "",
+            refund,
+            request.Properties,
+            cancellationToken: Wait.Ct
+        );
+
+        await Assert.ThrowsAsync<TimeoutException>(() => call);
+        Assert.IsType<MessageDecodeException>(await Wait.For(rejected.Task));
+        Assert.Equal(0, Volatile.Read(ref refunds));
     }
 }

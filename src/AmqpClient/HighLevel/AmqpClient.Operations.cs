@@ -135,6 +135,7 @@ public sealed partial class AmqpClient
                 routingKey,
                 properties,
                 RpcRole.None,
+                null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -211,6 +212,7 @@ public sealed partial class AmqpClient
                 routingKey,
                 properties,
                 RpcRole.None,
+                null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -322,6 +324,7 @@ public sealed partial class AmqpClient
         string routingKey,
         Properties? properties,
         RpcRole rpcRole,
+        string? rpcQueue,
         CancellationToken cancellationToken
     )
     {
@@ -335,7 +338,11 @@ public sealed partial class AmqpClient
             bytes = await Codecs
                 .EncodeAsync(
                     bytes,
-                    new MessageContext(props, exchange, routingKey) { RpcRole = rpcRole },
+                    new MessageContext(props, exchange, routingKey)
+                    {
+                        RpcRole = rpcRole,
+                        RpcQueue = rpcQueue,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -427,7 +434,7 @@ public sealed partial class AmqpClient
         try
         {
             await Codecs
-                .DecodeAsync(message, RpcRole.None, cancellationToken)
+                .DecodeAsync(message, RpcRole.None, null, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception e) when (e is MessageDecodeException or OperationCanceledException)

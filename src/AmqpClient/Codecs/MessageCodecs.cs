@@ -60,6 +60,15 @@ public sealed record MessageContext(Properties Properties, string Exchange, stri
     /// it without sending it.
     /// </summary>
     public RpcRole RpcRole { get; init; }
+
+    /// <summary>
+    /// The queue of the RPC call, on the request and on the reply: the queue that
+    /// <see cref="AmqpClient.RpcCallAsync"/> sends the request to and
+    /// <see cref="AmqpClient.RpcServerAsync"/> consumes from. Null when <see cref="RpcRole"/> is
+    /// <see cref="RpcRole.None"/>. Like the role, the client sets it from the method, not from
+    /// the message.
+    /// </summary>
+    public string? RpcQueue { get; init; }
 }
 
 /// <summary>The part a message plays in an RPC call.</summary>
@@ -206,6 +215,7 @@ public sealed class MessageCodecs
     internal async ValueTask DecodeAsync(
         Message message,
         RpcRole rpcRole,
+        string? rpcQueue,
         CancellationToken cancellationToken
     )
     {
@@ -218,6 +228,7 @@ public sealed class MessageCodecs
         var context = new MessageContext(message.Properties, message.Exchange, message.RoutingKey)
         {
             RpcRole = rpcRole,
+            RpcQueue = rpcQueue,
         };
         ReadOnlyMemory<byte> body = message.Body;
         try

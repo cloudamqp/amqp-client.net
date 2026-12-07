@@ -125,9 +125,12 @@ public sealed partial class AmqpClient
                 queue,
                 callProperties,
                 RpcRole.Request,
+                queue,
                 cancellationToken
             )
             .ConfigureAwait(false);
+        props.ReplyTo = callProperties.ReplyTo;
+        props.DeliveryMode = callProperties.DeliveryMode;
         RpcClient rpc = await RpcClientAsync(cancellationToken).ConfigureAwait(false);
         Message reply = await rpc.CallAsync(
                 queue,
@@ -137,7 +140,9 @@ public sealed partial class AmqpClient
                 cancellationToken
             )
             .ConfigureAwait(false);
-        await Codecs.DecodeAsync(reply, RpcRole.Reply, cancellationToken).ConfigureAwait(false);
+        await Codecs
+            .DecodeAsync(reply, RpcRole.Reply, queue, cancellationToken)
+            .ConfigureAwait(false);
         return reply;
     }
 
@@ -185,6 +190,7 @@ public sealed partial class AmqpClient
                             replyTo,
                             props,
                             RpcRole.Reply,
+                            q.Name,
                             publish.Token
                         )
                         .ConfigureAwait(false);

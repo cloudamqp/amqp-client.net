@@ -189,7 +189,7 @@ public class MessageCodecsTests
 
         calls.Clear();
         Message message = Delivered(p, encoded);
-        await codecs.DecodeAsync(message, RpcRole.None, ct);
+        await codecs.DecodeAsync(message, RpcRole.None, null, ct);
         Assert.Equal("x", message.BodyString);
         Assert.Equal(["decode b", "decode a"], calls);
     }
@@ -212,7 +212,7 @@ public class MessageCodecsTests
         Assert.Equal("a", p.Type);
 
         Message message = Delivered(p, encoded);
-        await codecs.DecodeAsync(message, RpcRole.None, ct);
+        await codecs.DecodeAsync(message, RpcRole.None, null, ct);
         Assert.Equal("x", message.BodyString);
     }
 
@@ -221,7 +221,12 @@ public class MessageCodecsTests
     {
         var codecs = new MessageCodecs { DefaultContentType = "text/plain" };
         Message message = Delivered(new Properties(), "plain"u8.ToArray());
-        await codecs.DecodeAsync(message, RpcRole.None, TestContext.Current.CancellationToken);
+        await codecs.DecodeAsync(
+            message,
+            RpcRole.None,
+            null,
+            TestContext.Current.CancellationToken
+        );
         Assert.Equal("plain", message.BodyString);
         Assert.Equal("plain", message.Parse<object>());
     }
@@ -235,7 +240,7 @@ public class MessageCodecsTests
         Message message = Delivered(new Properties(), "x"u8.ToArray());
         var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
             codecs
-                .DecodeAsync(message, RpcRole.None, TestContext.Current.CancellationToken)
+                .DecodeAsync(message, RpcRole.None, null, TestContext.Current.CancellationToken)
                 .AsTask()
         );
         Assert.IsType<InvalidOperationException>(error.InnerException);
@@ -252,7 +257,7 @@ public class MessageCodecsTests
         Message message = Delivered(new Properties(), "x"u8.ToArray());
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             codecs
-                .DecodeAsync(message, RpcRole.None, new CancellationToken(canceled: true))
+                .DecodeAsync(message, RpcRole.None, null, new CancellationToken(canceled: true))
                 .AsTask()
         );
     }
@@ -266,7 +271,7 @@ public class MessageCodecsTests
         Message message = Delivered(new Properties(), "x"u8.ToArray());
         var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
             codecs
-                .DecodeAsync(message, RpcRole.None, TestContext.Current.CancellationToken)
+                .DecodeAsync(message, RpcRole.None, null, TestContext.Current.CancellationToken)
                 .AsTask()
         );
         Assert.IsType<TaskCanceledException>(error.InnerException);

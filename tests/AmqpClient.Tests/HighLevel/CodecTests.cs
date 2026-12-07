@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -301,6 +302,47 @@ public class CodecTests
         await Assert.ThrowsAsync<MessageDecodeException>(() =>
             client.GetAsync(plain.Name, cancellationToken: Wait.Ct)
         );
+    }
+
+    [Fact]
+    public async Task A_dead_lettered_rpc_request_decrypts_only_as_a_request_to_its_queue()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var (queue, dlq) = await DeadLetteredQueueAsync(client, names);
+        await client.RpcServerAsync<string, string>(
+            queue.Name,
+            _ => throw new InvalidOperationException("handler failed"),
+            cancellationToken: Wait.Ct
+        );
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.RpcCallAsync(
+                queue.Name,
+                Secret,
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken: Wait.Ct
+            )
+        );
+        Message request = await RawGetAsync(dlq.Name);
+        AssertEncrypted(request);
+
+        var aes = new AesGcmEncryption("k1", Clients.Key(1));
+        var context = new MessageContext(request.Properties, request.Exchange, request.RoutingKey);
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(request.Body, context, Wait.Ct).AsTask()
+        );
+        ReadOnlyMemory<byte> body = await aes.DecodeAsync(
+            request.Body,
+            context with
+            {
+                RpcRole = RpcRole.Request,
+                RpcQueue = queue.Name,
+            },
+            Wait.Ct
+        );
+        Assert.Equal(Secret, Encoding.UTF8.GetString(body.Span));
     }
 
     [Fact]
