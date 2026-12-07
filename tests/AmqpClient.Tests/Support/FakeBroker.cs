@@ -73,11 +73,32 @@ internal sealed class FakeBroker : IAsyncDisposable
         );
     }
 
-    public async Task SendAsync(ushort channel, uint method, byte[] args, CancellationToken ct)
+    public async Task SendAsync(ushort channel, uint method, byte[] args, CancellationToken ct) =>
+        await _peer!.GetStream().WriteAsync(MethodFrame(channel, method, args), ct);
+
+    /// <summary>Sends connection.close with 320 CONNECTION_FORCED.</summary>
+    public Task SendCloseAsync(CancellationToken ct) =>
+        SendAsync(0, Method.ConnectionClose, [.. U16(320), 6, .. "FORCED"u8, 0, 0, 0, 0], ct);
+
+    /// <summary>Everything the client sends until it closes the socket.</summary>
+    public async Task<byte[]> ReadToEndAsync(CancellationToken ct)
+    {
+        using var received = new MemoryStream();
+        try
+        {
+            await _peer!.GetStream().CopyToAsync(received, ct);
+        }
+        catch (IOException)
+        {
+            // The client reset the socket
+        }
+        return received.ToArray();
+    }
+
+    public static byte[] MethodFrame(ushort channel, uint method, byte[] args)
     {
         byte[] payload = [.. U32(method), .. args];
-        byte[] frame = [1, .. U16(channel), .. U32((uint)payload.Length), .. payload, 0xCE];
-        await _peer!.GetStream().WriteAsync(frame, ct);
+        return [1, .. U16(channel), .. U32((uint)payload.Length), .. payload, 0xCE];
     }
 
     public static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
