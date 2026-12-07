@@ -254,7 +254,24 @@ public class ChannelTests : LowLevelTest
     }
 
     [Fact]
-    public async Task An_open_that_the_broker_closes_keeps_the_id_until_the_close_ok()
+    public async Task An_open_that_the_broker_closes_releases_the_id_after_its_close_ok()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+        Task<AmqpChannel> open = conn.OpenChannelAsync(Ct);
+        FakeBroker.Frame request = await broker.ReadAsync(Ct);
+        Assert.Equal(Method.ChannelOpen, request.Method);
+        await broker.SendAsync(request.Channel, Method.ChannelClose, NotFound, Ct);
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Within(open));
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
+
+        AmqpChannel next = await broker.OpenChannelAsync(Ct);
+        Assert.Equal(request.Channel, next.Id);
+    }
+
+    [Fact]
+    public async Task An_open_that_the_broker_closes_keeps_the_id_while_its_close_ok_is_not_sent()
     {
         await using var broker = new FakeBroker();
         AmqpConnection conn = await broker.ConnectAsync(Ct);
@@ -262,28 +279,13 @@ public class ChannelTests : LowLevelTest
         Task<AmqpChannel> open = conn.OpenChannelAsync(Ct);
         FakeBroker.Frame request = await broker.ReadAsync(Ct);
         Assert.Equal(Method.ChannelOpen, request.Method);
-        byte[] body = new byte[1024 * 1024];
-        int published = 0;
-        Task publisher = Task.Run(
-            async () =>
-            {
-                while (true)
-                {
-                    await ch.BasicPublishAsync(body, "", "q", cancellationToken: Ct);
-                    Interlocked.Increment(ref published);
-                }
-            },
-            Ct
-        );
-        int seen;
-        do
-        {
-            seen = Volatile.Read(ref published);
-            await Task.Delay(200, Ct);
-        } while (Volatile.Read(ref published) != seen);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task publisher = await PublishUntilBlockedAsync(ch, "q", stop.Token);
 
         await broker.SendAsync(request.Channel, Method.ChannelClose, NotFound, Ct);
         await Assert.ThrowsAsync<ChannelClosedException>(() => Within(open));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
         Task<AmqpChannel> next = conn.OpenChannelAsync(Ct);
 
         FakeBroker.Frame frame;
@@ -292,7 +294,6 @@ public class ChannelTests : LowLevelTest
         Assert.NotEqual(request.Channel, frame.Channel);
         await broker.SendCloseAsync(Ct);
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(next));
-        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
     }
 
     [Fact]

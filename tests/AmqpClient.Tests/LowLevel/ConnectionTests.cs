@@ -198,25 +198,7 @@ public class ConnectionTests : LowLevelTest
         await using var broker = new FakeBroker();
         await broker.ConnectAsync(Ct);
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
-        byte[] body = new byte[1024 * 1024];
-        int published = 0;
-        Task publisher = Task.Run(
-            async () =>
-            {
-                while (true)
-                {
-                    await ch.BasicPublishAsync(body, "", "q", cancellationToken: Ct);
-                    Interlocked.Increment(ref published);
-                }
-            },
-            Ct
-        );
-        int seen;
-        do
-        {
-            seen = Volatile.Read(ref published);
-            await Task.Delay(200, Ct);
-        } while (Volatile.Read(ref published) != seen);
+        Task publisher = await PublishUntilBlockedAsync(ch, "q", Ct);
 
         await broker.SendCloseAsync(Ct);
 

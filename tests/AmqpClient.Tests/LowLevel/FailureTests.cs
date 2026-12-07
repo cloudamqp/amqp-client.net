@@ -291,30 +291,7 @@ public class FailureTests : LowLevelTest
         AmqpConnection conn = await ConnectAsync(options);
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         proxy.Freeze();
-        byte[] body = new byte[1024 * 1024];
-        int published = 0;
-        Task publisher = Task.Run(
-            async () =>
-            {
-                while (true)
-                {
-                    await ch.BasicPublishAsync(
-                        body,
-                        "",
-                        Broker.Name("nowhere"),
-                        cancellationToken: Ct
-                    );
-                    Interlocked.Increment(ref published);
-                }
-            },
-            Ct
-        );
-        int seen;
-        do
-        {
-            seen = Volatile.Read(ref published);
-            await Task.Delay(300, Ct);
-        } while (Volatile.Read(ref published) != seen);
+        Task publisher = await PublishUntilBlockedAsync(ch, Broker.Name("nowhere"), Ct);
         var sw = Stopwatch.StartNew();
 
         await Within(conn.CloseAsync());
