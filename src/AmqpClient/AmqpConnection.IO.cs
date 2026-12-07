@@ -281,7 +281,7 @@ public sealed partial class AmqpConnection
                 return true;
             case Method.ConnectionUpdateSecretOk:
                 TaskCompletionSource? ok = _updateSecretOk;
-                if (++_updateSecretOksRead == (long?)ok?.Task.AsyncState)
+                if (++_updateSecretOksRead >= (long?)ok?.Task.AsyncState)
                     ok!.TrySetResult();
                 return true;
             default:

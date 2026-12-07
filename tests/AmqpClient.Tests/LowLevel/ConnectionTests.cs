@@ -275,6 +275,22 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task An_unsolicited_update_secret_ok_does_not_make_later_calls_hang()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+
+        for (int i = 0; i < 3; i++)
+        {
+            Task call = conn.UpdateSecretAsync("secret", "test", Ct);
+            Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+            await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+            await Within(call);
+        }
+    }
+
+    [Fact]
     public async Task UpdateSecretAsync_after_a_cancelled_call_fails_when_the_connection_closes()
     {
         await using var broker = new FakeBroker();
@@ -288,14 +304,7 @@ public class ConnectionTests : LowLevelTest
         Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
 
         // No reply to either call
-        byte[] close =
-        [
-            .. FakeBroker.U16(320),
-            .. RawPublisher.ShortString("gone"),
-            .. FakeBroker.U16(0),
-            .. FakeBroker.U16(0),
-        ];
-        await broker.SendAsync(0, Method.ConnectionClose, close, Ct);
+        await broker.SendCloseAsync(Ct);
 
         var closed = await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(second));
         Assert.Equal(320, closed.ReplyCode);
