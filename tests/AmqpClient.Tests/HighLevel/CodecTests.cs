@@ -262,6 +262,48 @@ public class CodecTests
     }
 
     [Fact]
+    public async Task An_encrypted_rpc_request_is_not_accepted_as_a_plain_message()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var requests = await client.QueueAsync(
+            names.Queue("rpc-requests"),
+            cancellationToken: Wait.Ct
+        );
+        var plain = await client.QueueAsync(names.Queue("plain"), cancellationToken: Wait.Ct);
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.RpcCallAsync(
+                requests.Name,
+                Secret,
+                TimeSpan.FromMilliseconds(100),
+                cancellationToken: Wait.Ct
+            )
+        );
+        Message request = await RawGetAsync(requests.Name);
+        AssertEncrypted(request);
+
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        var channel = await connection.OpenChannelAsync(Wait.Ct);
+        await channel.BasicPublishAsync(
+            request.Body,
+            "",
+            plain.Name,
+            request.Properties,
+            cancellationToken: Wait.Ct
+        );
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(plain.Name)).MessageCount == 1,
+            "the moved request"
+        );
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            client.GetAsync(plain.Name, cancellationToken: Wait.Ct)
+        );
+    }
+
+    [Fact]
     public async Task A_timeout_in_a_transform_dead_letters_the_message_and_the_worker_goes_on()
     {
         await using var names = new Names();

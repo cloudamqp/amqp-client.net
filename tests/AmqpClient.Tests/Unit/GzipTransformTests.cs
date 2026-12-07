@@ -105,7 +105,7 @@ public class GzipTransformTests
             new byte[] { 1, 2, 3, 4 }
         );
         await Assert.ThrowsAsync<MessageDecodeException>(() =>
-            codecs.DecodeAsync(message, Ct).AsTask()
+            codecs.DecodeAsync(message, RpcRole.None, Ct).AsTask()
         );
     }
 }

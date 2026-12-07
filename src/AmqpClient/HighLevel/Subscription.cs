@@ -270,7 +270,9 @@ public sealed class Subscription : IAsyncDisposable
     {
         try
         {
-            await _client.Codecs.DecodeAsync(message, CancellationToken.None).ConfigureAwait(false);
+            await _client
+                .Codecs.DecodeAsync(message, _options.RpcRole, CancellationToken.None)
+                .ConfigureAwait(false);
         }
         catch (MessageDecodeException e)
         {
@@ -354,7 +356,7 @@ public sealed class Subscription : IAsyncDisposable
                     if (!consumer.Reader.TryRead(out message))
                         continue;
                     await _client
-                        .Codecs.DecodeAsync(message, cancellationToken)
+                        .Codecs.DecodeAsync(message, _options.RpcRole, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (MessageDecodeException e)

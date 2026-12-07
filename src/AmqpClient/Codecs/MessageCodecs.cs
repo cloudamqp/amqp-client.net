@@ -52,7 +52,36 @@ public interface IMessageTransform
 /// <param name="Properties">Message properties. Changes on publish go to the broker.</param>
 /// <param name="Exchange">Exchange the message is published to or was delivered from.</param>
 /// <param name="RoutingKey">Routing key.</param>
-public sealed record MessageContext(Properties Properties, string Exchange, string RoutingKey);
+public sealed record MessageContext(Properties Properties, string Exchange, string RoutingKey)
+{
+    /// <summary>
+    /// The part the message plays in an RPC call. The client sets it from the method that
+    /// publishes or consumes the message, not from the message, so a transform can authenticate
+    /// it without sending it.
+    /// </summary>
+    public RpcRole RpcRole { get; init; }
+}
+
+/// <summary>The part a message plays in an RPC call.</summary>
+public enum RpcRole
+{
+    /// <summary>
+    /// Not part of an RPC call of the client: published, consumed or fetched as a plain message.
+    /// </summary>
+    None,
+
+    /// <summary>
+    /// A request that <see cref="AmqpClient.RpcCallAsync"/> sends and
+    /// <see cref="AmqpClient.RpcServerAsync"/> receives.
+    /// </summary>
+    Request,
+
+    /// <summary>
+    /// A reply that <see cref="AmqpClient.RpcServerAsync"/> sends and
+    /// <see cref="AmqpClient.RpcCallAsync"/> receives.
+    /// </summary>
+    Reply,
+}
 
 /// <summary>
 /// The serializers and transforms that <see cref="AmqpClient"/> uses. JSON (System.Text.Json) and
@@ -101,8 +130,8 @@ public sealed class MessageCodecs
     /// <summary>
     /// Adds a transform at the end of the pipeline. Add compression before encryption. A publish
     /// fails with <see cref="InvalidOperationException"/> if a transform after
-    /// <see cref="AesGcmEncryption"/> changes the content type, content encoding, message ID or
-    /// an encryption header, because no consumer could decrypt that message.
+    /// <see cref="AesGcmEncryption"/> changes the content type, content encoding, message ID,
+    /// correlation ID or an encryption header, because no consumer could decrypt that message.
     /// </summary>
     public MessageCodecs AddTransform(IMessageTransform transform)
     {
@@ -156,18 +185,16 @@ public sealed class MessageCodecs
                 .ConfigureAwait(false);
             if (
                 authenticated is not null
-                && !authenticated
-                    .AsSpan()
-                    .SequenceEqual(AesGcmEncryption.AssociatedData(context.Properties))
+                && !authenticated.AsSpan().SequenceEqual(AesGcmEncryption.AssociatedData(context))
             )
                 throw new InvalidOperationException(
                     $"{transforms[i].GetType().Name} changed the content type, content encoding, "
-                        + $"message ID or an encryption header after {nameof(AesGcmEncryption)} "
-                        + "authenticated them, so no consumer could decrypt the message. Add it "
-                        + "before the encryption."
+                        + "message ID, correlation ID or an encryption header after "
+                        + $"{nameof(AesGcmEncryption)} authenticated them, so no consumer could "
+                        + "decrypt the message. Add it before the encryption."
                 );
             if (transforms[i] is AesGcmEncryption && i < transforms.Length - 1)
-                authenticated = AesGcmEncryption.AssociatedData(context.Properties);
+                authenticated = AesGcmEncryption.AssociatedData(context);
         }
         return body;
     }
@@ -176,7 +203,11 @@ public sealed class MessageCodecs
     /// Runs the transforms in reverse on a delivered message and replaces its body. Throws
     /// <see cref="Message.PropertiesError"/> if it is set.
     /// </summary>
-    internal async ValueTask DecodeAsync(Message message, CancellationToken cancellationToken)
+    internal async ValueTask DecodeAsync(
+        Message message,
+        RpcRole rpcRole,
+        CancellationToken cancellationToken
+    )
     {
         message.Codecs = this;
         if (message.PropertiesError is not null)
@@ -184,7 +215,10 @@ public sealed class MessageCodecs
         IMessageTransform[] transforms = _transforms;
         if (transforms.Length == 0)
             return;
-        var context = new MessageContext(message.Properties, message.Exchange, message.RoutingKey);
+        var context = new MessageContext(message.Properties, message.Exchange, message.RoutingKey)
+        {
+            RpcRole = rpcRole,
+        };
         ReadOnlyMemory<byte> body = message.Body;
         try
         {

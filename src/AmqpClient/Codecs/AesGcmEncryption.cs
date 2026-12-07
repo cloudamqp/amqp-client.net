@@ -79,12 +79,21 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
 /// <remarks>
 /// <para>Body on the wire: 12-byte nonce, ciphertext, 16-byte tag. The headers <c>x-encryption</c>
 /// (<c>aes-256-gcm</c>) and <c>x-encryption-key-id</c> mark encrypted messages.</para>
-/// <para>The key ID, content type, content encoding and message ID are authenticated, so changing
-/// them makes decryption fail. Exchange and routing key are not, so dead-lettered messages still
-/// decrypt.</para>
-/// <para>Associated data: the algorithm name, key ID, content type, content encoding and message
-/// ID, in that order. Each is its UTF-8 length as a 32-bit big-endian integer and then its UTF-8
-/// bytes. A missing value has length 0, so it counts as the same value as an empty one.</para>
+/// <para>The key ID, content type, content encoding, message ID and correlation ID are
+/// authenticated, so changing them makes decryption fail. So is the
+/// <see cref="MessageContext.RpcRole"/>, which is not sent: each side knows it from the method it
+/// calls. A ciphertext therefore can't be moved to another RPC call, a plain message can't be used
+/// as an RPC request or reply, and an RPC request can't be sent back as its own reply.</para>
+/// <para>Not authenticated: the exchange and routing key, so dead-lettered messages still decrypt;
+/// reply-to, because the broker rewrites it for direct reply-to; timestamp and expiration, because
+/// a broker can change them; and the other properties and headers.</para>
+/// <para>An unchanged message that is published again to the same destination decrypts again: the
+/// encryption can't detect a replay. A consumer that must not act twice on a message has to
+/// deduplicate, for example by message ID.</para>
+/// <para>Associated data: the algorithm name, key ID, content type, content encoding, message ID,
+/// correlation ID and RPC role (<c>request</c>, <c>reply</c> or empty), in that order. Each is its
+/// UTF-8 length as a 32-bit big-endian integer and then its UTF-8 bytes. A missing value has
+/// length 0, so it counts as the same value as an empty one.</para>
 /// <para>Add this transform after compression: ciphertext does not compress. A transform that is
 /// added after this one must not change the authenticated properties. If it does, the publish
 /// fails with <see cref="InvalidOperationException"/>.</para>
@@ -145,7 +154,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
             body.Span,
             output.AsSpan(NonceSize, body.Length),
             output.AsSpan(NonceSize + body.Length),
-            AssociatedData(p)
+            AssociatedData(context)
         );
         return output;
     }
@@ -186,7 +195,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
                 body.Span.Slice(NonceSize, length),
                 body.Span[^TagSize..],
                 plaintext,
-                AssociatedData(p)
+                AssociatedData(context)
             );
         }
         catch (AuthenticationTagMismatchException e)
@@ -199,8 +208,9 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
         return plaintext;
     }
 
-    internal static byte[] AssociatedData(Properties p)
+    internal static byte[] AssociatedData(MessageContext context)
     {
+        Properties p = context.Properties;
         object? algorithm = null;
         object? keyId = null;
         p.Headers?.TryGetValue(AlgorithmHeader, out algorithm);
@@ -212,6 +222,14 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
             p.ContentType,
             p.ContentEncoding,
             p.MessageId,
+            p.CorrelationId,
+            context.RpcRole switch
+            {
+                RpcRole.None => null,
+                RpcRole.Request => "request",
+                RpcRole.Reply => "reply",
+                _ => throw new ArgumentOutOfRangeException(nameof(context), context.RpcRole, null),
+            },
         ];
         int size = 0;
         foreach (string? field in fields)

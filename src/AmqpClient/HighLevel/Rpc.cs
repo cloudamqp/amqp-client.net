@@ -12,7 +12,7 @@ namespace CloudAMQP.Amqp;
 /// </summary>
 internal sealed class RpcClient
 {
-    private const string ReplyTo = "amq.rabbitmq.reply-to";
+    public const string ReplyTo = "amq.rabbitmq.reply-to";
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Message>> _pending = new(
         StringComparer.Ordinal
     );
@@ -62,6 +62,10 @@ internal sealed class RpcClient
                 call.TrySetException(error);
     }
 
+    /// <summary>
+    /// Sends a request whose <see cref="Properties.CorrelationId"/> and
+    /// <see cref="Properties.ReplyTo"/> are set, and waits for the reply with that correlation ID.
+    /// </summary>
     public async Task<Message> CallAsync(
         string queue,
         ReadOnlyMemory<byte> body,
@@ -70,15 +74,13 @@ internal sealed class RpcClient
         CancellationToken cancellationToken
     )
     {
-        string id = RandomNumberGenerator.GetHexString(32, lowercase: true);
+        string id = properties.CorrelationId!;
         var call = new TaskCompletionSource<Message>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         _pending[id] = call;
         try
         {
-            properties.CorrelationId = id;
-            properties.ReplyTo = ReplyTo;
             await Channel
                 .BasicPublishAsync(body, "", queue, properties, false, cancellationToken)
                 .ConfigureAwait(false);
@@ -111,15 +113,21 @@ public sealed partial class AmqpClient
     )
     {
         ArgumentNullException.ThrowIfNull(queue);
+        Properties callProperties = (properties ?? new Properties()) with
+        {
+            CorrelationId = RandomNumberGenerator.GetHexString(32, lowercase: true),
+            ReplyTo = RpcClient.ReplyTo,
+            DeliveryMode = properties?.DeliveryMode ?? 1,
+        };
         (ReadOnlyMemory<byte> body, Properties props) = await EncodeAsync(
                 request,
                 "",
                 queue,
-                properties,
+                callProperties,
+                RpcRole.Request,
                 cancellationToken
             )
             .ConfigureAwait(false);
-        props.DeliveryMode = properties?.DeliveryMode ?? 1;
         RpcClient rpc = await RpcClientAsync(cancellationToken).ConfigureAwait(false);
         Message reply = await rpc.CallAsync(
                 queue,
@@ -129,7 +137,7 @@ public sealed partial class AmqpClient
                 cancellationToken
             )
             .ConfigureAwait(false);
-        await Codecs.DecodeAsync(reply, cancellationToken).ConfigureAwait(false);
+        await Codecs.DecodeAsync(reply, RpcRole.Reply, cancellationToken).ConfigureAwait(false);
         return reply;
     }
 
@@ -150,7 +158,11 @@ public sealed partial class AmqpClient
         ArgumentNullException.ThrowIfNull(handler);
         AmqpQueue q = await QueueAsync(queue, queueOptions, cancellationToken)
             .ConfigureAwait(false);
-        options = (options ?? new SubscribeOptions()) with { RequeueOnReject = false };
+        options = (options ?? new SubscribeOptions()) with
+        {
+            RequeueOnReject = false,
+            RpcRole = RpcRole.Request,
+        };
         return await SubscribeCoreAsync(
                 q,
                 async message =>
@@ -167,7 +179,16 @@ public sealed partial class AmqpClient
                     using var publish = CancellationTokenSource.CreateLinkedTokenSource(
                         StoppingToken
                     );
-                    await PublishAndForgetAsync(response, "", replyTo, props, publish.Token)
+                    (ReadOnlyMemory<byte> body, Properties replyProps) = await EncodeAsync(
+                            response,
+                            "",
+                            replyTo,
+                            props,
+                            RpcRole.Reply,
+                            publish.Token
+                        )
+                        .ConfigureAwait(false);
+                    await SendAndForgetAsync(body, "", replyTo, replyProps, publish.Token)
                         .ConfigureAwait(false);
                 },
                 options,

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -132,6 +133,7 @@ public class AesGcmEncryptionTests
     [InlineData(nameof(Properties.ContentType))]
     [InlineData(nameof(Properties.ContentEncoding))]
     [InlineData(nameof(Properties.MessageId))]
+    [InlineData(nameof(Properties.CorrelationId))]
     [InlineData(AesGcmEncryption.KeyIdHeader)]
     public async Task Changing_authenticated_metadata_fails_decryption(string field)
     {
@@ -149,6 +151,9 @@ public class AesGcmEncryptionTests
             case nameof(Properties.MessageId):
                 p.MessageId = "m2";
                 break;
+            case nameof(Properties.CorrelationId):
+                p.CorrelationId = "call-2";
+                break;
             default:
                 p.Headers![AesGcmEncryption.KeyIdHeader] = "k2";
                 break;
@@ -156,6 +161,147 @@ public class AesGcmEncryptionTests
         await Assert.ThrowsAsync<MessageDecodeException>(() =>
             aes.DecodeAsync(body, Context(p), Ct).AsTask()
         );
+    }
+
+    [Theory]
+    [InlineData(nameof(Properties.ReplyTo))]
+    [InlineData(nameof(Properties.Timestamp))]
+    [InlineData(nameof(Properties.Expiration))]
+    [InlineData(nameof(Properties.Type))]
+    [InlineData(nameof(Properties.AppId))]
+    [InlineData(nameof(Properties.UserId))]
+    [InlineData(nameof(Properties.Priority))]
+    [InlineData("x-tenant")]
+    public async Task Changing_metadata_that_is_not_authenticated_still_decrypts(string field)
+    {
+        var aes = new AesGcmEncryption("k1", KeyA);
+        var (body, p) = await EncryptAsync(
+            aes,
+            new Properties
+            {
+                ContentType = "text/plain",
+                MessageId = "m1",
+                CorrelationId = "call-1",
+                ReplyTo = "amq.rabbitmq.reply-to",
+                Timestamp = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000),
+                Expiration = "60000",
+                Type = "invoice.paid",
+                AppId = "billing",
+                UserId = "alice",
+                Priority = 1,
+                Headers = new Dictionary<string, object?> { ["x-tenant"] = "alice" },
+            }
+        );
+        switch (field)
+        {
+            case nameof(Properties.ReplyTo):
+                p.ReplyTo = "amq.rabbitmq.reply-to.g1h2AA5yZXBseUAx";
+                break;
+            case nameof(Properties.Timestamp):
+                p.Timestamp = DateTimeOffset.FromUnixTimeSeconds(1_900_000_000);
+                break;
+            case nameof(Properties.Expiration):
+                p.Expiration = null;
+                break;
+            case nameof(Properties.Type):
+                p.Type = "invoice.cancelled";
+                break;
+            case nameof(Properties.AppId):
+                p.AppId = "other";
+                break;
+            case nameof(Properties.UserId):
+                p.UserId = "mallory";
+                break;
+            case nameof(Properties.Priority):
+                p.Priority = 9;
+                break;
+            default:
+                p.Headers![field] = "mallory";
+                break;
+        }
+        Assert.Equal(Plaintext, (await aes.DecodeAsync(body, Context(p), Ct)).ToArray());
+    }
+
+    [Theory]
+    [InlineData(RpcRole.None, RpcRole.Request)]
+    [InlineData(RpcRole.None, RpcRole.Reply)]
+    [InlineData(RpcRole.Request, RpcRole.None)]
+    [InlineData(RpcRole.Request, RpcRole.Reply)]
+    [InlineData(RpcRole.Reply, RpcRole.None)]
+    [InlineData(RpcRole.Reply, RpcRole.Request)]
+    public async Task A_message_decrypts_only_in_the_rpc_role_it_was_encrypted_in(
+        RpcRole encrypted,
+        RpcRole decrypted
+    )
+    {
+        var aes = new AesGcmEncryption("k1", KeyA);
+        var p = new Properties { ContentType = "text/plain", CorrelationId = "call-1" };
+        ReadOnlyMemory<byte> body = await aes.EncodeAsync(
+            Plaintext,
+            Context(p) with
+            {
+                RpcRole = encrypted,
+            },
+            Ct
+        );
+        p = OverTheWire(p);
+
+        Assert.Equal(
+            Plaintext,
+            (await aes.DecodeAsync(body, Context(p) with { RpcRole = encrypted }, Ct)).ToArray()
+        );
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(body, Context(p) with { RpcRole = decrypted }, Ct).AsTask()
+        );
+    }
+
+    [Fact]
+    public void The_associated_data_is_each_field_with_its_utf8_length_in_a_fixed_order()
+    {
+        var p = new Properties
+        {
+            ContentType = "text/plain",
+            ContentEncoding = "gzip",
+            MessageId = "m-\u00e4",
+            CorrelationId = "c-1",
+            ReplyTo = "not authenticated",
+            Headers = new Dictionary<string, object?>
+            {
+                [AesGcmEncryption.AlgorithmHeader] = AesGcmEncryption.Algorithm,
+                [AesGcmEncryption.KeyIdHeader] = "k1",
+                ["x-other"] = "not authenticated",
+            },
+        };
+        (int Length, string Text)[] fields =
+        [
+            (11, "aes-256-gcm"),
+            (2, "k1"),
+            (10, "text/plain"),
+            (4, "gzip"),
+            (4, "m-\u00e4"),
+            (3, "c-1"),
+            (5, "reply"),
+        ];
+        Assert.Equal(
+            Expected(fields),
+            AesGcmEncryption.AssociatedData(Context(p) with { RpcRole = RpcRole.Reply })
+        );
+
+        var empty = new Properties { Headers = p.Headers };
+        fields = [(11, "aes-256-gcm"), (2, "k1"), (0, ""), (0, ""), (0, ""), (0, ""), (0, "")];
+        Assert.Equal(Expected(fields), AesGcmEncryption.AssociatedData(Context(empty)));
+        fields[^1] = (7, "request");
+        Assert.Equal(
+            Expected(fields),
+            AesGcmEncryption.AssociatedData(Context(empty) with { RpcRole = RpcRole.Request })
+        );
+
+        static byte[] Expected((int Length, string Text)[] fields) =>
+            [
+                .. fields.SelectMany(f =>
+                    (byte[])[0, 0, 0, (byte)f.Length, .. Encoding.UTF8.GetBytes(f.Text)]
+                ),
+            ];
     }
 
     [Fact]
@@ -277,7 +423,7 @@ public class AesGcmEncryptionTests
         Assert.False(encoded.Span[..2].SequenceEqual(new byte[] { 0x1F, 0x8B }));
 
         Message message = MessageCodecsTests.Delivered(OverTheWire(p), encoded);
-        await codecs.DecodeAsync(message, Ct);
+        await codecs.DecodeAsync(message, RpcRole.None, Ct);
         Assert.Equal(body, message.Body.ToArray());
     }
 
@@ -315,11 +461,58 @@ public class AesGcmEncryptionTests
     {
         var codecs = new MessageCodecs()
             .AddTransform(new AesGcmEncryption("k1", KeyA))
-            .AddTransform(new HeaderRemovingTransform(header));
+            .AddTransform(new PropertiesChangingTransform(p => p.Headers!.Remove(header)));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             codecs.EncodeAsync(Plaintext, Context(new Properties()), Ct).AsTask()
         );
+    }
+
+    [Fact]
+    public async Task A_transform_that_changes_the_correlation_id_is_refused_on_encode()
+    {
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", KeyA))
+            .AddTransform(new PropertiesChangingTransform(p => p.CorrelationId = "call-2"));
+        var p = new Properties { CorrelationId = "call-1" };
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            codecs
+                .EncodeAsync(Plaintext, Context(p) with { RpcRole = RpcRole.Request }, Ct)
+                .AsTask()
+        );
+        Assert.Contains("correlation ID", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_codecs_encrypt_and_decrypt_in_the_rpc_role_they_are_given()
+    {
+        var codecs = new MessageCodecs()
+            .AddTransform(new AesGcmEncryption("k1", KeyA))
+            .AddTransform(new PropertiesChangingTransform(p => p.Type = "not authenticated"));
+        var p = new Properties { CorrelationId = "call-1" };
+
+        ReadOnlyMemory<byte> encoded = await codecs.EncodeAsync(
+            Plaintext,
+            Context(p) with
+            {
+                RpcRole = RpcRole.Request,
+            },
+            Ct
+        );
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            codecs
+                .DecodeAsync(
+                    MessageCodecsTests.Delivered(OverTheWire(p), encoded),
+                    RpcRole.None,
+                    Ct
+                )
+                .AsTask()
+        );
+        Message message = MessageCodecsTests.Delivered(OverTheWire(p), encoded);
+        await codecs.DecodeAsync(message, RpcRole.Request, Ct);
+        Assert.Equal(Plaintext, message.Body.ToArray());
     }
 
     [Theory]
@@ -350,7 +543,7 @@ public class AesGcmEncryptionTests
         Assert.Equal(copy, (await ring.GetKeyAsync("k", Ct)).ToArray());
     }
 
-    private sealed class HeaderRemovingTransform(string header) : IMessageTransform
+    private sealed class PropertiesChangingTransform(Action<Properties> change) : IMessageTransform
     {
         public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
             ReadOnlyMemory<byte> body,
@@ -358,7 +551,7 @@ public class AesGcmEncryptionTests
             CancellationToken cancellationToken
         )
         {
-            context.Properties.Headers!.Remove(header);
+            change(context.Properties);
             return ValueTask.FromResult(body);
         }
 

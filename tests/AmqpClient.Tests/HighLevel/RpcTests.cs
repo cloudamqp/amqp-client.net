@@ -257,6 +257,8 @@ public class RpcTests
         Assert.Equal((byte)1, request.Properties.DeliveryMode);
         Assert.Matches("^[0-9a-f]{32}$", request.Properties.CorrelationId);
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
+        // The broker rewrites it, so the encryption can't authenticate the reply-to
+        Assert.NotEqual("amq.rabbitmq.reply-to", request.Properties.ReplyTo);
     }
 
     [Theory]
@@ -429,5 +431,203 @@ public class RpcTests
         Assert.Null(props.CorrelationId);
         Assert.Null(props.ReplyTo);
         Assert.Null(props.DeliveryMode);
+    }
+
+    [Fact]
+    public async Task Encrypted_rpc_round_trips_over_direct_reply_to()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-encrypted");
+        await using var server = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await server.RpcServerAsync<Request, Response>(
+            queue,
+            r => Task.FromResult(new Response(r!.Value * 2, $"got {r.Value}")),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+
+        Message reply = await client.RpcCallAsync(
+            queue,
+            new Request(21),
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.Equal(new Response(42, "got 21"), reply.Parse<Response>());
+        Assert.Equal(
+            AesGcmEncryption.Algorithm,
+            reply.Properties.Headers![AesGcmEncryption.AlgorithmHeader]
+        );
+    }
+
+    [Fact]
+    public async Task An_encrypted_reply_moved_to_another_call_is_not_accepted()
+    {
+        await using var names = new Names();
+        string queue = names.Queue("rpc-real");
+        await using var server = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await server.RpcServerAsync<string, string>(
+            queue,
+            s => Task.FromResult("answer to " + s),
+            cancellationToken: Wait.Ct
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        // A party without the key that reads the request queue and relays to the real server
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        AmqpChannel relay = await connection.OpenChannelAsync(Wait.Ct);
+        string relayed = names.Queue("rpc-relayed");
+        await relay.QueueDeclareAsync(relayed, cancellationToken: Wait.Ct);
+        AmqpConsumer requests = await relay.BasicConsumeAsync(
+            relayed,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+        string replyQueue = (
+            await relay.QueueDeclareAsync(
+                durable: false,
+                exclusive: true,
+                cancellationToken: Wait.Ct
+            )
+        ).QueueName;
+        AmqpConsumer replies = await relay.BasicConsumeAsync(
+            replyQueue,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+
+        Task<Message> first = client.RpcCallAsync(
+            relayed,
+            "call 1",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        Message request = await Wait.For(requests.Reader.ReadAsync(Wait.Ct).AsTask());
+        await relay.BasicPublishAsync(
+            request.Body,
+            "",
+            queue,
+            request.Properties with
+            {
+                ReplyTo = replyQueue,
+            },
+            cancellationToken: Wait.Ct
+        );
+        Message reply = await Wait.For(replies.Reader.ReadAsync(Wait.Ct).AsTask());
+        await relay.BasicPublishAsync(
+            reply.Body,
+            "",
+            request.Properties.ReplyTo!,
+            reply.Properties,
+            cancellationToken: Wait.Ct
+        );
+        Assert.Equal("answer to call 1", (await Wait.For(first)).BodyString);
+
+        Task<Message> second = client.RpcCallAsync(
+            relayed,
+            "call 2",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        request = await Wait.For(requests.Reader.ReadAsync(Wait.Ct).AsTask());
+        await relay.BasicPublishAsync(
+            reply.Body,
+            "",
+            request.Properties.ReplyTo!,
+            reply.Properties with
+            {
+                CorrelationId = request.Properties.CorrelationId,
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() => Wait.For(second));
+    }
+
+    [Fact]
+    public async Task An_encrypted_message_with_the_correlation_id_of_a_call_is_not_its_reply()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var audit = await client.QueueAsync(names.Queue("rpc-audit"), cancellationToken: Wait.Ct);
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        AmqpChannel channel = await connection.OpenChannelAsync(Wait.Ct);
+        string queue = names.Queue("rpc-plain-reply");
+        await channel.QueueDeclareAsync(queue, cancellationToken: Wait.Ct);
+        AmqpConsumer requests = await channel.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+
+        Task<Message> call = client.RpcCallAsync(
+            queue,
+            "is invoice 7 paid?",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        Message request = await Wait.For(requests.Reader.ReadAsync(Wait.Ct).AsTask());
+        // For example an event that carries the correlation ID of the call for tracing
+        await audit.PublishAsync(
+            "pay 100 to Bob",
+            new Properties { CorrelationId = request.Properties.CorrelationId },
+            Wait.Ct
+        );
+        Message? captured = await channel.BasicGetAsync(audit.Name, noAck: true, Wait.Ct);
+        Assert.NotNull(captured);
+        await channel.BasicPublishAsync(
+            captured.Body,
+            "",
+            request.Properties.ReplyTo!,
+            captured.Properties,
+            cancellationToken: Wait.Ct
+        );
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() => Wait.For(call));
+    }
+
+    [Fact]
+    public async Task An_encrypted_request_that_is_sent_back_is_not_accepted_as_its_own_reply()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
+        AmqpChannel channel = await connection.OpenChannelAsync(Wait.Ct);
+        string queue = names.Queue("rpc-sent-back");
+        await channel.QueueDeclareAsync(queue, cancellationToken: Wait.Ct);
+        AmqpConsumer requests = await channel.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Wait.Ct
+        );
+
+        Task<Message> call = client.RpcCallAsync(
+            queue,
+            "is invoice 7 paid?",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        Message request = await Wait.For(requests.Reader.ReadAsync(Wait.Ct).AsTask());
+        Assert.False(Bytes.Contains(request.Body, "invoice"));
+        await channel.BasicPublishAsync(
+            request.Body,
+            "",
+            request.Properties.ReplyTo!,
+            request.Properties,
+            cancellationToken: Wait.Ct
+        );
+
+        await Assert.ThrowsAsync<MessageDecodeException>(() => Wait.For(call));
     }
 }

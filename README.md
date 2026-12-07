@@ -158,7 +158,18 @@ var codecs = new MessageCodecs()
 await using var client = new AmqpClient("amqp://localhost", new ClientOptions { Codecs = codecs });
 ```
 
-Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding and message ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value. The encryption does not authenticate the exchange and routing key, thus dead-lettered messages decrypt correctly.
+Each body starts with a random 12-byte nonce and ends with a 16-byte authentication tag. The headers `x-encryption` and `x-encryption-key-id` identify encrypted messages. The encryption also authenticates the key ID, content type, content encoding, message ID and correlation ID. If one of them changes, decryption fails. A missing value and an empty value count as the same value.
+
+The encryption also authenticates the role of the message in RPC: a request of `RpcCallAsync`, a reply of `RpcServerAsync`, or neither. The role is not sent; each side knows it from the method it uses. Thus a reply cannot be moved to another call, a request that is sent back is not accepted as its own reply, and a message from a queue is not accepted as an RPC request or reply, nor the other way around. Both sides of an encrypted RPC call must use `RpcCallAsync` and `RpcServerAsync`.
+
+The encryption does not authenticate:
+
+- the exchange and routing key, thus dead-lettered messages decrypt correctly
+- the reply-to, because the broker rewrites it for direct reply-to
+- the timestamp and the expiration, because a broker can change them
+- the other properties and headers
+
+The encryption cannot detect a replay: a message that is published again unchanged to the same queue decrypts again. If a consumer must not act twice on the same message, it has to deduplicate, for example by message ID.
 
 Add the encryption after the compression, because ciphertext does not compress. A transform that you add after the encryption must not change the authenticated values. If it does, for example a `GzipTransform` with `CompressAll` that sets the content encoding, the publish fails with `InvalidOperationException`.
 
