@@ -146,8 +146,8 @@ public sealed partial class AmqpChannel
         string text = r.ReadShortString();
         ushort classId = r.ReadUInt16();
         ushort methodId = r.ReadUInt16();
-        _closeOk.TrySetResult(); // A close crossing our own close counts as its reply
         OnClosed(new ChannelClosedException(Id, code, text, classId, methodId));
+        Volatile.Write(ref _closedByBroker, true);
         _ = SendCloseOkAndReleaseAsync();
     }
 
@@ -160,7 +160,8 @@ public sealed partial class AmqpChannel
                 static (ref WireWriter _, in int _) => { }
             )
             .ConfigureAwait(false);
-        Connection.ReleaseChannel(this);
+        if (Volatile.Read(ref _closing) is null)
+            Connection.ReleaseChannel(this);
     }
 
     private async Task ReplyFlowAsync(bool active)
@@ -185,11 +186,13 @@ public sealed partial class AmqpChannel
         {
             await Connection
                 .WriteAsync(
-                    (Id, method, size, state, args),
+                    (channel: this, method, size, state, args),
                     static (output, s) =>
                     {
+                        if (s.method != Method.ChannelCloseOk)
+                            s.channel.ThrowIfClosed();
                         var w = new WireWriter(
-                            FrameWriter.BeginMethod(output, s.Id, s.method, s.size)
+                            FrameWriter.BeginMethod(output, s.channel.Id, s.method, s.size)
                         );
                         s.args(ref w, s.state);
                         FrameWriter.Finish(output, s.size);
@@ -200,7 +203,7 @@ public sealed partial class AmqpChannel
         }
         catch (AmqpException)
         {
-            // The connection closed; the broker no longer needs the reply.
+            // The channel or the connection closed; the broker no longer needs the reply.
         }
     }
 
@@ -371,7 +374,11 @@ public sealed partial class AmqpChannel
         ThreadPool.QueueUserWorkItem(static s => s.handler(s.returned), (handler, returned), false);
     }
 
-    internal void OnConnectionClosed(Exception reason) => OnClosed(AmqpConnection.Closed(reason));
+    internal void OnConnectionClosed(Exception reason)
+    {
+        OnClosed(AmqpConnection.Closed(reason));
+        _closeOk.TrySetResult();
+    }
 
     /// <summary>
     /// Marks the channel closed and fails everything waiting on it. Returns false if it was already
@@ -386,8 +393,6 @@ public sealed partial class AmqpChannel
         foreach (AmqpConsumer consumer in _consumers.Values)
             consumer.Complete(ClosedError(reason));
         _consumers.Clear();
-        if (Connection.IsClosed)
-            _closeOk.TrySetResult();
         Action<AmqpChannel, Exception>? handler = Closed;
         if (handler is not null)
             ThreadPool.QueueUserWorkItem(
