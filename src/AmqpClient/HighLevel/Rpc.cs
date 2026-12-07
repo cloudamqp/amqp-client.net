@@ -172,6 +172,8 @@ public sealed partial class AmqpClient
                 q,
                 async message =>
                 {
+                    // The name the request was decrypted with, before a reconnect can rename q
+                    string queueName = q.Name;
                     TResponse response = await handler(message.Parse<TRequest>())
                         .ConfigureAwait(false);
                     if (message.Properties.ReplyTo is not { Length: > 0 } replyTo)
@@ -190,7 +192,7 @@ public sealed partial class AmqpClient
                             replyTo,
                             props,
                             RpcRole.Reply,
-                            q.Name,
+                            queueName,
                             publish.Token
                         )
                         .ConfigureAwait(false);
