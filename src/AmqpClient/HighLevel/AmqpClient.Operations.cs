@@ -107,9 +107,10 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ChannelClosedException">
     /// The broker closed the channel because of this publish, for example with 404 (NOT_FOUND) for
-    /// a missing exchange. The client knows that only when no other publish waited for its
-    /// confirm. When others waited, this call throws
-    /// <see cref="PublishOutcomeUnknownException"/> like they do. Also thrown, without a reply
+    /// a missing exchange. The client knows that only when this was the only unconfirmed publish
+    /// on the channel, <see cref="PublishAndForgetAsync"/> messages included. When others were
+    /// unconfirmed, this call throws <see cref="PublishOutcomeUnknownException"/> like the calls
+    /// that wait for them. Also thrown, without a reply
     /// code, when the message was not sent because the channel closed 3 times before the client
     /// could send it.
     /// </exception>
@@ -238,9 +239,11 @@ public sealed partial class AmqpClient
     /// A nack is reported by every call that covers it, until one of them has returned false. A
     /// canceled call does not count, so the next call reports the nack.
     /// </remarks>
-    /// <exception cref="ChannelClosedException">
+    /// <exception cref="PublishOutcomeUnknownException">
     /// The publish channel closed before the broker confirmed every message, or before a call
-    /// reported a nack. The exception comes once. The next call waits on the new channel.
+    /// reported a nack. The broker may or may not have the unconfirmed messages. The close can
+    /// come from another publish. The exception comes once. The next call waits on the new
+    /// channel.
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The connection closed before the broker confirmed every message, or before a call reported
@@ -260,10 +263,12 @@ public sealed partial class AmqpClient
         {
             return await channel.WaitForConfirmsAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (AmqpException) when (channel.IsClosed)
+        catch (AmqpException e) when (channel.IsClosed)
         {
             // This call reports the loss, so the next call must not report it again
             Interlocked.CompareExchange(ref _forgetChannel, null, channel);
+            if (e is ChannelClosedException closed)
+                throw LostConfirms(closed);
             throw;
         }
     }
@@ -271,8 +276,20 @@ public sealed partial class AmqpClient
     private void KeepLostError(AmqpChannel? channel)
     {
         if (channel?.LostConfirmsError is { } error)
-            Interlocked.CompareExchange(ref _forgetLost, error, null);
+            Interlocked.CompareExchange(
+                ref _forgetLost,
+                error is ChannelClosedException closed ? LostConfirms(closed) : error,
+                null
+            );
     }
+
+    private static PublishOutcomeUnknownException LostConfirms(ChannelClosedException closed) =>
+        new(
+            "The publish channel closed before the broker confirmed every message. The close can "
+                + "come from another publish: "
+                + closed.Message,
+            closed
+        );
 
     // The channel the last PublishAndForgetAsync used, and an unreported loss on an older one
     private AmqpChannel? _forgetChannel;

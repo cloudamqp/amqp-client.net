@@ -435,10 +435,38 @@ public class PublishTests
         var queue = await client.TempQueueAsync();
         await queue.PublishAndForgetAsync("next", cancellationToken: Wait.Ct);
 
-        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+        await Assert.ThrowsAsync<PublishOutcomeUnknownException>(() =>
             client.WaitForConfirmsAsync(Wait.Ct)
         );
         Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitForConfirmsAsync_reports_an_unknown_outcome_when_a_publish_closed_the_channel(
+        bool waitFirst
+    )
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        var queue = await client.QueueAsync(names.Queue("forgotten"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
+
+        proxy.Freeze();
+        for (int i = 0; i < 5; i++)
+            await client.PublishAndForgetAsync(i, "", queue.Name, cancellationToken: Wait.Ct);
+        Task bad = client.PublishAsync("x", Broker.Name("missing"), "", cancellationToken: Wait.Ct);
+        Task<bool>? early = waitFirst ? client.WaitForConfirmsAsync(Wait.Ct) : null;
+        proxy.Unfreeze();
+        await Assert.ThrowsAnyAsync<ChannelClosedException>(() => Wait.For(bad));
+
+        var error = await Assert.ThrowsAsync<PublishOutcomeUnknownException>(() =>
+            Wait.For(early ?? client.WaitForConfirmsAsync(Wait.Ct))
+        );
+        Assert.Equal(0, error.ReplyCode);
+        Assert.Equal(404, Assert.IsType<ChannelClosedException>(error.InnerException).ReplyCode);
     }
 
     [Fact]
@@ -464,7 +492,7 @@ public class PublishTests
             )
         );
 
-        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+        await Assert.ThrowsAsync<PublishOutcomeUnknownException>(() =>
             client.WaitForConfirmsAsync(Wait.Ct)
         );
         Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
