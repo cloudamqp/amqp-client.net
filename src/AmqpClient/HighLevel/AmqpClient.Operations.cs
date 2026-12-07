@@ -25,11 +25,15 @@ public sealed partial class AmqpClient
             return existing;
         var queue = new AmqpQueue(this, name, options ?? new QueueOptions());
         await WithOpsChannelAsync(
-                ch => queue.DeclareAsync(ch, cancellationToken),
+                async ch =>
+                {
+                    await queue.DeclareAsync(ch, cancellationToken).ConfigureAwait(false);
+                    queue = Topology.AddOrGet(queue);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return Topology.AddOrGet(queue);
+        return queue;
     }
 
     /// <summary>Declares an exchange of any type and returns it. Durable by default.</summary>
@@ -46,12 +50,15 @@ public sealed partial class AmqpClient
             return existing;
         var exchange = new AmqpExchange(this, name, type, options ?? new ExchangeOptions());
         await WithOpsChannelAsync(
-                ch => exchange.DeclareAsync(ch, cancellationToken),
+                async ch =>
+                {
+                    await exchange.DeclareAsync(ch, cancellationToken).ConfigureAwait(false);
+                    if (!exchange.IsBuiltIn)
+                        Topology.Add(exchange);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (!exchange.IsBuiltIn)
-            Topology.Add(exchange);
         return exchange;
     }
 
@@ -328,11 +335,14 @@ public sealed partial class AmqpClient
     {
         var binding = new Topology.Binding(false, queue, queue.Name, exchange, key, arguments);
         await WithOpsChannelAsync(
-                ch => Topology.BindAsync(ch, binding, cancellationToken),
+                async ch =>
+                {
+                    await Topology.BindAsync(ch, binding, cancellationToken).ConfigureAwait(false);
+                    Topology.Add(binding);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.Add(binding);
     }
 
     internal async Task UnbindQueueAsync(
@@ -345,18 +355,21 @@ public sealed partial class AmqpClient
     {
         var binding = new Topology.Binding(false, queue, queue.Name, exchange, key, arguments);
         await WithOpsChannelAsync(
-                ch =>
-                    ch.QueueUnbindAsync(
-                        queue.Name,
-                        exchange,
-                        key,
-                        binding.Arguments,
-                        cancellationToken
-                    ),
+                async ch =>
+                {
+                    await ch.QueueUnbindAsync(
+                            queue.Name,
+                            exchange,
+                            key,
+                            binding.Arguments,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    Topology.Remove(binding);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.Remove(binding);
     }
 
     /// <summary>
@@ -408,11 +421,14 @@ public sealed partial class AmqpClient
     {
         var binding = new Topology.Binding(true, null, destination, source, bindingKey, arguments);
         await WithOpsChannelAsync(
-                ch => Topology.BindAsync(ch, binding, cancellationToken),
+                async ch =>
+                {
+                    await Topology.BindAsync(ch, binding, cancellationToken).ConfigureAwait(false);
+                    Topology.Add(binding);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.Add(binding);
     }
 
     /// <summary>Removes an exchange-to-exchange binding.</summary>
@@ -426,18 +442,21 @@ public sealed partial class AmqpClient
     {
         var binding = new Topology.Binding(true, null, destination, source, bindingKey, arguments);
         await WithOpsChannelAsync(
-                ch =>
-                    ch.ExchangeUnbindAsync(
-                        destination,
-                        source,
-                        bindingKey,
-                        binding.Arguments,
-                        cancellationToken
-                    ),
+                async ch =>
+                {
+                    await ch.ExchangeUnbindAsync(
+                            destination,
+                            source,
+                            bindingKey,
+                            binding.Arguments,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    Topology.Remove(binding);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.Remove(binding);
     }
 
     /// <summary>Removes all ready messages from a queue. Returns how many were removed.</summary>
@@ -470,12 +489,14 @@ public sealed partial class AmqpClient
         uint count = 0;
         await WithOpsChannelAsync(
                 async ch =>
+                {
                     count = await ch.QueueDeleteAsync(queue, ifUnused, ifEmpty, cancellationToken)
-                        .ConfigureAwait(false),
+                        .ConfigureAwait(false);
+                    Topology.RemoveQueue(queue);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.RemoveQueue(queue);
         return count;
     }
 
@@ -487,11 +508,15 @@ public sealed partial class AmqpClient
     )
     {
         await WithOpsChannelAsync(
-                ch => ch.ExchangeDeleteAsync(exchange, ifUnused, cancellationToken),
+                async ch =>
+                {
+                    await ch.ExchangeDeleteAsync(exchange, ifUnused, cancellationToken)
+                        .ConfigureAwait(false);
+                    Topology.RemoveExchange(exchange);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.RemoveExchange(exchange);
     }
 
     private readonly SemaphoreSlim _opsLock = new(1, 1);
@@ -499,6 +524,8 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Runs one call at a time on the ops channel. Callers wait here and not on the channel, so a
     /// call that makes the broker close the channel fails alone and the next call gets a new one.
+    /// A call that changes the record of the topology does that in <paramref name="action"/>,
+    /// after the broker's answer, so the broker and the record change under one lock.
     /// </summary>
     private async Task WithOpsChannelAsync(
         Func<AmqpChannel, Task> action,
@@ -521,6 +548,25 @@ public sealed partial class AmqpClient
             {
                 _opsLock.Release();
             }
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> under the lock of <see cref="WithOpsChannelAsync"/>, for a
+    /// declare on another channel that must not cross a client call. The action must not wait for
+    /// a reconnect: a call in <see cref="ClientOptions.OnConnected"/> waits for this lock, and the
+    /// reconnect waits for that callback.
+    /// </summary>
+    internal async Task WithOpsLockAsync(Func<Task> action, CancellationToken cancellationToken)
+    {
+        await _opsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        finally
+        {
+            _opsLock.Release();
         }
     }
 }

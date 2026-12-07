@@ -328,39 +328,49 @@ internal sealed class Topology(AmqpClient client)
 
     /// <summary>
     /// Declares a recorded queue and its bindings again on <paramref name="channel"/>. Not a
-    /// server-named queue, which would get another name. A queue that leaves the record during
-    /// the declare is deleted again if it is unused.
+    /// server-named queue, which would get another name. It holds the lock of the client's
+    /// declare, bind, unbind and delete calls from its look at the record to its last bind, so
+    /// none of them runs in between. The stop of the last subscription of an auto-delete queue
+    /// takes the queue out of the record without that lock. If that happens during the declare,
+    /// the queue is deleted again if it is unused.
     /// </summary>
-    public async Task RestoreQueueAsync(
+    public Task RestoreQueueAsync(
         AmqpQueue queue,
         AmqpChannel channel,
         CancellationToken cancellationToken
-    )
-    {
-        lock (_lock)
-        {
-            if (queue.RequestedName.Length == 0 || !_queues.Contains(queue))
-                return;
-        }
-        await queue.DeclareAsync(channel, cancellationToken).ConfigureAwait(false);
-        bool forgotten;
-        List<Binding> bindings;
-        lock (_lock)
-        {
-            forgotten = !_queues.Exists(q => q.Name == queue.Name);
-            bindings = _bindings.FindAll(b => b.Queue == queue);
-        }
-        if (forgotten)
-        {
-            // Deleted or forgotten while the declare was on its way, so the declare brought it back
-            await channel
-                .QueueDeleteAsync(queue.Name, ifUnused: true, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-        foreach (Binding b in bindings)
-            await BindAsync(channel, b, cancellationToken).ConfigureAwait(false);
-    }
+    ) =>
+        client.WithOpsLockAsync(
+            async () =>
+            {
+                lock (_lock)
+                {
+                    if (queue.RequestedName.Length == 0 || !_queues.Contains(queue))
+                        return;
+                }
+                await queue.DeclareAsync(channel, cancellationToken).ConfigureAwait(false);
+                bool forgotten;
+                List<Binding> bindings;
+                lock (_lock)
+                {
+                    forgotten = !_queues.Contains(queue);
+                    bindings = _bindings.FindAll(b => b.Queue == queue);
+                }
+                if (forgotten)
+                {
+                    await channel
+                        .QueueDeleteAsync(
+                            queue.Name,
+                            ifUnused: true,
+                            cancellationToken: cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return;
+                }
+                foreach (Binding b in bindings)
+                    await BindAsync(channel, b, cancellationToken).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
 
     internal static Task BindAsync(
         AmqpChannel channel,
