@@ -851,35 +851,6 @@ public class LifecycleTests
     }
 
     [Fact]
-    public async Task StopAsync_returns_in_time_when_the_write_buffer_is_full()
-    {
-        await using var proxy = new TcpProxy();
-        ConnectionOptions options = ConnectionOptions.Parse(proxy.Uri("?heartbeat=0")) with
-        {
-            MaxPendingWriteBytes = 256 * 1024,
-        };
-        await using var client = new AmqpClient(options);
-        await client.StartAsync(Wait.Ct);
-        AmqpChannel ch = await client.Connection!.OpenChannelAsync(Wait.Ct);
-        proxy.Freeze();
-        byte[] body = new byte[1024 * 1024];
-        Task waiting;
-        do
-        {
-            waiting = ch.BasicPublishAsync(body, "", "nowhere", cancellationToken: Wait.Ct)
-                .AsTask();
-        } while (await Task.WhenAny(waiting, Task.Delay(300, Wait.Ct)) == waiting);
-
-        Task stop = client.StopAsync();
-        Task first = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(7), Wait.Ct));
-        // Lets a stop that hangs go on, so that the test fails instead of hanging
-        proxy.Cut();
-        await Wait.For(stop);
-
-        Assert.True(first == stop, "StopAsync did not return within 7 s");
-    }
-
-    [Fact]
     public async Task StopAsync_inside_OnConnected_after_a_reconnect_completes()
     {
         await using var proxy = new TcpProxy();

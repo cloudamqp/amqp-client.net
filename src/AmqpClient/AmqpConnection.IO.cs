@@ -267,7 +267,6 @@ public sealed partial class AmqpConnection
                 string text = reader.ReadShortString();
                 ushort classId = reader.ReadUInt16();
                 ushort methodId = reader.ReadUInt16();
-                _ = SendCloseOkAsync();
                 Shutdown(new ConnectionClosedException(code, text, classId, methodId), drain: true);
                 return false;
             case Method.ConnectionCloseOk:
@@ -286,24 +285,6 @@ public sealed partial class AmqpConnection
                 throw new AmqpProtocolException(
                     $"Unexpected method {Method.Name(method)} on channel 0"
                 );
-        }
-    }
-
-    private async Task SendCloseOkAsync()
-    {
-        try
-        {
-            await WriteAsync(
-                    0,
-                    static (output, _) =>
-                        FrameWriter.WriteMethod(output, 0, Method.ConnectionCloseOk),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
-        }
-        catch (AmqpException)
-        {
-            // Shutdown has started; the broker closes the socket after its close anyway.
         }
     }
 

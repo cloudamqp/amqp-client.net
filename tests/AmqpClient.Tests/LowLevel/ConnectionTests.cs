@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -191,6 +192,75 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Close_ok_is_sent_when_the_broker_closes_while_the_write_buffer_is_full()
+    {
+        byte[] closeOk = FakeBroker.MethodFrame(0, Method.ConnectionCloseOk, []);
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        byte[] body = new byte[1024 * 1024];
+        int published = 0;
+        Task publisher = Task.Run(
+            async () =>
+            {
+                while (true)
+                {
+                    await ch.BasicPublishAsync(body, "", "q", cancellationToken: Ct);
+                    Interlocked.Increment(ref published);
+                }
+            },
+            Ct
+        );
+        int seen;
+        do
+        {
+            seen = Volatile.Read(ref published);
+            await Task.Delay(200, Ct);
+        } while (Volatile.Read(ref published) != seen);
+
+        await broker.SendCloseAsync(Ct);
+
+        List<byte[]> frames = Frames(await broker.ReadToEndAsync(Ct));
+        Assert.Contains(frames, f => f.AsSpan().SequenceEqual(closeOk));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
+    }
+
+    [Fact]
+    public async Task Close_ok_is_the_last_frame_when_the_broker_closes_during_publishing()
+    {
+        byte[] closeOk = FakeBroker.MethodFrame(0, Method.ConnectionCloseOk, []);
+        for (int i = 0; i < 20; i++)
+        {
+            await using var broker = new FakeBroker();
+            await broker.ConnectAsync(Ct);
+            AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+            Task<byte[]> received = broker.ReadToEndAsync(Ct);
+            var publishing = Signal<bool>();
+            Task publisher = Task.Run(
+                async () =>
+                {
+                    while (true)
+                    {
+                        await ch.BasicPublishAsync("m"u8.ToArray(), "", "q", cancellationToken: Ct);
+                        publishing.TrySetResult(true);
+                    }
+                },
+                Ct
+            );
+            await Within(publishing.Task);
+
+            await broker.SendCloseAsync(Ct);
+
+            List<byte[]> frames = Frames(await Within(received));
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
+            Assert.Equal(
+                frames.Count - 1,
+                frames.FindIndex(f => f.AsSpan().SequenceEqual(closeOk))
+            );
+        }
+    }
+
+    [Fact]
     public async Task CloseAsync_returns_after_the_socket_closes_when_the_broker_closes_too()
     {
         await using var broker = new FakeBroker();
@@ -293,5 +363,18 @@ public class ConnectionTests : LowLevelTest
 
         Assert.False(conn.IsClosed);
         await TempQueueAsync(await conn.OpenChannelAsync(Ct));
+    }
+
+    /// <summary>Splits what the client sent into frames; a cut last frame is kept as it is.</summary>
+    private static List<byte[]> Frames(byte[] bytes)
+    {
+        var frames = new List<byte[]>();
+        for (int i = 0; i < bytes.Length; )
+        {
+            int end = i + 8 + BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(i + 3));
+            frames.Add(bytes[i..Math.Min(end, bytes.Length)]);
+            i = end;
+        }
+        return frames;
     }
 }
