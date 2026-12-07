@@ -145,6 +145,34 @@ public class ChannelClosedException : AmqpException
 
     /// <summary>Method ID of the method that caused the close, or 0.</summary>
     public ushort MethodId { get; }
+
+    /// <summary>
+    /// How many publishes were written and not confirmed when the channel closed, on the exception
+    /// that one of them gets. 0 on every other exception.
+    /// </summary>
+    internal int UnconfirmedPublishes { get; init; }
+}
+
+/// <summary>
+/// The publish channel of an <see cref="AmqpClient"/> closed after the message was sent and before
+/// the broker confirmed it. The broker may or may not have the message. The close can come from
+/// another publish on the same channel. <see cref="Exception.InnerException"/> has the reason.
+/// </summary>
+/// <remarks>
+/// Publish the message again if duplicates are acceptable, or if the consumer is idempotent.
+/// </remarks>
+public class PublishOutcomeUnknownException : ChannelClosedException
+{
+    /// <summary>Creates an exception.</summary>
+    public PublishOutcomeUnknownException() { }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public PublishOutcomeUnknownException(string message)
+        : base(message) { }
+
+    /// <summary>Creates an exception with a message and an inner exception.</summary>
+    public PublishOutcomeUnknownException(string message, Exception innerException)
+        : base(message, innerException) { }
 }
 
 /// <summary>The broker did not confirm a published message (basic.nack).</summary>

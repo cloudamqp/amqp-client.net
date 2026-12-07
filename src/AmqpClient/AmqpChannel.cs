@@ -708,7 +708,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             throw ClosedError(reason);
     }
 
-    internal static Exception ClosedError(Exception reason) =>
+    internal static Exception ClosedError(Exception reason, int unconfirmedPublishes = 0) =>
         reason switch
         {
             ChannelClosedException c when c.ReplyCode != 0 => new ChannelClosedException(
@@ -717,8 +717,14 @@ public sealed partial class AmqpChannel : IAsyncDisposable
                 c.ReplyText,
                 c.ClassId,
                 c.MethodId
-            ),
-            ChannelClosedException c => new ChannelClosedException(c.Message, c),
+            )
+            {
+                UnconfirmedPublishes = unconfirmedPublishes,
+            },
+            ChannelClosedException c => new ChannelClosedException(c.Message, c)
+            {
+                UnconfirmedPublishes = unconfirmedPublishes,
+            },
             _ => AmqpConnection.Closed(reason),
         };
 

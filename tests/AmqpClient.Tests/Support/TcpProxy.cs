@@ -7,7 +7,8 @@ namespace CloudAMQP.Amqp.Tests.Support;
 /// <summary>
 /// A TCP proxy in front of the broker, to simulate network failures: <see cref="Cut"/> drops every
 /// connection, <see cref="Down"/> refuses new ones, and <see cref="Freeze"/> stops forwarding while
-/// keeping sockets open (only heartbeats notice).
+/// keeping sockets open (only heartbeats notice). <see cref="FreezeReplies"/> stops only the
+/// broker's bytes.
 /// </summary>
 public sealed class TcpProxy : IAsyncDisposable
 {
@@ -17,6 +18,7 @@ public sealed class TcpProxy : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _acceptLoop;
     private volatile TaskCompletionSource _thawed = Thawed();
+    private volatile TaskCompletionSource _repliesThawed = Thawed();
     private int _accepted;
 
     private sealed record Pair(TcpClient Client, TcpClient Server);
@@ -61,8 +63,23 @@ public sealed class TcpProxy : IAsyncDisposable
             _thawed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    /// <summary>
+    /// Stops forwarding the broker's bytes. The client's bytes still reach the broker.
+    /// </summary>
+    public void FreezeReplies()
+    {
+        if (_repliesThawed.Task.IsCompleted)
+            _repliesThawed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+    }
+
     /// <summary>Forwards bytes again.</summary>
-    public void Unfreeze() => _thawed.TrySetResult();
+    public void Unfreeze()
+    {
+        _thawed.TrySetResult();
+        _repliesThawed.TrySetResult();
+    }
 
     private static TaskCompletionSource Thawed()
     {
@@ -109,11 +126,14 @@ public sealed class TcpProxy : IAsyncDisposable
         }
         var pair = new Pair(client, server);
         _pairs[pair] = 0;
-        await Task.WhenAny(PumpAsync(client, server), PumpAsync(server, client));
+        await Task.WhenAny(
+            PumpAsync(client, server, replies: false),
+            PumpAsync(server, client, replies: true)
+        );
         Close(pair);
     }
 
-    private async Task PumpAsync(TcpClient from, TcpClient to)
+    private async Task PumpAsync(TcpClient from, TcpClient to, bool replies)
     {
         byte[] buffer = new byte[65536];
         try
@@ -126,6 +146,8 @@ public sealed class TcpProxy : IAsyncDisposable
                 if (read == 0)
                     return;
                 await _thawed.Task.WaitAsync(_stop.Token);
+                if (replies)
+                    await _repliesThawed.Task.WaitAsync(_stop.Token);
                 await output.WriteAsync(buffer.AsMemory(0, read), _stop.Token);
             }
         }

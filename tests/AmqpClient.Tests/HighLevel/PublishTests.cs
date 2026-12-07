@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
 using System.Text;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -183,6 +186,239 @@ public class PublishTests
     }
 
     [Fact]
+    public async Task Publishes_in_flight_get_an_unknown_outcome_when_one_closes_the_channel()
+    {
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        var queue = await client.TempQueueAsync();
+        await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
+        string missing = Broker.Name("missing");
+
+        // Frozen, so that every publish is written before the broker closes the channel
+        proxy.Freeze();
+        Task[] before =
+        [
+            .. Enumerable
+                .Range(0, 3)
+                .Select(i => queue.PublishAsync($"before {i}", cancellationToken: Wait.Ct)),
+        ];
+        Task failing = client.PublishAsync("fails", missing, "", cancellationToken: Wait.Ct);
+        Task[] after =
+        [
+            .. Enumerable
+                .Range(0, 3)
+                .Select(i => queue.PublishAsync($"after {i}", cancellationToken: Wait.Ct)),
+        ];
+        proxy.Unfreeze();
+
+        foreach (Task publish in after.Append(failing))
+        {
+            var unknown = await Assert.ThrowsAsync<PublishOutcomeUnknownException>(() =>
+                Wait.For(publish)
+            );
+            Assert.Equal(0, unknown.ReplyCode);
+            var close = Assert.IsType<ChannelClosedException>(unknown.InnerException);
+            Assert.Equal(404, close.ReplyCode);
+            Assert.Contains(missing, close.ReplyText, StringComparison.Ordinal);
+        }
+        // The broker has these, and the client knows it only if the confirm came before the close
+        foreach (Task publish in before)
+        {
+            Exception? error = await Record.ExceptionAsync(() => Wait.For(publish));
+            if (error is not null)
+                Assert.IsType<PublishOutcomeUnknownException>(error);
+        }
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(queue.Name)).MessageCount == 4,
+            "the publishes before the failing one"
+        );
+        await queue.PublishAsync("next", cancellationToken: Wait.Ct);
+        Assert.Equal(5u, await queue.PurgeAsync(Wait.Ct));
+    }
+
+    /// <summary>
+    /// Headers that run a callback when the client reads them. A publish reads them after it has
+    /// taken the channel and before it writes the frames.
+    /// </summary>
+    private sealed class HookedHeaders(Action onRead)
+        : ReadOnlyDictionary<string, object?>(new Dictionary<string, object?>()),
+            IEnumerable<KeyValuePair<string, object?>>
+    {
+        IEnumerator<KeyValuePair<string, object?>> IEnumerable<
+            KeyValuePair<string, object?>
+        >.GetEnumerator()
+        {
+            onRead();
+            return GetEnumerator();
+        }
+    }
+
+    private static Task PublishToMissingExchange(AmqpClient client)
+    {
+        Task failing = client.PublishAsync(
+            "fails",
+            Broker.Name("missing"),
+            "",
+            cancellationToken: Wait.Ct
+        );
+        SpinWait.SpinUntil(() => failing.IsCompleted, Wait.Timeout);
+        return failing;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_publish_that_finds_the_channel_closed_is_sent_once_on_a_new_channel(
+        bool forget
+    )
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
+        Task? failing = null;
+        var props = new Properties
+        {
+            Headers = new HookedHeaders(() => failing ??= PublishToMissingExchange(client)),
+        };
+
+        await Wait.For(
+            Task.Run(
+                () =>
+                    forget
+                        ? queue.PublishAndForgetAsync("retried", props, Wait.Ct)
+                        : queue.PublishAsync("retried", props, Wait.Ct),
+                Wait.Ct
+            )
+        );
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => failing!);
+        Assert.Equal(404, error.ReplyCode);
+        Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
+        Assert.Equal(2u, await queue.PurgeAsync(Wait.Ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_publish_is_not_sent_when_the_channel_closes_before_each_of_3_tries(
+        bool forget
+    )
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
+        var failing = new List<Task>();
+        var props = new Properties
+        {
+            Headers = new HookedHeaders(() => failing.Add(PublishToMissingExchange(client))),
+        };
+
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            Wait.For(
+                Task.Run(
+                    () =>
+                        forget
+                            ? queue.PublishAndForgetAsync("not sent", props, Wait.Ct)
+                            : queue.PublishAsync("not sent", props, Wait.Ct),
+                    Wait.Ct
+                )
+            )
+        );
+
+        Assert.Equal(0, error.ReplyCode);
+        Assert.Contains("was not sent", error.Message, StringComparison.Ordinal);
+        Assert.Equal(404, Assert.IsType<ChannelClosedException>(error.InnerException).ReplyCode);
+        Assert.Equal(3, failing.Count);
+        foreach (Task publish in failing)
+            await Assert.ThrowsAsync<ChannelClosedException>(() => publish);
+        await queue.PublishAsync("next", cancellationToken: Wait.Ct);
+        Assert.Equal(2u, await queue.PurgeAsync(Wait.Ct));
+    }
+
+    [Fact]
+    public async Task Publishes_that_race_with_channel_closes_are_never_sent_twice()
+    {
+        const int Publishers = 8;
+        const int PerPublisher = 100;
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        string missing = Broker.Name("missing");
+        var confirmed = new ConcurrentBag<string>();
+        using var done = new CancellationTokenSource();
+
+        Task closing = Task.Run(
+            async () =>
+            {
+                while (!done.IsCancellationRequested)
+                    await Assert.ThrowsAnyAsync<ChannelClosedException>(() =>
+                        client.PublishAsync("fails", missing, "", cancellationToken: Wait.Ct)
+                    );
+            },
+            Wait.Ct
+        );
+        var publishers = Enumerable
+            .Range(0, Publishers)
+            .Select(publisher =>
+                Task.Run(
+                    async () =>
+                    {
+                        for (int i = 0; i < PerPublisher; i++)
+                        {
+                            string id = $"{publisher}-{i}";
+                            try
+                            {
+                                await queue.PublishAsync(id, cancellationToken: Wait.Ct);
+                                confirmed.Add(id);
+                            }
+                            catch (ChannelClosedException e)
+                            {
+                                // Never the 404 of the failing publish
+                                Assert.Equal(0, e.ReplyCode);
+                            }
+                        }
+                    },
+                    Wait.Ct
+                )
+            );
+        await Task.WhenAll(publishers).WaitAsync(TimeSpan.FromSeconds(30), Wait.Ct);
+        await done.CancelAsync();
+        await Wait.For(closing);
+
+        var copies = new Dictionary<string, int>();
+        while (await queue.GetAsync(noAck: true, Wait.Ct) is { } message)
+            copies[message.BodyString] = copies.GetValueOrDefault(message.BodyString) + 1;
+        Assert.All(copies.Values, count => Assert.Equal(1, count));
+        Assert.All(confirmed, id => Assert.True(copies.ContainsKey(id), id));
+    }
+
+    [Fact]
+    public async Task Concurrent_PublishAsync_calls_do_not_wait_for_the_confirms_of_each_other()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("overlap"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
+
+        proxy.FreezeReplies();
+        Task[] publishes =
+        [
+            .. Enumerable
+                .Range(0, 50)
+                .Select(i => queue.PublishAsync(i, cancellationToken: Wait.Ct)),
+        ];
+        await Wait.UntilAsync(
+            async () => (await direct.PassiveDeclareAsync(queue.Name)).MessageCount == 51,
+            "the broker to have every message"
+        );
+        Assert.All(publishes, publish => Assert.False(publish.IsCompleted));
+
+        proxy.Unfreeze();
+        await Wait.For(Task.WhenAll(publishes));
+    }
+
+    [Fact]
     public async Task WaitForConfirmsAsync_throws_when_unconfirmed_messages_are_lost()
     {
         await using var names = new Names();
@@ -199,10 +435,38 @@ public class PublishTests
         var queue = await client.TempQueueAsync();
         await queue.PublishAndForgetAsync("next", cancellationToken: Wait.Ct);
 
-        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+        await Assert.ThrowsAsync<PublishOutcomeUnknownException>(() =>
             client.WaitForConfirmsAsync(Wait.Ct)
         );
         Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitForConfirmsAsync_reports_an_unknown_outcome_when_a_publish_closed_the_channel(
+        bool waitFirst
+    )
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        var queue = await client.QueueAsync(names.Queue("forgotten"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
+
+        proxy.Freeze();
+        for (int i = 0; i < 5; i++)
+            await client.PublishAndForgetAsync(i, "", queue.Name, cancellationToken: Wait.Ct);
+        Task bad = client.PublishAsync("x", Broker.Name("missing"), "", cancellationToken: Wait.Ct);
+        Task<bool>? early = waitFirst ? client.WaitForConfirmsAsync(Wait.Ct) : null;
+        proxy.Unfreeze();
+        await Assert.ThrowsAnyAsync<ChannelClosedException>(() => Wait.For(bad));
+
+        var error = await Assert.ThrowsAsync<PublishOutcomeUnknownException>(() =>
+            Wait.For(early ?? client.WaitForConfirmsAsync(Wait.Ct))
+        );
+        Assert.Equal(0, error.ReplyCode);
+        Assert.Equal(404, Assert.IsType<ChannelClosedException>(error.InnerException).ReplyCode);
     }
 
     [Fact]
@@ -222,13 +486,13 @@ public class PublishTests
         );
         await queue.PublishAndForgetAsync("fits", cancellationToken: Wait.Ct);
         await queue.PublishAndForgetAsync("overflow", cancellationToken: Wait.Ct);
-        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+        await Assert.ThrowsAnyAsync<ChannelClosedException>(() =>
             Wait.For(
                 client.PublishAsync("lost", Broker.Name("missing"), "", cancellationToken: Wait.Ct)
             )
         );
 
-        await Assert.ThrowsAsync<ChannelClosedException>(() =>
+        await Assert.ThrowsAsync<PublishOutcomeUnknownException>(() =>
             client.WaitForConfirmsAsync(Wait.Ct)
         );
         Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));

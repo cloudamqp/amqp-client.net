@@ -235,6 +235,28 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
+    public async Task Close_tells_each_waiter_how_many_publishes_were_unconfirmed()
+    {
+        var (tracker, w) = WithWaiters(3);
+        tracker.Register(null);
+        tracker.Settle(1, multiple: false, ack: true);
+
+        tracker.Close(new ChannelClosedException(1, 404, "NOT_FOUND", 60, 40));
+
+        Assert.True(await w[0].Task);
+        foreach (ConfirmWaiter waiter in w[1..])
+        {
+            var error = await Assert.ThrowsAsync<ChannelClosedException>(async () =>
+                await waiter.Task
+            );
+            Assert.Equal(404, error.ReplyCode);
+            Assert.Equal(3, error.UnconfirmedPublishes);
+        }
+        var late = Assert.Throws<ChannelClosedException>(() => tracker.Register(null));
+        Assert.Equal(0, late.UnconfirmedPublishes);
+    }
+
+    [Fact]
     public async Task Close_fails_waiters_and_barriers_and_later_calls_throw()
     {
         var (tracker, w) = WithWaiters(2);
