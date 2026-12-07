@@ -1016,72 +1016,167 @@ public class RecoveryTests
         Assert.False(subscription.IsStopped);
     }
 
-    [Fact]
-    public async Task A_queue_that_is_deleted_during_the_declare_of_a_retry_is_deleted_again()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_delete_waits_for_the_declare_of_a_retry(bool retryFirst)
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
         await using var client = await Clients.StartAsync(proxy.Uri());
         await using var direct = await Clients.StartAsync();
         var queue = await client.QueueAsync(names.Queue("deleted"), cancellationToken: Wait.Ct);
+        await queue.BindAsync("amq.fanout", cancellationToken: Wait.Ct);
         AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
-
-        proxy.Freeze();
-        Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
+        // The broker lost the queue, so a declare of the retry brings it back
         await direct.DeleteQueueAsync(queue.Name, cancellationToken: Wait.Ct);
-        client.Topology.RemoveQueue(queue.Name);
-        proxy.Unfreeze();
-        await Wait.For(restore);
 
+        // The first of the two holds the lock while its call waits in the proxy
+        proxy.Freeze();
+        Func<Task> retry = () => client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
+        Func<Task> delete = () => queue.DeleteAsync(cancellationToken: Wait.Ct);
+        Task first = (retryFirst ? retry : delete)();
+        Task second = (retryFirst ? delete : retry)();
+        proxy.Unfreeze();
+        await Wait.For(first);
+        await Wait.For(second);
+
+        Assert.Null(await Mgmt.QueueAsync(queue.Name));
+        // The next attempt
+        await client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
         Assert.Null(await Mgmt.QueueAsync(queue.Name));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_binding_that_is_removed_during_the_declare_of_a_retry_is_not_restored(
+        bool retryFirst
+    )
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(proxy.Uri());
+        var queue = await client.QueueAsync(names.Queue("unbound"), cancellationToken: Wait.Ct);
+        await queue.BindAsync("amq.fanout", cancellationToken: Wait.Ct);
+        AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
+
+        // The first of the two holds the lock while its call waits in the proxy
+        proxy.Freeze();
+        Func<Task> retry = () => client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
+        Func<Task> unbind = () => queue.UnbindAsync("amq.fanout", cancellationToken: Wait.Ct);
+        Task first = (retryFirst ? retry : unbind)();
+        Task second = (retryFirst ? unbind : retry)();
+        proxy.Unfreeze();
+        await Wait.For(first);
+        await Wait.For(second);
+
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.fanout"
+        );
+        // The next attempt
+        await client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
+        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
+            Source(b) == "amq.fanout"
+        );
+    }
+
     [Fact]
-    public async Task A_queue_that_is_replaced_during_the_declare_of_a_retry_is_kept()
+    public async Task A_queue_that_is_deleted_while_its_subscription_retries_stays_deleted()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int connects = 0;
+        int refused = 0;
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            Quick with
+            {
+                MaxRetries = null,
+                Logger = new LogHook("SubscriptionResumeRefused", () =>
+                    Interlocked.Increment(ref refused)
+                ),
+                OnConnected = _ =>
+                {
+                    Interlocked.Increment(ref connects);
+                    return Task.CompletedTask;
+                },
+            }
+        );
+        await using var direct = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("retried"), cancellationToken: Wait.Ct);
+        await queue.BindAsync("amq.fanout", cancellationToken: Wait.Ct);
+        var exclusive = new SubscribeOptions { Exclusive = true };
+        var subscription = await queue.SubscribeAsync(_ => Task.CompletedTask, exclusive, Wait.Ct);
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await Wait.UntilAsync(
+            async () => (await direct.PassiveDeclareAsync(queue.Name)).ConsumerCount == 0,
+            "the broker to drop the consumer"
+        );
+        await direct.SubscribeAsync(queue.Name, _ => Task.CompletedTask, exclusive, Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => Volatile.Read(ref connects) == 2, "a reconnect");
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= 2, "a refused retry");
+        // Each attempt declares and binds the queue again
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+        int before = Volatile.Read(ref refused);
+        await Wait.UntilAsync(() => Volatile.Read(ref refused) >= before + 3, "3 more attempts");
+
+        Assert.Null(await Mgmt.QueueAsync(queue.Name));
+        Assert.False(subscription.IsStopped);
+        await Wait.For(subscription.CancelAsync());
+    }
+
+    [Fact]
+    public async Task A_retry_that_waits_for_a_client_call_ends_when_its_subscription_stops()
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
         await using var client = await Clients.StartAsync(proxy.Uri());
         await using var direct = await Clients.StartAsync();
-        var queue = await client.QueueAsync(names.Queue("replaced"), cancellationToken: Wait.Ct);
+        var queue = await client.QueueAsync(names.Queue("waiting"), cancellationToken: Wait.Ct);
+        var other = await client.QueueAsync(names.Queue("purged"), cancellationToken: Wait.Ct);
         AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
+        // The broker lost the queue, so a declare of the retry brings it back
+        await direct.DeleteQueueAsync(queue.Name, cancellationToken: Wait.Ct);
+        // Stands in for the stop token of the subscription
+        using var stop = new CancellationTokenSource();
 
         proxy.Freeze();
-        Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
-        await direct.DeleteQueueAsync(queue.Name, cancellationToken: Wait.Ct);
-        client.Topology.RemoveQueue(queue.Name);
-        await direct.QueueAsync(queue.Name, cancellationToken: Wait.Ct);
-        client.Topology.AddOrGet(new AmqpQueue(client, queue.Name, new QueueOptions()));
+        Task<uint> call = other.PurgeAsync(Wait.Ct);
+        Task restore = client.Topology.RestoreQueueAsync(queue, channel, stop.Token);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(restore));
         proxy.Unfreeze();
-        await Wait.For(restore);
+        await Wait.For(call);
 
-        Assert.NotNull(await Mgmt.QueueAsync(queue.Name));
+        // A declare that is cancelled after it was sent closes its channel
+        Assert.False(channel.IsClosed);
+        Assert.Null(await Mgmt.QueueAsync(queue.Name));
     }
 
     [Fact]
-    public async Task A_binding_that_is_removed_during_the_declare_of_a_retry_is_not_restored()
+    public async Task A_retry_on_a_lost_connection_does_not_hold_up_the_client_calls()
     {
         await using var names = new Names();
         await using var proxy = new TcpProxy();
-        await using var client = await Clients.StartAsync(proxy.Uri());
-        await using var direct = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
-        AmqpChannel other = await direct.OpenChannelAsync(Wait.Ct);
-        var queue = await client.QueueAsync(names.Queue("unbound"), cancellationToken: Wait.Ct);
-        await queue.BindAsync("amq.fanout", cancellationToken: Wait.Ct);
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        var queue = await client.QueueAsync(names.Queue("lost"), cancellationToken: Wait.Ct);
         AmqpChannel channel = await client.Connection!.OpenChannelAsync(Wait.Ct);
 
         proxy.Freeze();
         Task restore = client.Topology.RestoreQueueAsync(queue, channel, Wait.Ct);
-        await other.QueueUnbindAsync(queue.Name, "amq.fanout", cancellationToken: Wait.Ct);
-        client.Topology.Remove(
-            new Topology.Binding(false, queue, queue.Name, "amq.fanout", "", null)
-        );
+        proxy.Cut();
+        // Before the reconnect, which the frozen proxy holds
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(restore));
+        Assert.Equal(1, connects());
+        Task<uint> call = queue.PurgeAsync(Wait.Ct);
         proxy.Unfreeze();
-        await Wait.For(restore);
 
-        Assert.DoesNotContain(await Mgmt.QueueBindingsAsync(queue.Name), b =>
-            Source(b) == "amq.fanout"
-        );
+        Assert.Equal(0u, await Wait.For(call));
     }
 
     [Fact]
