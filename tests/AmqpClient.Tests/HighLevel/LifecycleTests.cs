@@ -447,7 +447,7 @@ public class LifecycleTests
             },
             cancellationToken: Wait.Ct
         );
-        await queue.PublishAsync("stop", cancellationToken: Wait.Ct);
+        await queue.PublishAndForgetAsync("stop", cancellationToken: Wait.Ct);
 
         await Wait.For(stopped.Task);
         Assert.False(client.IsConnected);
