@@ -2338,26 +2338,6 @@ public class RecoveryTests
         );
     }
 
-    private sealed class LogHook(string eventName, Action hook) : ILogger
-    {
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            if (eventId.Name == eventName)
-                hook();
-        }
-    }
-
     /// <summary>
     /// Makes the broker close <paramref name="channel"/> with a 404, as a stand-in for any channel
     /// error such as a consumer timeout.

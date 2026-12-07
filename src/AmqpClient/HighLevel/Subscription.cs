@@ -426,6 +426,7 @@ public sealed class Subscription : IAsyncDisposable
         }
         finally
         {
+            _client.Topology.Finished(this);
             if (error is null)
                 _completion.TrySetResult();
             else

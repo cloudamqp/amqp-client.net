@@ -80,6 +80,23 @@ public class ClientTopologyTests
     }
 
     [Fact]
+    public async Task A_removed_subscription_is_unfinished_until_it_has_finished()
+    {
+        await using var client = new AmqpClient("amqp://localhost");
+        var topology = new Topology(client);
+        var queue = new AmqpQueue(client, "q", new QueueOptions());
+        Subscription removed = Subscribe(topology, queue);
+        Subscription recorded = Subscribe(topology, queue);
+
+        topology.Remove(removed);
+        Assert.Equal([recorded], topology.Subscriptions());
+        Assert.Equal([removed, recorded], topology.Unfinished());
+
+        topology.Finished(removed);
+        Assert.Equal([recorded], topology.Unfinished());
+    }
+
+    [Fact]
     public async Task A_starting_subscription_keeps_an_auto_delete_queue_until_it_is_removed()
     {
         await using var client = new AmqpClient("amqp://localhost");

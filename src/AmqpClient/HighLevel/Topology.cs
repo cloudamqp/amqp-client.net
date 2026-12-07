@@ -20,6 +20,9 @@ internal sealed class Topology(AmqpClient client)
     private readonly List<Binding> _bindings = [];
     private readonly List<Subscription> _subscriptions = [];
 
+    // Every added subscription until it has finished, also after it left _subscriptions
+    private readonly List<Subscription> _unfinished = [];
+
     // Queues with a subscription that is starting, one entry for each, and those of them that lost
     // their last subscription in the meantime
     private readonly List<AmqpQueue> _starting = [];
@@ -162,6 +165,7 @@ internal sealed class Topology(AmqpClient client)
             _starting.Remove(subscription.Queue);
             _orphaned.Remove(subscription.Queue);
             _subscriptions.Add(subscription);
+            _unfinished.Add(subscription);
         }
     }
 
@@ -230,6 +234,23 @@ internal sealed class Topology(AmqpClient client)
     {
         lock (_lock)
             return [.. _subscriptions];
+    }
+
+    /// <summary>
+    /// The subscriptions that have not finished: the recorded ones, and those that were removed
+    /// and still wait for their running handlers.
+    /// </summary>
+    public Subscription[] Unfinished()
+    {
+        lock (_lock)
+            return [.. _unfinished];
+    }
+
+    /// <summary>Forgets a removed subscription whose handlers have returned.</summary>
+    public void Finished(Subscription subscription)
+    {
+        lock (_lock)
+            _unfinished.Remove(subscription);
     }
 
     /// <summary>
