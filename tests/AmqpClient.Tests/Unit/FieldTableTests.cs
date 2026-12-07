@@ -246,6 +246,45 @@ public class FieldTableTests
     }
 
     [Fact]
+    public void A_copy_encodes_like_the_original_and_does_not_change_with_it()
+    {
+        byte[] bytes = [1, 2];
+        byte[] memory = [3, 4];
+        var list = new List<object?>
+        {
+            "a",
+            new Dictionary<string, object?> { ["n"] = 1 },
+        };
+        var inner = new Dictionary<string, object?> { ["bytes"] = bytes, ["list"] = list };
+        IDictionary<string, object?> plain = new System.Dynamic.ExpandoObject();
+        plain["decimal"] = 1.5m;
+        var table = new Dictionary<string, object?>
+        {
+            ["inner"] = inner,
+            ["memory"] = new ReadOnlyMemory<byte>(memory),
+            ["plain"] = plain,
+            ["ints"] = new[] { 1, 2 },
+            ["string"] = "text",
+            ["null"] = null,
+            ["time"] = DateTimeOffset.FromUnixTimeSeconds(1704067200),
+        };
+        byte[] encoded = Encode(table);
+
+        Dictionary<string, object?>? copy = FieldTable.Copy(table);
+        bytes[0] = 9;
+        memory[0] = 9;
+        list.Add("b");
+        ((Dictionary<string, object?>)list[1]!)["n"] = 2;
+        inner["more"] = true;
+        plain["decimal"] = 2.5m;
+        table.Remove("string");
+
+        Assert.Equal(encoded, Encode(copy));
+        Assert.NotEqual(encoded, Encode(table));
+        Assert.Null(FieldTable.Copy(null));
+    }
+
+    [Fact]
     public void Int_boundaries_keep_their_width()
     {
         Assert.Equal("00000007016B49" + "7FFFFFFF", Hex(int.MaxValue));

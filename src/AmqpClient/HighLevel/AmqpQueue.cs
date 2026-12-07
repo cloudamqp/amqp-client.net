@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
@@ -26,7 +27,7 @@ public sealed class AmqpQueue
         _durable = options.Durable ?? !serverNamed;
         _exclusive = options.Exclusive ?? serverNamed;
         AutoDelete = options.AutoDelete ?? serverNamed;
-        _arguments = options.Arguments;
+        _arguments = FieldTable.Copy(options.Arguments);
     }
 
     /// <summary>The client this queue belongs to.</summary>

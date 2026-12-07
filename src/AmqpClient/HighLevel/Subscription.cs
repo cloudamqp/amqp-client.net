@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
@@ -35,7 +36,7 @@ public sealed class Subscription : IAsyncDisposable
         _client = client;
         Queue = queue;
         _handler = handler;
-        _options = options;
+        _options = options with { Arguments = FieldTable.Copy(options.Arguments) };
     }
 
     /// <summary>The queue consumed from.</summary>

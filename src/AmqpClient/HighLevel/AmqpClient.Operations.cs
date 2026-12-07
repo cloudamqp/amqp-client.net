@@ -343,12 +343,20 @@ public sealed partial class AmqpClient
         CancellationToken cancellationToken
     )
     {
+        var binding = new Topology.Binding(false, queue, queue.Name, exchange, key, arguments);
         await WithOpsChannelAsync(
-                ch => ch.QueueUnbindAsync(queue.Name, exchange, key, arguments, cancellationToken),
+                ch =>
+                    ch.QueueUnbindAsync(
+                        queue.Name,
+                        exchange,
+                        key,
+                        binding.Arguments,
+                        cancellationToken
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.Remove(new Topology.Binding(false, queue, queue.Name, exchange, key, arguments));
+        Topology.Remove(binding);
     }
 
     /// <summary>
@@ -416,21 +424,20 @@ public sealed partial class AmqpClient
         CancellationToken cancellationToken = default
     )
     {
+        var binding = new Topology.Binding(true, null, destination, source, bindingKey, arguments);
         await WithOpsChannelAsync(
                 ch =>
                     ch.ExchangeUnbindAsync(
                         destination,
                         source,
                         bindingKey,
-                        arguments,
+                        binding.Arguments,
                         cancellationToken
                     ),
                 cancellationToken
             )
             .ConfigureAwait(false);
-        Topology.Remove(
-            new Topology.Binding(true, null, destination, source, bindingKey, arguments)
-        );
+        Topology.Remove(binding);
     }
 
     /// <summary>Removes all ready messages from a queue. Returns how many were removed.</summary>

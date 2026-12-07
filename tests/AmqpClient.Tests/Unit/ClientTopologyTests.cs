@@ -48,6 +48,21 @@ public class ClientTopologyTests
     }
 
     [Fact]
+    public void A_binding_keeps_the_argument_values_it_was_created_with()
+    {
+        var kinds = new List<object?> { "a" };
+        var arguments = new Dictionary<string, object?> { ["kinds"] = kinds };
+        var binding = new Topology.Binding(false, null, "q", "x", "", arguments);
+
+        kinds.Add("b");
+        arguments["more"] = 1;
+
+        var same = new Dictionary<string, object?> { ["kinds"] = new List<object?> { "a" } };
+        Assert.True(binding.SameAs(new Topology.Binding(false, null, "q", "x", "", same)));
+        Assert.False(binding.SameAs(new Topology.Binding(false, null, "q", "x", "", arguments)));
+    }
+
+    [Fact]
     public async Task Removing_the_last_subscription_forgets_an_auto_delete_queue()
     {
         await using var client = new AmqpClient("amqp://localhost");

@@ -277,6 +277,19 @@ internal static class FieldTable
         return values.ToArray();
     }
 
+    /// <summary>
+    /// A copy that does not change with the original: the table as it is sent, read back. Throws
+    /// if a value cannot be encoded.
+    /// </summary>
+    public static Dictionary<string, object?>? Copy(IReadOnlyDictionary<string, object?>? table)
+    {
+        if (table is null)
+            return null;
+        byte[] encoded = new byte[Size(table)];
+        Write(encoded, table);
+        return Read(encoded.AsSpan(4));
+    }
+
     private static IReadOnlyDictionary<string, object?> AsReadOnly(
         IDictionary<string, object?> table
     ) => table as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>(table);
