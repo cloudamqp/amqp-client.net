@@ -352,7 +352,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private readonly SemaphoreSlim _updateSecretLock = new(1, 1);
 
     /// <summary>
-    /// Closes the connection gracefully. Waits for the broker's close-ok, at most 5 seconds.
+    /// Closes the connection gracefully. Sends connection.close and waits for the broker's
+    /// close-ok, at most 5 seconds in total, also when the write buffer is full; then closes the
+    /// socket.
     /// </summary>
     public async Task CloseAsync(string reason = "", ushort code = 200)
     {
@@ -363,23 +365,32 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 .ConfigureAwait(false);
             return;
         }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
             if (!_blocked)
             {
-                await WriteCloseAsync(reason, code).ConfigureAwait(false);
-                await _closeOk.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                await WriteCloseAsync(reason, code, timeout.Token).ConfigureAwait(false);
+                await _closeOk.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
             }
         }
-        catch (Exception e) when (e is AmqpException or TimeoutException or IOException)
+        catch (Exception e) when (e is AmqpException or OperationCanceledException or IOException)
         {
             // The connection is going away either way; close the socket below.
         }
         Shutdown(null);
         await Task.WhenAll(_readLoop, _writeLoop, _heartbeatLoop).ConfigureAwait(false);
+        // When the broker closed first, the socket closes after the write loop has drained
+        await _completion
+            .Task.ContinueWith(static _ => { }, TaskScheduler.Default)
+            .ConfigureAwait(false);
     }
 
-    private ValueTask WriteCloseAsync(string reason, ushort code)
+    private ValueTask WriteCloseAsync(
+        string reason,
+        ushort code,
+        CancellationToken cancellationToken
+    )
     {
         int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
         return WriteAsync(
@@ -394,7 +405,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 w.WriteUInt32(0);
                 FrameWriter.Finish(output, s.size);
             },
-            CancellationToken.None
+            cancellationToken
         );
     }
 
@@ -407,9 +418,11 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     /// <summary>
     /// The one shutdown path. Marks the connection closed, fails every channel and stops the loops.
-    /// A null reason means the client closed the connection.
+    /// A null reason means the client closed the connection. With <paramref name="drain"/> the
+    /// write loop first sends what is buffered and then close-ok is sent, all within 1 second,
+    /// before the socket closes.
     /// </summary>
-    internal void Shutdown(Exception? reason)
+    internal void Shutdown(Exception? reason, bool drain = false)
     {
         Exception closed = reason
             ?? new ConnectionClosedException("Connection closed by the client");
@@ -422,9 +435,35 @@ public sealed partial class AmqpConnection : IAsyncDisposable
             channel?.OnConnectionClosed(closed);
         _closeOk.TrySetResult();
         _updateSecretOk?.TrySetException(closed);
-        _shutdown.Cancel();
         _outgoing.Writer.CancelPendingFlush();
         _outgoing.Reader.CancelPendingRead();
+        if (drain)
+            _ = SendCloseOkAndCloseAsync(reason!);
+        else
+            CloseSocket(reason);
+    }
+
+    private static readonly byte[] CloseOkFrame = [1, 0, 0, 0, 0, 0, 4, 0, 10, 0, 51, 0xCE];
+
+    private async Task SendCloseOkAndCloseAsync(Exception reason)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        try
+        {
+            await _writeLoop.WaitAsync(limit.Token).ConfigureAwait(false);
+            await _stream.WriteAsync(CloseOkFrame, limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception e)
+            when (e is OperationCanceledException or IOException or ObjectDisposedException) { }
+        finally
+        {
+            CloseSocket(reason);
+        }
+    }
+
+    private void CloseSocket(Exception? reason)
+    {
+        _shutdown.Cancel();
         try
         {
             _socket.Shutdown(SocketShutdown.Both);
