@@ -218,6 +218,222 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task StopAsync_waits_for_a_subscription_that_is_being_cancelled()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("stop-cancel"), cancellationToken: Wait.Ct);
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task cancel = subscription.CancelAsync();
+        Task stop = client.StopAsync();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(stop.IsCompleted);
+        Assert.True(client.IsConnected);
+        release.SetResult();
+        await Wait.For(stop);
+        await Wait.For(cancel);
+
+        await using var check = await Clients.StartAsync();
+        await Wait.UntilAsync(
+            async () => await Mgmt.UnackedAsync(queue.Name) == 0,
+            "the broker to settle or requeue the message"
+        );
+        Assert.Null(await check.GetAsync(queue.Name, noAck: true, Wait.Ct));
+    }
+
+    [Fact]
+    public async Task StopAsync_waits_for_a_subscription_that_the_broker_cancelled()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(
+            names.Queue("stop-broker-cancel"),
+            cancellationToken: Wait.Ct
+        );
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        // The second worker sees the cancel while the first one runs the handler
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            new SubscribeOptions { Workers = 2 },
+            Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+        await Mgmt.DeleteQueueAsync(queue.Name);
+        await Wait.UntilAsync(() => subscription.IsStopped, "the broker to cancel the consumer");
+
+        Task stop = client.StopAsync();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(stop.IsCompleted);
+        Assert.True(client.IsConnected);
+        release.SetResult();
+        await Wait.For(stop);
+
+        await Assert.ThrowsAsync<ConsumerCancelledException>(() => subscription.Completion);
+    }
+
+    [Fact]
+    public async Task StopTimeout_also_limits_the_wait_for_a_subscription_that_is_being_cancelled()
+    {
+        int timedOut = 0;
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                StopTimeout = TimeSpan.FromMilliseconds(100),
+                Logger = new LogHook("StopTimedOut", () => Interlocked.Increment(ref timedOut)),
+            }
+        );
+        var queue = await client.TempQueueAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+
+        Task cancel = subscription.CancelAsync();
+        await Wait.For(client.StopAsync());
+
+        Assert.Equal(1, Volatile.Read(ref timedOut));
+        Assert.False(client.IsConnected);
+        Assert.False(cancel.IsCompleted);
+        release.SetResult();
+        await Wait.For(cancel);
+    }
+
+    [Fact]
+    public async Task StopAsync_inside_a_handler_waits_for_the_other_subscriptions_being_cancelled()
+    {
+        await using var client = await Clients.StartAsync();
+        var running = new[] { Wait.Signal(), Wait.Signal() };
+        var release = new[] { Wait.Signal(), Wait.Signal() };
+        var stopped = Wait.Signal();
+        var cancels = new Task[2];
+        for (int i = 0; i < 2; i++)
+        {
+            int index = i;
+            var queue = await client.TempQueueAsync();
+            var subscription = await queue.SubscribeAsync(
+                async _ =>
+                {
+                    running[index].TrySetResult();
+                    await release[index].Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                    if (index == 0)
+                    {
+                        await client.StopAsync();
+                        stopped.TrySetResult();
+                    }
+                },
+                cancellationToken: Wait.Ct
+            );
+            await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+            await Wait.For(running[index].Task);
+            cancels[index] = subscription.CancelAsync();
+        }
+
+        release[0].SetResult();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(stopped.Task.IsCompleted);
+        Assert.True(client.IsConnected);
+        release[1].SetResult();
+        await Wait.For(stopped.Task);
+
+        Assert.False(client.IsConnected);
+        await Wait.For(Task.WhenAll(cancels));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task StopAsync_waits_for_every_subscription_that_has_not_finished(int last)
+    {
+        await using var client = await Clients.StartAsync();
+        var running = new TaskCompletionSource[4];
+        var release = new TaskCompletionSource[4];
+        var subscriptions = new Subscription[4];
+        for (int i = 0; i < 4; i++)
+        {
+            int index = i;
+            running[i] = Wait.Signal();
+            release[i] = Wait.Signal();
+            var queue = await client.TempQueueAsync();
+            subscriptions[i] = await queue.SubscribeAsync(
+                async _ =>
+                {
+                    running[index].TrySetResult();
+                    await release[index].Task.WaitAsync(Wait.Timeout, Wait.Ct);
+                },
+                cancellationToken: Wait.Ct
+            );
+            await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+            await Wait.For(running[i].Task);
+        }
+        // 0 and 1 stay recorded, 2 and 3 are being cancelled when the stop starts
+        Task[] cancels = [subscriptions[2].CancelAsync(), subscriptions[3].CancelAsync()];
+
+        Task stop = client.StopAsync();
+        for (int i = 0; i < 4; i++)
+        {
+            if (i != last)
+                release[i].SetResult();
+        }
+        await Wait.For(
+            Task.WhenAll(subscriptions.Where((_, i) => i != last).Select(s => s.Completion))
+        );
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(stop.IsCompleted);
+        Assert.True(client.IsConnected);
+        release[last].SetResult();
+        await Wait.For(stop);
+
+        Assert.All(subscriptions, s => Assert.True(s.Completion.IsCompletedSuccessfully));
+        await Wait.For(Task.WhenAll(cancels));
+    }
+
+    [Fact]
+    public async Task A_subscription_that_has_finished_is_not_kept()
+    {
+        await using var names = new Names();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(names.Queue("finished"), cancellationToken: Wait.Ct);
+        var cancelled = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+        await Wait.For(cancelled.CancelAsync());
+        var kept = await queue.SubscribeAsync(_ => Task.CompletedTask, cancellationToken: Wait.Ct);
+        Assert.Equal([kept], client.Topology.Unfinished());
+
+        await Mgmt.DeleteQueueAsync(queue.Name);
+        await Assert.ThrowsAsync<ConsumerCancelledException>(() => Wait.For(kept.Completion));
+
+        Assert.Empty(client.Topology.Unfinished());
+    }
+
+    [Fact]
     public async Task StopAsync_inside_a_handler_completes()
     {
         await using var client = await Clients.StartAsync();

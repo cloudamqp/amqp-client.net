@@ -1599,6 +1599,36 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task StopAsync_after_giving_up_waits_for_a_running_handler()
+    {
+        await using var proxy = new TcpProxy();
+        var (client, _) = await ProxiedClientAsync(proxy, new ClientOptions { MaxRetries = 1 });
+        await using var __ = client;
+        var queue = await client.TempQueueAsync();
+        var running = Wait.Signal();
+        var release = Wait.Signal();
+        var subscription = await queue.SubscribeAsync(
+            async _ =>
+            {
+                running.TrySetResult();
+                await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
+            },
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("work", cancellationToken: Wait.Ct);
+        await Wait.For(running.Task);
+        proxy.Down = true;
+        proxy.Cut();
+        await Wait.UntilAsync(() => subscription.IsStopped, "the client to give up");
+
+        Task stop = client.StopAsync();
+        await Task.Delay(100, Wait.Ct);
+        Assert.False(stop.IsCompleted);
+        release.SetResult();
+        await Wait.For(stop);
+    }
+
+    [Fact]
     public async Task The_client_gives_up_after_MaxRetries_and_calls_OnFailed()
     {
         await using var proxy = new TcpProxy();
@@ -2336,26 +2366,6 @@ public class RecoveryTests
                 await client.RpcCallAsync(queue, 2, Wait.Timeout, cancellationToken: Wait.Ct)
             ).Parse<int>()
         );
-    }
-
-    private sealed class LogHook(string eventName, Action hook) : ILogger
-    {
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            if (eventId.Name == eventName)
-                hook();
-        }
     }
 
     /// <summary>

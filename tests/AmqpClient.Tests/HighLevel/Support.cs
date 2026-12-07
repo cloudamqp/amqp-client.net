@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -242,5 +243,26 @@ internal sealed class HookTransform(
         if (decode is not null)
             await decode(cancellationToken);
         return body;
+    }
+}
+
+/// <summary>Runs a callback for each log message with the event name.</summary>
+internal sealed class LogHook(string eventName, Action hook) : ILogger
+{
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter
+    )
+    {
+        if (eventId.Name == eventName)
+            hook();
     }
 }

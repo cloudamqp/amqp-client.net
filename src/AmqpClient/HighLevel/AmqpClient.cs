@@ -112,9 +112,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     /// <summary>
     /// Cancels the subscriptions and waits up to <see cref="ClientOptions.StopTimeout"/> for their
-    /// running handlers, so that the handlers can ack. Then closes the connection and stops
-    /// reconnecting. Pending operations fail, and so does a subscribe from the first call on. Every
-    /// caller waits for the same stop.
+    /// running handlers, so that the handlers can ack. That includes the handlers of a subscription
+    /// that is already stopping, for example after <see cref="Subscription.CancelAsync"/> or a
+    /// cancel by the broker. Then closes the connection and stops reconnecting. Pending operations
+    /// fail, and so does a subscribe from the first call on. Every caller waits for the same stop.
     /// </summary>
     /// <remarks>
     /// A subscription handler that starts the stop is not waited for, and neither are the other
@@ -142,7 +143,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     {
         try
         {
-            await Task.WhenAll(Array.ConvertAll(Topology.Subscriptions(), s => s.CancelAsync()))
+            await Task.WhenAll(Array.ConvertAll(Topology.Unfinished(), s => s.CancelAsync()))
                 .WaitAsync(_options.StopTimeout)
                 .ConfigureAwait(false);
         }
