@@ -116,12 +116,14 @@ public abstract class LowLevelTest : IAsyncDisposable
             },
             Ct
         );
-        int seen;
+        int finishedBefore;
+        int startedBefore;
         do
         {
-            seen = Volatile.Read(ref finished);
+            finishedBefore = Volatile.Read(ref finished);
+            startedBefore = Volatile.Read(ref started);
             await Task.Delay(200, Ct);
-        } while (Volatile.Read(ref finished) != seen || Volatile.Read(ref started) == seen);
+        } while (startedBefore == finishedBefore || Volatile.Read(ref finished) != finishedBefore);
         return publisher;
     }
 
