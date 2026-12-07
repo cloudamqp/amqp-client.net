@@ -54,17 +54,21 @@ public sealed record ConnectionOptions
     /// <summary>Custom certificate validation. Overrides <see cref="VerifyPeer"/>.</summary>
     public RemoteCertificateValidationCallback? CertificateValidation { get; init; }
 
-    /// <summary>Time limit for TCP connect, TLS and the AMQP handshake.</summary>
+    /// <summary>
+    /// Time limit for TCP connect, TLS and the AMQP handshake. Must be positive and at most about
+    /// 49.7 days.
+    /// </summary>
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// TCP keepalive idle time, probe interval and probe count. Null turns keepalive off.
+    /// TCP keepalive idle time, probe interval and probe count. Null turns keepalive off. Idle
+    /// time and interval are 1 to 32767 seconds, the count is 1 to 127.
     /// </summary>
     public (int Idle, int Interval, int Count)? Keepalive { get; init; } = (60, 10, 3);
 
     /// <summary>
     /// Bytes of written but unsent frames before publishers wait. Limits memory when the broker or
-    /// the network is slower than the application.
+    /// the network is slower than the application. Must be positive.
     /// </summary>
     public int MaxPendingWriteBytes { get; init; } = 4 * 1024 * 1024;
 
@@ -155,6 +159,7 @@ public sealed record ConnectionOptions
     private static double ParseSeconds(string key, string value) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double result)
         && result > 0
+        && result <= TimeSpan.MaxValue.TotalSeconds
             ? result
             : throw new ArgumentException(
                 $"Invalid value '{value}' for URI parameter {key}, expected positive seconds"
@@ -191,6 +196,27 @@ public sealed record ConnectionOptions
                 nameof(Heartbeat),
                 Heartbeat,
                 "Must be 0 to 65535"
+            );
+        if (
+            Keepalive is var (idle, interval, count)
+            && (idle is < 1 or > 32767 || interval is < 1 or > 32767 || count is < 1 or > 127)
+        )
+            throw new ArgumentOutOfRangeException(
+                nameof(Keepalive),
+                Keepalive,
+                "Idle and interval must be 1 to 32767 seconds, count 1 to 127"
+            );
+        if (ConnectTimeout <= TimeSpan.Zero || ConnectTimeout.TotalMilliseconds > uint.MaxValue - 1)
+            throw new ArgumentOutOfRangeException(
+                nameof(ConnectTimeout),
+                ConnectTimeout,
+                "Must be positive and not longer than about 49.7 days"
+            );
+        if (MaxPendingWriteBytes < 1)
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxPendingWriteBytes),
+                MaxPendingWriteBytes,
+                "Must be positive"
             );
     }
 
