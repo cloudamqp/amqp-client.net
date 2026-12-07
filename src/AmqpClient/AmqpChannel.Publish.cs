@@ -226,7 +226,8 @@ public sealed partial class AmqpChannel
     /// <summary>
     /// Sends a synchronous method and waits for its reply. One call at a time per channel. If the
     /// caller cancels after the request is sent, the channel is closed, because a late reply would
-    /// otherwise be taken as the reply to the next call.
+    /// otherwise be taken as the reply to the next call. A cancel that comes after the reply
+    /// returns the result, because the broker has done the call.
     /// </summary>
     private async Task<object?> CallAsync<TState>(
         uint method,
@@ -266,8 +267,10 @@ public sealed partial class AmqpChannel
                 .ConfigureAwait(false);
             return await pending.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (pending.Sent && !pending.Result.Task.IsCompleted)
+        catch (OperationCanceledException) when (pending.Sent)
         {
+            if (pending.Result.Task.IsCompletedSuccessfully)
+                return pending.Result.Task.Result;
             Abort($"Call {Method.Name(method)} was cancelled while waiting for its reply");
             throw;
         }

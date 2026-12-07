@@ -1,0 +1,91 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using CloudAMQP.Amqp.Protocol;
+
+namespace CloudAMQP.Amqp.Tests.Support;
+
+/// <summary>
+/// A hand-written broker for 1 connection. It does the handshake; after that it sends only what
+/// the test tells it to, and the test reads what the client sends.
+/// </summary>
+internal sealed class FakeBroker : IAsyncDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private TcpClient? _peer;
+    private AmqpConnection? _connection;
+
+    public FakeBroker() => _listener.Start();
+
+    public sealed record Frame(byte Type, ushort Channel, byte[] Payload)
+    {
+        public uint Method => Type == 1 ? BinaryPrimitives.ReadUInt32BigEndian(Payload) : 0;
+    }
+
+    public static byte[] U16(int value) => [(byte)(value >> 8), (byte)value];
+
+    public static byte[] U32(uint value) =>
+        [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
+
+    public async Task<AmqpConnection> ConnectAsync(CancellationToken ct)
+    {
+        Task handshake = HandshakeAsync(ct);
+        _connection = await AmqpConnection.ConnectAsync(
+            $"amqp://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/",
+            ct
+        );
+        await handshake;
+        return _connection;
+    }
+
+    private async Task HandshakeAsync(CancellationToken ct)
+    {
+        _peer = await _listener.AcceptTcpClientAsync(ct);
+        await _peer.GetStream().ReadExactlyAsync(new byte[8], ct);
+        byte[] plain = [.. U32(5), .. "PLAIN"u8];
+        byte[] locale = [.. U32(5), .. "en_US"u8];
+        await SendAsync(0, Method.ConnectionStart, [0, 9, .. U32(0), .. plain, .. locale], ct);
+        await ReadAsync(ct); // start-ok
+        await SendAsync(0, Method.ConnectionTune, [.. U16(2047), .. U32(131_072), .. U16(0)], ct);
+        await ReadAsync(ct); // tune-ok
+        await ReadAsync(ct); // open
+        await SendAsync(0, Method.ConnectionOpenOk, [0], ct);
+    }
+
+    public async Task<AmqpChannel> OpenChannelAsync(CancellationToken ct)
+    {
+        Task<AmqpChannel> open = _connection!.OpenChannelAsync(ct);
+        Frame request = await ReadAsync(ct);
+        await SendAsync(request.Channel, Method.ChannelOpenOk, U32(0), ct);
+        return await open;
+    }
+
+    public async Task<Frame> ReadAsync(CancellationToken ct)
+    {
+        NetworkStream stream = _peer!.GetStream();
+        byte[] header = new byte[7];
+        await stream.ReadExactlyAsync(header, ct);
+        byte[] payload = new byte[BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(3)) + 1];
+        await stream.ReadExactlyAsync(payload, ct);
+        return new Frame(
+            header[0],
+            BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1)),
+            payload[..^1]
+        );
+    }
+
+    public async Task SendAsync(ushort channel, uint method, byte[] args, CancellationToken ct)
+    {
+        byte[] payload = [.. U32(method), .. args];
+        byte[] frame = [1, .. U16(channel), .. U32((uint)payload.Length), .. payload, 0xCE];
+        await _peer!.GetStream().WriteAsync(frame, ct);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _peer?.Dispose();
+        _listener.Dispose();
+        if (_connection is not null)
+            await _connection.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+}

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.LowLevel;
@@ -243,6 +245,88 @@ public class ConnectionTests : LowLevelTest
             Exception? error = await Record.ExceptionAsync(() => call.WaitAsync(Timeout, Ct));
             Assert.True(error is null or ConnectionClosedException, error?.ToString());
         }
+    }
+
+    [Fact]
+    public async Task The_reply_to_a_cancelled_UpdateSecretAsync_does_not_complete_the_next_call()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task first = conn.UpdateSecretAsync("one", "test", cts.Token);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+        Task second = conn.UpdateSecretAsync("two", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        // The broker's reply to the first call. It has not answered the second one.
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Task.WhenAny(second, Task.Delay(300, Ct));
+        Assert.False(second.IsCompleted, "The second call returned on the reply to the first one");
+
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Within(second);
+        Task third = conn.UpdateSecretAsync("three", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Within(third);
+        Assert.False(conn.IsClosed);
+    }
+
+    [Fact]
+    public async Task UpdateSecretAsync_after_a_cancelled_call_fails_when_the_connection_closes()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task first = conn.UpdateSecretAsync("one", "test", cts.Token);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Task second = conn.UpdateSecretAsync("two", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+
+        // No reply to either call
+        byte[] close =
+        [
+            .. FakeBroker.U16(320),
+            .. RawPublisher.ShortString("gone"),
+            .. FakeBroker.U16(0),
+            .. FakeBroker.U16(0),
+        ];
+        await broker.SendAsync(0, Method.ConnectionClose, close, Ct);
+
+        var closed = await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(second));
+        Assert.Equal(320, closed.ReplyCode);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Within(conn.UpdateSecretAsync("three", "test", Ct))
+        );
+    }
+
+    [Fact]
+    public async Task A_cancel_right_after_update_secret_ok_returns()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task call = conn.UpdateSecretAsync("s", "test", cts.Token);
+            Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+            // The read loop's work for the reply, done here so that the cancel is right behind it
+            conn.HandleConnectionMethod(FakeBroker.U32(Method.ConnectionUpdateSecretOk));
+#pragma warning disable CA1849 // CancelAsync would give the reply time to reach the caller
+            cts.Cancel();
+#pragma warning restore CA1849
+
+            await Within(call);
+        }
+        Task next = conn.UpdateSecretAsync("s", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Ct);
+        await Within(next);
     }
 
     [Fact]
