@@ -26,6 +26,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     private PendingRpc? _rpc;
     private ConfirmTracker? _confirms;
     private Exception? _closeReason;
+    private int _queuedEvents;
 
     internal AmqpChannel(AmqpConnection connection, ushort id)
     {
@@ -56,12 +57,15 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     internal Exception? LostConfirmsError => _confirms?.LostError;
 
     /// <summary>
-    /// Raised for mandatory messages the broker could not route. Runs on the thread pool.
+    /// Raised for mandatory messages the broker could not route. Runs on the connection's event
+    /// loop, in order with the other events of the connection. A confirm that the broker sends
+    /// after the return completes after the handler has returned.
     /// </summary>
     public event Action<ReturnedMessage>? MessageReturned;
 
     /// <summary>
-    /// Raised once when the channel closes, with the reason. Runs on the thread pool.
+    /// Raised once when the channel closes, with the reason. Runs on the connection's event loop,
+    /// after the events that came before the close.
     /// </summary>
     public event Action<AmqpChannel, Exception>? Closed;
 

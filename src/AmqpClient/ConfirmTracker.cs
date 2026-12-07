@@ -17,6 +17,8 @@ internal sealed class ConfirmTracker
     private readonly Dictionary<ulong, ConfirmWaiter?> _pending = [];
     private readonly List<Barrier> _barriers = [];
     private readonly List<ulong> _nacked = [];
+    private readonly Dictionary<ulong, (string Exchange, string RoutingKey)> _mandatory = [];
+    private readonly Dictionary<ulong, PublishReturnedException> _returned = [];
     private readonly ConcurrentQueue<ConfirmWaiter> _pool = new();
     private ulong _nextSeq = 1;
     private ulong _lowestUnconfirmed = 1;
@@ -55,9 +57,13 @@ internal sealed class ConfirmTracker
 
     /// <summary>
     /// Assigns the next sequence number. Call under the connection write lock, right before
-    /// committing the frames.
+    /// committing the frames. Give the exchange and routing key of a mandatory publish, so that
+    /// <see cref="Return"/> can find it.
     /// </summary>
-    public ulong Register(ConfirmWaiter? waiter)
+    public ulong Register(
+        ConfirmWaiter? waiter,
+        (string Exchange, string RoutingKey)? mandatory = null
+    )
     {
         lock (_lock)
         {
@@ -65,7 +71,40 @@ internal sealed class ConfirmTracker
                 throw AmqpChannel.ClosedError(_closed);
             ulong seq = _nextSeq++;
             _pending[seq] = waiter;
+            if (mandatory is { } publish)
+                _mandatory[seq] = publish;
             return seq;
+        }
+    }
+
+    /// <summary>
+    /// Handles basic.return. The broker sends it before the confirm of the same publish, with the
+    /// exchange and routing key of that publish, so it belongs to an unconfirmed mandatory publish
+    /// with both. If exactly 1 such publish is not matched to an earlier return yet, its waiter
+    /// gets a <see cref="PublishReturnedException"/> on the ack. Else the publish is not known.
+    /// </summary>
+    public void Return(ushort replyCode, string replyText, string exchange, string routingKey)
+    {
+        lock (_lock)
+        {
+            ulong match = 0;
+            foreach ((ulong seq, (string Exchange, string RoutingKey) publish) in _mandatory)
+            {
+                if (publish.Exchange != exchange || publish.RoutingKey != routingKey)
+                    continue;
+                if (match != 0)
+                    return;
+                match = seq;
+            }
+            if (match == 0)
+                return;
+            _mandatory.Remove(match);
+            _returned[match] = new PublishReturnedException(
+                replyCode,
+                replyText,
+                exchange,
+                routingKey
+            );
         }
     }
 
@@ -104,7 +143,10 @@ internal sealed class ConfirmTracker
     {
         if (!_pending.Remove(seq, out ConfirmWaiter? waiter))
             return;
-        if (waiter is not null)
+        _mandatory.Remove(seq);
+        if (_returned.Remove(seq, out PublishReturnedException? returned) && ack)
+            waiter?.SetException(returned);
+        else if (waiter is not null)
             waiter.SetResult(ack);
         else if (!ack)
             _nacked.Add(seq);
@@ -171,6 +213,8 @@ internal sealed class ConfirmTracker
                 barrier.Waiter.SetException(AmqpChannel.ClosedError(reason));
             _pending.Clear();
             _barriers.Clear();
+            _mandatory.Clear();
+            _returned.Clear();
         }
     }
 }

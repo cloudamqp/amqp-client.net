@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Collections.Concurrent;
+using System.Text;
 using CloudAMQP.Amqp.Tests.Support;
 using CloudAMQP.Amqp.Tests.Unit;
 using Xunit;
@@ -219,26 +221,159 @@ public class PublishTests : LowLevelTest
     }
 
     [Fact]
-    public async Task Mandatory_confirmed_publish_is_returned_and_then_acked()
+    public async Task Mandatory_confirmed_publish_that_is_returned_throws_PublishReturnedException()
     {
         AmqpChannel ch = await OpenChannelAsync();
         var returned = Signal<ReturnedMessage>();
         ch.MessageReturned += r => returned.TrySetResult(r);
+        string key = Broker.Name("nowhere");
 
-        await ch.BasicPublishConfirmAsync(
-                "lost"u8.ToArray(),
-                "amq.direct",
-                Broker.Name("nowhere"),
-                new Properties { MessageId = "m-2" },
-                mandatory: true,
-                cancellationToken: Ct
+        var e = await Assert.ThrowsAsync<PublishReturnedException>(() =>
+            ch.BasicPublishConfirmAsync(
+                    "lost"u8.ToArray(),
+                    "amq.direct",
+                    key,
+                    new Properties { MessageId = "m-2" },
+                    mandatory: true,
+                    cancellationToken: Ct
+                )
+                .AsTask()
+                .WaitAsync(Timeout, Ct)
+        );
+
+        Assert.Equal(312, e.ReplyCode);
+        Assert.Equal("NO_ROUTE", e.ReplyText);
+        Assert.Equal("amq.direct", e.Exchange);
+        Assert.Equal(key, e.RoutingKey);
+        Assert.True(returned.Task.IsCompleted, "The handler had not run when the call returned");
+        Assert.Equal("m-2", (await returned.Task).Properties.MessageId);
+        Assert.Equal(0, ch.UnconfirmedCount);
+    }
+
+    [Fact]
+    public async Task The_confirm_does_not_return_before_the_MessageReturned_handler_is_done()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        using var confirmed = new ManualResetEventSlim();
+        TaskCompletionSource<bool> overtaken = Signal<bool>();
+        ch.MessageReturned += _ =>
+            overtaken.TrySetResult(confirmed.Wait(TimeSpan.FromMilliseconds(200), Ct));
+
+        await Assert.ThrowsAsync<PublishReturnedException>(() =>
+            ch.BasicPublishConfirmAsync(
+                    "m"u8.ToArray(),
+                    "",
+                    Broker.Name("nowhere"),
+                    mandatory: true,
+                    cancellationToken: Ct
+                )
+                .AsTask()
+        );
+        confirmed.Set();
+
+        Assert.False(
+            await Within(overtaken.Task),
+            "BasicPublishConfirmAsync returned while the MessageReturned handler of the same "
+                + "publish was still running"
+        );
+    }
+
+    [Fact]
+    public async Task WaitForConfirmsAsync_does_not_return_before_the_MessageReturned_handler_is_done()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        await ch.ConfirmSelectAsync(Ct);
+        using var confirmed = new ManualResetEventSlim();
+        TaskCompletionSource<bool> overtaken = Signal<bool>();
+        ch.MessageReturned += _ =>
+            overtaken.TrySetResult(confirmed.Wait(TimeSpan.FromMilliseconds(200), Ct));
+
+        await ch.BasicPublishAsync(
+            "m"u8.ToArray(),
+            "",
+            Broker.Name("nowhere"),
+            mandatory: true,
+            cancellationToken: Ct
+        );
+        Assert.True(await ch.WaitForConfirmsAsync(Ct));
+        confirmed.Set();
+
+        Assert.False(
+            await Within(overtaken.Task),
+            "WaitForConfirmsAsync returned while the MessageReturned handler was still running"
+        );
+    }
+
+    [Fact]
+    public async Task Of_mandatory_publishes_in_flight_only_returned_ones_fail_after_their_handler()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        string shared = Broker.Name("nowhere");
+        await ch.ConfirmSelectAsync(Ct);
+        var handled = new ConcurrentDictionary<string, bool>();
+        ch.MessageReturned += r =>
+        {
+            Thread.Sleep(10);
+            handled[r.BodyString] = true;
+        };
+
+        // Routable, unroutable with a routing key of its own, or unroutable with a routing key
+        // that other publishes in flight have too, so the client cannot tell which one returned
+        var publishes = Enumerable
+            .Range(0, 60)
+            .Select(i =>
+                (
+                    Body: $"{i}",
+                    Key: (i % 3) switch
+                    {
+                        0 => queue,
+                        1 => $"{shared}-{i}",
+                        _ => shared,
+                    }
+                )
             )
-            .AsTask()
-            .WaitAsync(Timeout, Ct);
+            .ToList();
+        var outcomes = await Within(
+            Task.WhenAll(
+                publishes.Select(async p =>
+                {
+                    Exception? error = null;
+                    try
+                    {
+                        await ch.BasicPublishConfirmAsync(
+                            Encoding.UTF8.GetBytes(p.Body),
+                            "",
+                            p.Key,
+                            mandatory: true,
+                            cancellationToken: Ct
+                        );
+                    }
+                    catch (PublishReturnedException e)
+                    {
+                        error = e;
+                    }
+                    return (p.Key, Error: error, Handled: handled.ContainsKey(p.Body));
+                })
+            )
+        );
 
-        ReturnedMessage r = await Within(returned.Task);
-        Assert.Equal(312, r.ReplyCode);
-        Assert.Equal("m-2", r.Properties.MessageId);
+        foreach (var (key, error, wasHandled) in outcomes)
+        {
+            if (key == queue)
+            {
+                Assert.Null(error);
+            }
+            else
+            {
+                Assert.True(wasHandled, $"The call for {key} returned before its handler ran");
+                if (key != shared)
+                    Assert.Equal(key, Assert.IsType<PublishReturnedException>(error).RoutingKey);
+                else if (error is not null)
+                    Assert.Equal(shared, ((PublishReturnedException)error).RoutingKey);
+            }
+        }
+        Assert.Equal(20u, await MessageCountAsync(ch, queue));
     }
 
     [Fact]

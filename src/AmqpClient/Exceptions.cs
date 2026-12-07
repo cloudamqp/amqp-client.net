@@ -192,6 +192,55 @@ public class PublishNackedException : AmqpException
 }
 
 /// <summary>
+/// The broker returned a mandatory message (basic.return), for example with 312 (NO_ROUTE) because
+/// no queue is bound for its routing key, and then confirmed it.
+/// </summary>
+public class PublishReturnedException : AmqpException
+{
+    /// <summary>Creates an exception.</summary>
+    public PublishReturnedException()
+        : base("The broker returned the message") { }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public PublishReturnedException(string message)
+        : base(message) { }
+
+    /// <summary>Creates an exception with a message and an inner exception.</summary>
+    public PublishReturnedException(string message, Exception innerException)
+        : base(message, innerException) { }
+
+    /// <summary>Creates an exception from a basic.return.</summary>
+    public PublishReturnedException(
+        ushort replyCode,
+        string replyText,
+        string exchange,
+        string routingKey
+    )
+        : base(
+            $"The broker returned the message to exchange '{exchange}', routing key "
+                + $"'{routingKey}': ({replyCode}) {replyText}"
+        )
+    {
+        ReplyCode = replyCode;
+        ReplyText = replyText;
+        Exchange = exchange;
+        RoutingKey = routingKey;
+    }
+
+    /// <summary>Reply code, for example 312 (NO_ROUTE).</summary>
+    public ushort ReplyCode { get; }
+
+    /// <summary>Reply text, for example NO_ROUTE.</summary>
+    public string ReplyText { get; } = "";
+
+    /// <summary>Exchange the message was published to.</summary>
+    public string Exchange { get; } = "";
+
+    /// <summary>Routing key the message was published with.</summary>
+    public string RoutingKey { get; } = "";
+}
+
+/// <summary>
 /// The properties of a message could not be decoded, or its body could not be decoded, decrypted
 /// or deserialized.
 /// </summary>

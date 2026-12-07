@@ -336,6 +336,50 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
+    public async Task A_return_fails_the_only_unconfirmed_mandatory_publish_with_its_key()
+    {
+        var (tracker, w) = WithWaiters(1);
+        var mandatory = new ConfirmWaiter(tracker);
+        tracker.Register(mandatory, ("amq.direct", "a"));
+        var other = new ConfirmWaiter(tracker);
+        tracker.Register(other, ("amq.direct", "b"));
+
+        tracker.Return(312, "NO_ROUTE", "amq.direct", "a");
+        tracker.Settle(3, multiple: true, ack: true);
+
+        Assert.True(await w[0].Task);
+        var e = await Assert.ThrowsAsync<PublishReturnedException>(async () =>
+            await mandatory.Task
+        );
+        Assert.Equal(
+            (312, "NO_ROUTE", "amq.direct", "a"),
+            (e.ReplyCode, e.ReplyText, e.Exchange, e.RoutingKey)
+        );
+        Assert.True(await other.Task);
+    }
+
+    [Fact]
+    public async Task A_return_that_2_unconfirmed_publishes_can_match_fails_neither()
+    {
+        var tracker = new ConfirmTracker();
+        var first = new ConfirmWaiter(tracker);
+        tracker.Register(first, ("", "q"));
+        var second = new ConfirmWaiter(tracker);
+        tracker.Register(second, ("", "q"));
+
+        tracker.Return(312, "NO_ROUTE", "", "q");
+        tracker.Settle(2, multiple: true, ack: true);
+        var third = new ConfirmWaiter(tracker);
+        tracker.Register(third, ("", "q"));
+        tracker.Return(312, "NO_ROUTE", "", "q");
+        tracker.Settle(3, multiple: false, ack: true);
+
+        Assert.True(await first.Task);
+        Assert.True(await second.Task);
+        await Assert.ThrowsAsync<PublishReturnedException>(async () => await third.Task);
+    }
+
+    [Fact]
     public async Task A_multiple_ack_past_the_last_publish_settles_what_is_pending()
     {
         var (tracker, w) = WithWaiters(2);

@@ -7,6 +7,7 @@ using System.IO.Pipelines;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using CloudAMQP.Amqp.Protocol;
 
@@ -39,6 +40,10 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private Task _readLoop = Task.CompletedTask;
     private Task _writeLoop = Task.CompletedTask;
     private Task _heartbeatLoop = Task.CompletedTask;
+    private Task _eventLoop = Task.CompletedTask;
+    private readonly Channel<Action> _events = Channel.CreateUnbounded<Action>(
+        new UnboundedChannelOptions { SingleReader = true }
+    );
     private long _lastReadTicks;
     private long _lastWriteTicks;
     private volatile bool _blocked;
@@ -97,12 +102,23 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     public Task Completion => _completion.Task;
 
     /// <summary>
-    /// Raised when the broker blocks publishing. The argument is the reason. Runs on the thread
-    /// pool.
+    /// Raised when the broker blocks publishing. The argument is the reason. Runs on the event
+    /// loop of the connection.
     /// </summary>
+    /// <remarks>
+    /// The event loop runs the handlers of <see cref="Blocked"/>, <see cref="Unblocked"/>,
+    /// <see cref="AmqpChannel.MessageReturned"/> and <see cref="AmqpChannel.Closed"/> one at a
+    /// time, in the order the broker sent the frames, on the thread pool. A handler that blocks
+    /// holds up the later events of this connection, and the confirms that come after a return.
+    /// An exception from a handler is written to <see cref="Trace"/> and does not stop later
+    /// events. The loop ends after the connection is closed and the queued events have run.
+    /// </remarks>
     public event Action<string>? Blocked;
 
-    /// <summary>Raised when the broker unblocks publishing. Runs on the thread pool.</summary>
+    /// <summary>
+    /// Raised when the broker unblocks publishing. Runs on the event loop of the connection, after
+    /// the <see cref="Blocked"/> handlers have returned.
+    /// </summary>
     public event Action? Unblocked;
 
     /// <summary>
@@ -217,6 +233,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         _lastWriteTicks = Environment.TickCount64;
         _readLoop = Task.Run(ReadLoopAsync);
         _writeLoop = Task.Run(WriteLoopAsync);
+        _eventLoop = Task.Run(EventLoopAsync);
         if (Heartbeat > 0)
             _heartbeatLoop = Task.Run(HeartbeatLoopAsync);
     }
@@ -402,6 +419,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
             channels = _channels;
         foreach (AmqpChannel? channel in channels)
             channel?.OnConnectionClosed(closed);
+        _events.Writer.TryComplete();
         _closeOk.TrySetResult();
         _updateSecretOk?.TrySetException(closed);
         _shutdown.Cancel();
@@ -449,7 +467,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         _blocked = true;
         Action<string>? handler = Blocked;
         if (handler is not null)
-            ThreadPool.QueueUserWorkItem(static s => s.handler(s.reason), (handler, reason), false);
+            QueueEvent(() => handler(reason));
     }
 
     private void RaiseUnblocked()
@@ -457,7 +475,40 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         _blocked = false;
         Action? handler = Unblocked;
         if (handler is not null)
-            ThreadPool.QueueUserWorkItem(static h => h(), handler, false);
+            QueueEvent(handler);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="run"/> on the event loop, after the events queued before it. Once the
+    /// connection is closed and the loop takes no more events, runs it on the thread pool.
+    /// </summary>
+    internal void QueueEvent(Action run)
+    {
+        if (!_events.Writer.TryWrite(run))
+            ThreadPool.QueueUserWorkItem(RunEvent, run, false);
+    }
+
+    /// <summary>Completes when the event loop has run every queued event, after the close.</summary>
+    internal Task EventLoop => _eventLoop;
+
+    private async Task EventLoopAsync()
+    {
+        await foreach (Action run in _events.Reader.ReadAllAsync().ConfigureAwait(false))
+            RunEvent(run);
+    }
+
+    private static void RunEvent(Action run)
+    {
+        try
+        {
+            run();
+        }
+#pragma warning disable CA1031 // A handler's exception must not stop the events after it
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            Trace.WriteLine($"amqp: event handler failed: {e}");
+        }
     }
 
     internal static ReadOnlySpan<byte> ProtocolHeader => "AMQP\0\0\x09\x01"u8;

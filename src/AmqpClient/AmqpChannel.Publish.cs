@@ -51,10 +51,25 @@ public sealed partial class AmqpChannel
     /// Concurrent calls on the same channel are fine and are confirmed independently.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A cancel can come after the frames are buffered, or while the client waits for the confirm.
     /// Then the cancel stops only the wait, and the broker still gets the message.
+    /// </para>
+    /// <para>
+    /// The call returns after the <see cref="MessageReturned"/> handlers of every return that the
+    /// broker sent on this channel before the confirm have run. A basic.return does not say which
+    /// publish it belongs to. The client knows it when exactly 1 unconfirmed mandatory publish on
+    /// the channel has the exchange and routing key of the return, and then this call throws
+    /// <see cref="PublishReturnedException"/>. If several had them when the return arrived, the
+    /// returned one completes normally, and only the <see cref="MessageReturned"/> handler tells
+    /// about the return.
+    /// </para>
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker nacked the message.</exception>
+    /// <exception cref="PublishReturnedException">
+    /// The broker returned the mandatory message, for example because no queue is bound for its
+    /// routing key.
+    /// </exception>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask BasicPublishConfirmAsync(
         ReadOnlyMemory<byte> body,
@@ -149,7 +164,10 @@ public sealed partial class AmqpChannel
                     s.Properties,
                     s.PropsSize
                 );
-                s.Channel._confirms?.Register(s.Waiter);
+                s.Channel._confirms?.Register(
+                    s.Waiter,
+                    s.Mandatory ? (s.Exchange, s.RoutingKey) : null
+                );
                 output.Advance(methodSize + headerSize);
                 FrameWriter.WriteBody(
                     output,
