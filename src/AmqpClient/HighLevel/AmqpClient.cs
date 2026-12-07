@@ -223,7 +223,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
             _session = session;
             _ready.TrySetResult(session);
         }
-        Log.Connected(_logger, _connectionOptions);
+        Log.Connected(_logger, _connectionOptions.ToString());
         await RunOnConnectedAsync(session).ConfigureAwait(false);
         return session;
     }
