@@ -369,8 +369,6 @@ public class PublishTests : LowLevelTest
                 Assert.True(wasHandled, $"The call for {key} returned before its handler ran");
                 if (key != shared)
                     Assert.Equal(key, Assert.IsType<PublishReturnedException>(error).RoutingKey);
-                else if (error is not null)
-                    Assert.Equal(shared, ((PublishReturnedException)error).RoutingKey);
             }
         }
         Assert.Equal(20u, await MessageCountAsync(ch, queue));

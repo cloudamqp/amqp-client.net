@@ -239,7 +239,7 @@ A basic.return does not say which publish it belongs to. It has the exchange and
 
 1 event loop for each connection runs the handlers of `AmqpConnection.Blocked` and `Unblocked`, and of `AmqpChannel.MessageReturned` and `Closed`. It runs them one at a time, in the order the broker sent the frames, on the thread pool. Thus `Unblocked` runs after the `Blocked` handler has returned, and `Closed` runs after the events that came before the close. The loop ends after the connection is closed and the queued events have run.
 
-A handler that blocks holds up the later events of the connection, and the confirms that come after a return on its channel. Do not wait in a handler for a confirm or another event of the same connection. If a handler throws an exception, the client writes it to `System.Diagnostics.Trace` and runs the next events. Catch exceptions in your event handlers.
+A handler that blocks holds up the later events of the connection, and the confirms on every channel that has a return queued behind it. A `MessageReturned` handler that waits for a confirm on its own channel waits forever. Do not wait in a handler for a confirm or another event of the same connection. If a handler throws an exception, the client writes it to `System.Diagnostics.Trace` and runs the next events. The exception is visible only with a `TraceListener` configured, so catch exceptions in your event handlers.
 
 ## Connection URI
 
