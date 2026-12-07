@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Diagnostics;
+using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -156,6 +158,101 @@ public class FailureTests : LowLevelTest
 
         Assert.False(ch.IsClosed);
         await TempQueueAsync(ch);
+    }
+
+    [Fact]
+    public async Task A_cancel_right_after_the_reply_returns_the_result_and_keeps_the_channel()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        // Queue q with 7 messages and 0 consumers
+        byte[] declareOk =
+        [
+            .. FakeBroker.U32(Method.QueueDeclareOk),
+            1,
+            (byte)'q',
+            .. FakeBroker.U32(7),
+            .. FakeBroker.U32(0),
+        ];
+
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task<QueueDeclareResult> call = ch.QueueDeclareAsync("q", cancellationToken: cts.Token);
+            Assert.Equal(Method.QueueDeclare, (await broker.ReadAsync(Ct)).Method);
+            // The read loop's work for the reply, done here so that the cancel is right behind it
+            ch.HandleMethod(declareOk);
+#pragma warning disable CA1849 // CancelAsync would give the reply time to reach the caller
+            cts.Cancel();
+#pragma warning restore CA1849
+
+            Assert.Equal(new QueueDeclareResult("q", 7, 0), await Within(call));
+            Assert.False(ch.IsClosed);
+        }
+    }
+
+    [Fact]
+    public async Task A_cancel_right_after_get_ok_returns_the_message_to_ack()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+
+        for (uint tag = 1; tag <= 100; tag++)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task<Message?> get = ch.BasicGetAsync("q", cancellationToken: cts.Token);
+            Assert.Equal(Method.BasicGet, (await broker.ReadAsync(Ct)).Method);
+            // The read loop's work for the reply, done here so that the cancel is right behind it:
+            // get-ok from exchange "" with routing key q, then 1 body byte without properties
+            ch.HandleMethod([
+                .. FakeBroker.U32(Method.BasicGetOk),
+                .. FakeBroker.U32(0),
+                .. FakeBroker.U32(tag),
+                0,
+                0,
+                1,
+                (byte)'q',
+                .. FakeBroker.U32(0),
+            ]);
+            ch.HandleHeader([0, 60, 0, 0, .. FakeBroker.U32(0), .. FakeBroker.U32(1), 0, 0]);
+            ch.HandleBody(new ReadOnlySequence<byte>("m"u8.ToArray()));
+#pragma warning disable CA1849 // CancelAsync would give the reply time to reach the caller
+            cts.Cancel();
+#pragma warning restore CA1849
+
+            Message msg = (await Within(get))!;
+            Assert.Equal(tag, msg.DeliveryTag);
+            await msg.AckAsync(Ct);
+            Assert.Equal(Method.BasicAck, (await broker.ReadAsync(Ct)).Method);
+        }
+    }
+
+    [Fact]
+    public async Task A_cancel_right_after_open_ok_returns_the_open_channel()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        var ids = new HashSet<ushort>();
+
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task<AmqpChannel> open = conn.OpenChannelAsync(cts.Token);
+            ushort id = (await broker.ReadAsync(Ct)).Channel;
+            AmqpChannel opening = conn.GetChannel(id)!;
+            // The read loop's work for the reply, done here so that the cancel is right behind it
+            opening.HandleMethod([.. FakeBroker.U32(Method.ChannelOpenOk), 0, 0, 0, 0]);
+#pragma warning disable CA1849 // CancelAsync would give the reply time to reach the caller
+            cts.Cancel();
+#pragma warning restore CA1849
+
+            Assert.Same(opening, await Within(open));
+            Assert.False(opening.IsClosed);
+            // The broker has this channel open, so its ID must not be given out again
+            Assert.True(ids.Add(id), $"Channel ID {id} was given out twice");
+        }
     }
 
     [Fact]

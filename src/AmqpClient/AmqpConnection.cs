@@ -276,7 +276,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         }
     }
 
-    private AmqpChannel? GetChannel(ushort id)
+    internal AmqpChannel? GetChannel(ushort id)
     {
         AmqpChannel?[] channels = Volatile.Read(ref _channels);
         return id < channels.Length ? channels[id] : null;
@@ -308,9 +308,11 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        _updateSecretOk = new TaskCompletionSource(
+        var ok = new TaskCompletionSource(
+            _updateSecretsSent + 1,
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        _updateSecretOk = ok;
         int size =
             WireWriter.LongStringSize(secret) + WireWriter.ShortStringSize(reason, nameof(reason));
         if (FrameMax > 0 && size + 4 + FrameType.Overhead > FrameMax)
@@ -319,7 +321,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 nameof(secret)
             );
         await WriteAsync(
-                (secret, reason, size),
+                (connection: this, secret, reason, size),
                 static (output, s) =>
                 {
                     var w = new WireWriter(
@@ -328,14 +330,23 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                     w.WriteLongString(s.secret);
                     w.WriteShortString(s.reason);
                     FrameWriter.Finish(output, s.size);
+                    s.connection._updateSecretsSent++;
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        await _updateSecretOk.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ok.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ok.Task.IsCompletedSuccessfully) { }
     }
 
+    // Its AsyncState is the number of the request it waits for. The read loop counts the replies
+    // and skips those to earlier requests, whose callers cancelled.
     private TaskCompletionSource? _updateSecretOk;
+    private long _updateSecretsSent;
+    private long _updateSecretOksRead;
 
     // One update-secret at a time: the broker's reply carries nothing to match it to a request
     private readonly SemaphoreSlim _updateSecretLock = new(1, 1);

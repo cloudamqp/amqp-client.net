@@ -256,7 +256,7 @@ public sealed partial class AmqpConnection
         }
     }
 
-    private bool HandleConnectionMethod(ReadOnlySpan<byte> payload)
+    internal bool HandleConnectionMethod(ReadOnlySpan<byte> payload)
     {
         var reader = new WireReader(payload);
         uint method = reader.ReadUInt32();
@@ -280,7 +280,9 @@ public sealed partial class AmqpConnection
                 RaiseUnblocked();
                 return true;
             case Method.ConnectionUpdateSecretOk:
-                _updateSecretOk?.TrySetResult();
+                TaskCompletionSource? ok = _updateSecretOk;
+                if (++_updateSecretOksRead >= (long?)ok?.Task.AsyncState)
+                    ok!.TrySetResult();
                 return true;
             default:
                 throw new AmqpProtocolException(
