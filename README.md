@@ -182,6 +182,8 @@ var keys = new StaticKeyRing("key-2026-12", oldKey).Add("key-2027-01", newKey);
 keys.CurrentKeyId = "key-2027-01"; // new messages use the new key; old messages still decrypt
 ```
 
+A key must be 32 bytes. If a provider returns another length, the publish fails with `InvalidOperationException`, and a consumer handles the message like one with an unknown key ID. Each message gets a random 96-bit nonce, so rotate a key before it has encrypted 2^32 messages (NIST SP 800-38D), counted over all publishers that share it: that is 50 days at 1000 messages per second. `GetKeyAsync` runs for every message, so your own provider can count them.
+
 Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If the client cannot decrypt, decompress or deserialize a message, it rejects the message without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
 
 ## Native AOT and trimming

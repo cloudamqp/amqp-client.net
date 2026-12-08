@@ -595,4 +595,52 @@ public class AesGcmEncryptionTests
         key[0] ^= 0xFF;
         Assert.Equal(copy, (await ring.GetKeyAsync("k", Ct)).ToArray());
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(16)]
+    [InlineData(20)]
+    [InlineData(24)]
+    [InlineData(33)]
+    public async Task A_key_from_a_custom_provider_that_is_not_32_bytes_is_refused_on_encode(
+        int length
+    )
+    {
+        var aes = new AesGcmEncryption(new OneKeyProvider(new byte[length]));
+        var p = new Properties();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            aes.EncodeAsync(Plaintext, Context(p), Ct).AsTask()
+        );
+        Assert.Contains("'kms-1'", error.Message, StringComparison.Ordinal);
+        Assert.Contains($"{length} bytes", error.Message, StringComparison.Ordinal);
+        Assert.Null(p.Headers);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(16)]
+    [InlineData(24)]
+    [InlineData(33)]
+    public async Task A_key_from_a_custom_provider_that_is_not_32_bytes_fails_decryption(int length)
+    {
+        var (body, p) = await EncryptAsync(new AesGcmEncryption("kms-1", KeyA));
+        var aes = new AesGcmEncryption(new OneKeyProvider(new byte[length]));
+
+        var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
+            aes.DecodeAsync(body, Context(p), Ct).AsTask()
+        );
+        Assert.Contains("'kms-1'", error.Message, StringComparison.Ordinal);
+        Assert.Contains($"{length} bytes", error.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class OneKeyProvider(byte[] key) : IEncryptionKeyProvider
+    {
+        public string CurrentKeyId => "kms-1";
+
+        public ValueTask<ReadOnlyMemory<byte>> GetKeyAsync(
+            string keyId,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult<ReadOnlyMemory<byte>>(key);
+    }
 }
