@@ -228,9 +228,31 @@ If the client cannot decode the headers of a message, for example because they a
 
 The limit of 32 levels also applies to what the client sends. A publish with headers that are nested deeper, or a declare, bind, unbind or consume with arguments that are nested deeper, throws `ArgumentException` and sends nothing.
 
-Events such as `Closed`, `Blocked` and `MessageReturned` run on the thread pool. If an event handler throws an exception, the process stops. Catch exceptions in your event handlers.
-
 All public members are thread safe. On 1 channel, synchronous methods (declare, bind, get) run one at a time. Publishes, acks and consumers on 1 channel can run at the same time.
+
+### Mandatory publishes
+
+With `mandatory: true`, the broker returns a message that it cannot route to a queue (basic.return), and then confirms it. The channel raises `MessageReturned` for each returned message. `BasicPublishConfirmAsync` and `WaitForConfirmsAsync` return only after the `MessageReturned` handlers of the returns that came before the confirm have run.
+
+```csharp
+ch.MessageReturned += r => Console.WriteLine($"Returned: {r.ReplyCode} {r.ReplyText} {r.RoutingKey}");
+try
+{
+    await ch.BasicPublishConfirmAsync(body, exchange: "", routingKey: "orders", mandatory: true);
+}
+catch (PublishReturnedException e)
+{
+    // No queue is bound for the routing key: e.ReplyCode is 312 (NO_ROUTE)
+}
+```
+
+A basic.return does not say which publish it belongs to. It has the exchange and the routing key of the publish, and the broker sends it before the confirm of that publish. Thus the client knows the publish when exactly 1 unconfirmed mandatory publish on the channel has the exchange and the routing key of the return. Then `BasicPublishConfirmAsync` throws `PublishReturnedException` with the reply code and text, the exchange and the routing key. If more than 1 had them when the return arrived, the returned publish completes normally, and only the `MessageReturned` handler tells about the return. Thus concurrent mandatory publishes with the same exchange and routing key need a `MessageReturned` handler. `WaitForConfirmsAsync` does not count returned messages. The high-level `AmqpClient` does not publish with `mandatory`.
+
+### Events
+
+1 event loop for each connection runs the handlers of `AmqpConnection.Blocked` and `Unblocked`, and of `AmqpChannel.MessageReturned` and `Closed`. It runs them one at a time, in the order the broker sent the frames, on the thread pool. Thus `Unblocked` runs after the `Blocked` handler has returned, and `Closed` runs after the events that came before the close. The loop ends after the connection is closed and the queued events have run.
+
+A handler that blocks holds up the later events of the connection, and the confirms on every channel that has a return queued behind it. A `MessageReturned` handler that waits for a confirm on its own channel waits forever. A close of the channel or the connection does not release it, because the close of the confirms also waits behind the handler. Do not wait in a handler for a confirm or another event of the same connection. If a handler throws an exception, the client writes it to `System.Diagnostics.Trace` and runs the next events. The exception is visible only with a `TraceListener` configured, so catch exceptions in your event handlers.
 
 ## Connection URI
 

@@ -51,10 +51,10 @@ public sealed partial class AmqpChannel
                 StartDeliver(ref r);
                 break;
             case Method.BasicAck:
-                _confirms?.Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: true);
+                Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: true);
                 break;
             case Method.BasicNack:
-                _confirms?.Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: false);
+                Settle(r.ReadUInt64(), (r.ReadUInt8() & 1) != 0, ack: false);
                 break;
             case Method.BasicGetOk:
                 StartGetOk(ref r);
@@ -78,6 +78,41 @@ public sealed partial class AmqpChannel
                 HandleReply(method, ref r);
                 break;
         }
+    }
+
+    /// <summary>
+    /// Settles confirms at once, or after the queued events of this channel when there are any, so
+    /// that a confirm never overtakes a <see cref="MessageReturned"/> handler of an earlier return.
+    /// </summary>
+    private void Settle(ulong tag, bool multiple, bool ack)
+    {
+        ConfirmTracker? confirms = _confirms;
+        if (confirms is null)
+            return;
+        if (Volatile.Read(ref _queuedEvents) == 0)
+            confirms.Settle(tag, multiple, ack);
+        else
+            QueueEvent(
+                static s => s.confirms.Settle(s.tag, s.multiple, s.ack),
+                (confirms, tag, multiple, ack)
+            );
+    }
+
+    /// <summary>Queues <paramref name="run"/> on the connection's event loop.</summary>
+    private void QueueEvent<TState>(Action<TState> run, TState state)
+    {
+        Interlocked.Increment(ref _queuedEvents);
+        Connection.QueueEvent(() =>
+        {
+            try
+            {
+                run(state);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _queuedEvents);
+            }
+        });
     }
 
     private void HandleReply(uint method, ref WireReader r)
@@ -357,6 +392,12 @@ public sealed partial class AmqpChannel
 
     private void RaiseReturned(Properties properties, byte[] body)
     {
+        _confirms?.Return(
+            _contentReplyCode,
+            _contentReplyText,
+            _contentExchange,
+            _contentRoutingKey
+        );
         Action<ReturnedMessage>? handler = MessageReturned;
         if (handler is null)
             return;
@@ -371,7 +412,7 @@ public sealed partial class AmqpChannel
         {
             PropertiesError = _contentPropertiesError,
         };
-        ThreadPool.QueueUserWorkItem(static s => s.handler(s.returned), (handler, returned), false);
+        QueueEvent(static s => s.handler(s.returned), (handler, returned));
     }
 
     internal void OnConnectionClosed(Exception reason)
@@ -389,17 +430,17 @@ public sealed partial class AmqpChannel
         if (Interlocked.CompareExchange(ref _closeReason, reason, null) is not null)
             return false;
         _rpc?.Result.TrySetException(ClosedError(reason));
-        _confirms?.Close(reason);
+        ConfirmTracker? confirms = _confirms;
+        if (confirms is not null && Volatile.Read(ref _queuedEvents) > 0)
+            QueueEvent(static s => s.confirms.Close(s.reason), (confirms, reason));
+        else
+            confirms?.Close(reason);
         foreach (AmqpConsumer consumer in _consumers.Values)
             consumer.Complete(ClosedError(reason));
         _consumers.Clear();
         Action<AmqpChannel, Exception>? handler = Closed;
         if (handler is not null)
-            ThreadPool.QueueUserWorkItem(
-                static s => s.handler(s.channel, s.reason),
-                (handler, channel: this, reason),
-                false
-            );
+            Connection.QueueEvent(() => handler(this, reason));
         return true;
     }
 }

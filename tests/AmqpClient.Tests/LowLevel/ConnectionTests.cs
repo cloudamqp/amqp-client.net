@@ -438,6 +438,196 @@ public class ConnectionTests : LowLevelTest
         await TempQueueAsync(await conn.OpenChannelAsync(Ct));
     }
 
+    [Fact]
+    public async Task Unblocked_does_not_overtake_a_Blocked_handler_that_is_still_running()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        using var unblocked = new ManualResetEventSlim();
+        TaskCompletionSource<bool> overtaken = Signal<bool>();
+        string state = "";
+        conn.Blocked += _ =>
+        {
+            bool ranMeanwhile = unblocked.Wait(TimeSpan.FromMilliseconds(200), Ct);
+            state = "blocked";
+            overtaken.TrySetResult(ranMeanwhile);
+        };
+        conn.Unblocked += () =>
+        {
+            state = "unblocked";
+            unblocked.Set();
+        };
+
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendAsync(0, Method.ConnectionUnblocked, [], Ct);
+
+        Assert.False(
+            await Within(overtaken.Task),
+            "Unblocked ran while the Blocked handler was running"
+        );
+        Assert.True(unblocked.Wait(Timeout, Ct));
+        Assert.Equal("unblocked", state);
+    }
+
+    [Fact]
+    public async Task A_handler_that_throws_does_not_stop_later_events()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        var unblocked = Signal<bool>();
+        conn.Blocked += _ => throw new InvalidOperationException("A bug in the handler");
+        conn.Unblocked += () => unblocked.TrySetResult(true);
+
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendAsync(0, Method.ConnectionUnblocked, [], Ct);
+
+        Assert.True(await Within(unblocked.Task));
+        Assert.False(conn.IsClosed);
+    }
+
+    [Fact]
+    public async Task The_event_loop_ends_with_the_connection_after_the_queued_events()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        using var release = new ManualResetEventSlim();
+        var blocked = Signal<bool>();
+        var closed = Signal<bool>();
+        conn.Blocked += _ =>
+        {
+            blocked.TrySetResult(true);
+            release.Wait(Ct);
+        };
+        ch.Closed += (_, _) => closed.TrySetResult(release.IsSet);
+
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendCloseAsync(Ct);
+
+        await Within(blocked.Task);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+        Assert.False(conn.EventLoop.IsCompleted);
+        release.Set();
+        Assert.True(await Within(closed.Task), "Closed ran before the Blocked handler was done");
+        await Within(conn.EventLoop);
+    }
+
+    [Fact]
+    public async Task Confirms_that_arrive_before_a_close_settle_after_a_slow_return_handler()
+    {
+        static byte[] Content(byte type, ushort channel, byte[] payload) =>
+            [
+                type,
+                .. FakeBroker.U16(channel),
+                .. FakeBroker.U32((uint)payload.Length),
+                .. payload,
+                0xCE,
+            ];
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        Task select = ch.ConfirmSelectAsync(Ct);
+        Assert.Equal(Method.ConfirmSelect, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(ch.Id, Method.ConfirmSelectOk, [], Ct);
+        await Within(select);
+        using var release = new ManualResetEventSlim();
+        TaskCompletionSource<bool> handling = Signal<bool>();
+        ch.MessageReturned += _ =>
+        {
+            handling.TrySetResult(true);
+            release.Wait(Ct);
+        };
+
+        Task returned = ch.BasicPublishConfirmAsync(
+                "a"u8.ToArray(),
+                "",
+                "nowhere",
+                mandatory: true,
+                cancellationToken: Ct
+            )
+            .AsTask();
+        Task acked = ch.BasicPublishConfirmAsync("b"u8.ToArray(), "", "q", cancellationToken: Ct)
+            .AsTask();
+        for (int i = 0; i < 6; i++)
+            await broker.ReadAsync(Ct);
+        await broker.SendFramesAsync(
+            [
+                .. FakeBroker.MethodFrame(
+                    ch.Id,
+                    Method.BasicReturn,
+                    [.. FakeBroker.U16(312), 8, .. "NO_ROUTE"u8, 0, 7, .. "nowhere"u8]
+                ),
+                .. Content(2, ch.Id, [0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]),
+                .. Content(3, ch.Id, "a"u8.ToArray()),
+                .. FakeBroker.MethodFrame(ch.Id, Method.BasicAck, [0, 0, 0, 0, 0, 0, 0, 2, 1]),
+                .. FakeBroker.MethodFrame(
+                    ch.Id,
+                    Method.ChannelClose,
+                    [.. FakeBroker.U16(404), 9, .. "NOT_FOUND"u8, 0, 0, 0, 0]
+                ),
+            ],
+            Ct
+        );
+        await Within(handling.Task);
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
+        release.Set();
+
+        await Assert.ThrowsAsync<PublishReturnedException>(() => Within(returned));
+        await Within(acked);
+    }
+
+    [Fact]
+    public async Task An_event_after_the_close_runs_after_the_events_queued_before_it()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        using var release = new ManualResetEventSlim();
+        var blocked = Signal<bool>();
+        var late = Signal<bool>();
+        conn.Blocked += _ =>
+        {
+            blocked.TrySetResult(true);
+            release.Wait(Ct);
+        };
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await broker.SendCloseAsync(Ct);
+        await Within(blocked.Task);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+
+        conn.QueueEvent(() => late.TrySetResult(release.IsSet));
+
+        await Task.WhenAny(late.Task, Task.Delay(100, Ct));
+        Assert.False(late.Task.IsCompleted, "The event ran while the Blocked handler was running");
+        release.Set();
+        Assert.True(await Within(late.Task));
+    }
+
+    [Fact]
+    public async Task Events_after_the_close_run_one_at_a_time_in_order()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        await broker.SendCloseAsync(Ct);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+        await Within(conn.EventLoop);
+        using var release = new ManualResetEventSlim();
+        var first = Signal<bool>();
+        var second = Signal<bool>();
+
+        conn.QueueEvent(() =>
+        {
+            first.TrySetResult(true);
+            release.Wait(Ct);
+        });
+        conn.QueueEvent(() => second.TrySetResult(release.IsSet));
+
+        await Within(first.Task);
+        await Task.WhenAny(second.Task, Task.Delay(100, Ct));
+        Assert.False(second.Task.IsCompleted, "The 2nd event ran while the 1st was running");
+        release.Set();
+        Assert.True(await Within(second.Task));
+    }
+
     /// <summary>Splits what the client sent into frames; a cut last frame is kept as it is.</summary>
     private static List<byte[]> Frames(byte[] bytes)
     {

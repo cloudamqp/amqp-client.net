@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
@@ -17,6 +18,15 @@ internal sealed class ConfirmTracker
     private readonly Dictionary<ulong, ConfirmWaiter?> _pending = [];
     private readonly List<Barrier> _barriers = [];
     private readonly List<ulong> _nacked = [];
+    private readonly Dictionary<ulong, (string Exchange, string RoutingKey)> _mandatory = [];
+
+    // The publishes in _mandatory per exchange and routing key: how many, and the XOR of their
+    // sequence numbers, which is the sequence number of the only one when there is 1
+    private readonly Dictionary<
+        (string Exchange, string RoutingKey),
+        (int Count, ulong Xor)
+    > _unmatched = [];
+    private readonly Dictionary<ulong, PublishReturnedException> _returned = [];
     private readonly ConcurrentQueue<ConfirmWaiter> _pool = new();
     private ulong _nextSeq = 1;
     private ulong _lowestUnconfirmed = 1;
@@ -55,9 +65,13 @@ internal sealed class ConfirmTracker
 
     /// <summary>
     /// Assigns the next sequence number. Call under the connection write lock, right before
-    /// committing the frames.
+    /// committing the frames. Give the exchange and routing key of a mandatory publish, so that
+    /// <see cref="Return"/> can find it.
     /// </summary>
-    public ulong Register(ConfirmWaiter? waiter)
+    public ulong Register(
+        ConfirmWaiter? waiter,
+        (string Exchange, string RoutingKey)? mandatory = null
+    )
     {
         lock (_lock)
         {
@@ -65,7 +79,44 @@ internal sealed class ConfirmTracker
                 throw AmqpChannel.ClosedError(_closed);
             ulong seq = _nextSeq++;
             _pending[seq] = waiter;
+            if (mandatory is { } publish)
+            {
+                _mandatory[seq] = publish;
+                ref (int Count, ulong Xor) unmatched =
+                    ref CollectionsMarshal.GetValueRefOrAddDefault(_unmatched, publish, out _);
+                unmatched = (unmatched.Count + 1, unmatched.Xor ^ seq);
+            }
             return seq;
+        }
+    }
+
+    /// <summary>
+    /// Handles basic.return. The broker sends it before the confirm of the same publish, with the
+    /// exchange and routing key of that publish, so it belongs to an unconfirmed mandatory publish
+    /// with both. If exactly 1 such publish is not matched to an earlier return yet, its waiter
+    /// gets a <see cref="PublishReturnedException"/> on the ack. Else the publish is not known.
+    /// </summary>
+    public void Return(ushort replyCode, string replyText, string exchange, string routingKey)
+    {
+        lock (_lock)
+        {
+            if (
+                !_unmatched.TryGetValue(
+                    (exchange, routingKey),
+                    out (int Count, ulong Xor) unmatched
+                )
+                || unmatched.Count != 1
+            )
+                return;
+            ulong match = unmatched.Xor;
+            _unmatched.Remove((exchange, routingKey));
+            _mandatory.Remove(match);
+            _returned[match] = new PublishReturnedException(
+                replyCode,
+                replyText,
+                exchange,
+                routingKey
+            );
         }
     }
 
@@ -104,7 +155,20 @@ internal sealed class ConfirmTracker
     {
         if (!_pending.Remove(seq, out ConfirmWaiter? waiter))
             return;
-        if (waiter is not null)
+        if (_mandatory.Remove(seq, out (string Exchange, string RoutingKey) key))
+        {
+            ref (int Count, ulong Xor) unmatched = ref CollectionsMarshal.GetValueRefOrNullRef(
+                _unmatched,
+                key
+            );
+            if (unmatched.Count == 1)
+                _unmatched.Remove(key);
+            else
+                unmatched = (unmatched.Count - 1, unmatched.Xor ^ seq);
+        }
+        if (_returned.Remove(seq, out PublishReturnedException? returned) && ack)
+            waiter?.SetException(returned);
+        else if (waiter is not null)
             waiter.SetResult(ack);
         else if (!ack)
             _nacked.Add(seq);
@@ -171,6 +235,9 @@ internal sealed class ConfirmTracker
                 barrier.Waiter.SetException(AmqpChannel.ClosedError(reason));
             _pending.Clear();
             _barriers.Clear();
+            _mandatory.Clear();
+            _unmatched.Clear();
+            _returned.Clear();
         }
     }
 }
