@@ -347,6 +347,12 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private readonly SemaphoreSlim _updateSecretLock = new(1, 1);
 
     /// <summary>
+    /// The time limit of <see cref="CloseAsync"/>, for the write of connection.close and the wait
+    /// for close-ok together. Tests shorten it.
+    /// </summary>
+    internal TimeSpan CloseTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// Closes the connection gracefully. Sends connection.close and waits for the broker's
     /// close-ok, at most 5 seconds in total, also when the write buffer is full; then closes the
     /// socket.
@@ -360,7 +366,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 .ConfigureAwait(false);
             return;
         }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(CloseTimeout);
         try
         {
             if (!_blocked)
