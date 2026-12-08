@@ -269,7 +269,7 @@ A handler that blocks holds up the later events of the connection, and the confi
 | `verify_peer` | `true` | Use `false` to skip TLS certificate verification. |
 | `connect_timeout` | 30 | Seconds for TCP, TLS and the AMQP handshake. At most about 49.7 days. |
 | `keepalive` | `60:10:3` | TCP keepalive `idle:interval:count`. Idle time and interval are 1 to 32767 seconds, the count is 1 to 127. Use `0` to turn it off. |
-| `max_message_size` | 134217728 | Largest message body in bytes that the client takes from the broker, 128 MiB by default like the limit of LavinMQ. The client checks the size when the header of a message arrives, before it allocates the body, and closes the connection if the message is larger. |
+| `max_message_size` | 134217728 | Largest message body in bytes that the client takes from the broker, 128 MiB by default like the limit of LavinMQ. The client checks the size when the header of a message arrives, before it allocates the body, and closes the connection if the message is larger. With `AmqpClient`, such a message is redelivered first after every reconnect, so the connection loops: if you raise the broker's `max_message_size`, raise this too. |
 
 The client ignores query parameters that it does not know, so a URI that other clients also use works.
 
