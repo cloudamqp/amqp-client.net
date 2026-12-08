@@ -1656,6 +1656,27 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task Giving_up_with_no_waiting_call_leaves_no_unobserved_exception()
+    {
+        Exception? error = null;
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var proxy = new TcpProxy();
+            var failed = Wait.Signal<Exception>();
+            var (client, _) = await ProxiedClientAsync(
+                proxy,
+                new ClientOptions { MaxRetries = 1, OnFailed = e => failed.TrySetResult(e) }
+            );
+            await using var __ = client;
+            proxy.Down = true;
+            proxy.Cut();
+            error = await Wait.For(failed.Task);
+        });
+
+        Assert.DoesNotContain(unobserved, e => e.InnerException == error);
+    }
+
+    [Fact]
     public async Task Giving_up_after_MaxRetries_ends_the_subscription()
     {
         await using var proxy = new TcpProxy();

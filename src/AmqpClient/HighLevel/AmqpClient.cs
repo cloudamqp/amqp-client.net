@@ -67,7 +67,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// <summary>The current low-level connection, or null while disconnected.</summary>
     public AmqpConnection? Connection => _session?.Connection;
 
-    // Faulted when the client stops or gives up, also when no call waits for it any more
     private static TaskCompletionSource<Session> NewReady()
     {
         var ready = new TaskCompletionSource<Session>(
