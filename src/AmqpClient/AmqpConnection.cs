@@ -241,9 +241,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     {
         _lastReadTicks = Environment.TickCount64;
         _lastWriteTicks = Environment.TickCount64;
+        _eventLoop = Task.Run(EventLoopAsync);
         _readLoop = Task.Run(ReadLoopAsync);
         _writeLoop = Task.Run(WriteLoopAsync);
-        _eventLoop = Task.Run(EventLoopAsync);
         if (Heartbeat > 0)
             _heartbeatLoop = Task.Run(HeartbeatLoopAsync);
     }
