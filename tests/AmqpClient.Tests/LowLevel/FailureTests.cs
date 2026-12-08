@@ -392,4 +392,93 @@ public class FailureTests : LowLevelTest
             (await ch.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct)).MessageCount
         );
     }
+
+    [Fact]
+    public async Task An_ack_cancelled_on_backpressure_can_be_sent_again()
+    {
+        await using var proxy = new TcpProxy();
+        ConnectionOptions options = ConnectionOptions.Parse(proxy.Uri()) with
+        {
+            MaxPendingWriteBytes = 256 * 1024,
+        };
+        AmqpConnection conn = await ConnectAsync(options);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        AmqpChannel other = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(other);
+        await PublishConfirmedAsync(other, "", queue);
+        Message message = (await ch.BasicGetAsync(queue, cancellationToken: Ct))!;
+        proxy.Freeze();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task publisher = await PublishUntilBlockedAsync(ch, Broker.Name("nowhere"), stop.Token);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            message.AckAsync(new CancellationToken(true)).AsTask()
+        );
+
+        Assert.False(message.IsSettled);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
+        proxy.Unfreeze();
+        await Within(message.AckAsync(Ct));
+        Assert.True(message.IsSettled);
+        await Within(ch.CloseAsync());
+        // Without the ack, closing the channel would have put the message back
+        Assert.Null(await other.BasicGetAsync(queue, noAck: true, Ct));
+    }
+
+    [Fact]
+    public async Task An_ack_cancelled_after_it_was_buffered_stays_settled()
+    {
+        // Every frame is over this limit, so every write waits for the socket
+        AmqpConnection conn = await ConnectAsync(Options with { MaxPendingWriteBytes = 16 });
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        AmqpChannel other = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(other);
+        await PublishConfirmedAsync(other, "", queue);
+        Message message = (await ch.BasicGetAsync(queue, cancellationToken: Ct))!;
+
+        Exception? e = await Record.ExceptionAsync(() =>
+            message.AckAsync(new CancellationToken(true)).AsTask()
+        );
+
+        Assert.IsType<TaskCanceledException>(e);
+        Assert.True(message.IsSettled);
+        await Within(message.AckAsync(Ct));
+        // A second ack for the same tag would make the broker close the channel with 406
+        Assert.Equal(0u, await MessageCountAsync(ch, queue));
+        await Within(ch.CloseAsync());
+        Assert.Null(await other.BasicGetAsync(queue, noAck: true, Ct));
+    }
+
+    [Fact]
+    public async Task Settle_calls_that_wait_on_backpressure_together_send_1_frame()
+    {
+        await using var proxy = new TcpProxy();
+        ConnectionOptions options = ConnectionOptions.Parse(proxy.Uri()) with
+        {
+            MaxPendingWriteBytes = 256 * 1024,
+        };
+        AmqpConnection conn = await ConnectAsync(options);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        AmqpChannel other = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(other);
+        await PublishConfirmedAsync(other, "", queue);
+        Message message = (await ch.BasicGetAsync(queue, cancellationToken: Ct))!;
+        proxy.Freeze();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task publisher = await PublishUntilBlockedAsync(ch, Broker.Name("nowhere"), stop.Token);
+
+        Task ack = message.AckAsync(Ct).AsTask();
+        Task nack = message.NackAsync(cancellationToken: Ct).AsTask();
+        Task reject = message.RejectAsync(cancellationToken: Ct).AsTask();
+
+        Assert.False(message.IsSettled);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
+        proxy.Unfreeze();
+        await Within(Task.WhenAll(ack, nack, reject));
+        Assert.True(message.IsSettled);
+        // A second frame for the same tag would make the broker close the channel with 406
+        Assert.Equal(0u, await MessageCountAsync(ch, queue));
+    }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
@@ -90,36 +91,67 @@ public sealed class Message
     /// </summary>
     public T? Parse<T>() => (Codecs ?? MessageCodecs.Default).Deserialize<T>(this);
 
-    /// <summary>True once the message is acked, nacked or rejected.</summary>
+    /// <summary>
+    /// True once an ack, nack or reject of the message is buffered for sending.
+    /// </summary>
     public bool IsSettled => Volatile.Read(ref _settled) != 0;
 
     /// <summary>Acknowledges the message. Only the first ack, nack or reject is sent.</summary>
+    /// <remarks>
+    /// A cancel before the frame is buffered sends nothing and leaves the message unsettled. A
+    /// cancel can also come after the frame is buffered. Then the broker still gets the ack.
+    /// </remarks>
     public ValueTask AckAsync(CancellationToken cancellationToken = default) =>
-        TrySettle()
-            ? Channel.BasicAckAsync(DeliveryTag, false, cancellationToken)
-            : ValueTask.CompletedTask;
+        SettleAsync(Method.BasicAck, 0, cancellationToken);
 
     /// <summary>
-    /// Rejects the message. Without requeue, the broker dead-letters or drops it.
+    /// Rejects the message. Without requeue, the broker dead-letters or drops it. Only the first
+    /// ack, nack or reject is sent.
     /// </summary>
+    /// <remarks>
+    /// A cancel before the frame is buffered sends nothing and leaves the message unsettled. A
+    /// cancel can also come after the frame is buffered. Then the broker still gets the reject.
+    /// </remarks>
     public ValueTask RejectAsync(
         bool requeue = false,
         CancellationToken cancellationToken = default
-    ) =>
-        TrySettle()
-            ? Channel.BasicRejectAsync(DeliveryTag, requeue, cancellationToken)
-            : ValueTask.CompletedTask;
+    ) => SettleAsync(Method.BasicReject, AmqpChannel.Bits(requeue), cancellationToken);
 
-    /// <summary>Negatively acknowledges the message, the same as reject.</summary>
+    /// <summary>
+    /// Negatively acknowledges the message, the same as reject. Only the first ack, nack or reject
+    /// is sent.
+    /// </summary>
+    /// <remarks>
+    /// A cancel before the frame is buffered sends nothing and leaves the message unsettled. A
+    /// cancel can also come after the frame is buffered. Then the broker still gets the nack.
+    /// </remarks>
     public ValueTask NackAsync(
         bool requeue = false,
         CancellationToken cancellationToken = default
-    ) =>
-        TrySettle()
-            ? Channel.BasicNackAsync(DeliveryTag, false, requeue, cancellationToken)
-            : ValueTask.CompletedTask;
+    ) => SettleAsync(Method.BasicNack, AmqpChannel.Bits(false, requeue), cancellationToken);
 
-    private bool TrySettle() => !NoAck && Interlocked.Exchange(ref _settled, 1) == 0;
+    private ValueTask SettleAsync(uint method, byte bits, CancellationToken cancellationToken)
+    {
+        if (NoAck || IsSettled)
+            return ValueTask.CompletedTask;
+        Channel.ThrowIfClosed();
+        return Channel.Connection.WriteAsync(
+            (message: this, method, bits),
+            static (output, s) =>
+            {
+                Message m = s.message;
+                if (m._settled != 0)
+                    return;
+                m.Channel.ThrowIfClosed();
+                var w = new WireWriter(FrameWriter.BeginMethod(output, m.Channel.Id, s.method, 9));
+                w.WriteUInt64(m.DeliveryTag);
+                w.WriteUInt8(s.bits);
+                FrameWriter.Finish(output, 9);
+                Volatile.Write(ref m._settled, 1);
+            },
+            cancellationToken
+        );
+    }
 }
 
 /// <summary>
