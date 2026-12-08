@@ -41,6 +41,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private Task _writeLoop = Task.CompletedTask;
     private Task _heartbeatLoop = Task.CompletedTask;
     private Task _eventLoop = Task.CompletedTask;
+    private Task? _lateEvents;
     private readonly Channel<Action> _events = Channel.CreateUnbounded<Action>(
         new UnboundedChannelOptions { SingleReader = true }
     );
@@ -109,8 +110,10 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// The event loop runs the handlers of <see cref="Blocked"/>, <see cref="Unblocked"/>,
     /// <see cref="AmqpChannel.MessageReturned"/> and <see cref="AmqpChannel.Closed"/> one at a
     /// time, in the order the broker sent the frames, on the thread pool. A handler that blocks
-    /// holds up the later events of this connection, and the confirms that come after a return.
-    /// An exception from a handler is written to <see cref="Trace"/> and does not stop later
+    /// holds up the later events of this connection, and the confirms on every channel that has
+    /// a return queued behind it. A <see cref="AmqpChannel.MessageReturned"/> handler that waits
+    /// for a confirm on its own channel waits forever, and a close of the channel or the
+    /// connection does not release it. An exception from a handler is written to <see cref="Trace"/> and does not stop later
     /// events. The loop ends after the connection is closed and the queued events have run.
     /// </remarks>
     public event Action<string>? Blocked;
@@ -542,8 +545,10 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// </summary>
     internal void QueueEvent(Action run)
     {
-        if (!_events.Writer.TryWrite(run))
-            _eventLoop.ContinueWith(
+        if (_events.Writer.TryWrite(run))
+            return;
+        lock (_events)
+            _lateEvents = (_lateEvents ?? _eventLoop).ContinueWith(
                 static (_, s) => RunEvent((Action)s!),
                 run,
                 CancellationToken.None,

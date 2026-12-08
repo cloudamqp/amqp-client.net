@@ -401,6 +401,23 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
+    public async Task A_key_is_matched_again_after_a_matched_return()
+    {
+        var tracker = new ConfirmTracker();
+        var first = new ConfirmWaiter(tracker);
+        tracker.Register(first, ("", "q"));
+        tracker.Return(312, "NO_ROUTE", "", "q");
+        tracker.Settle(1, multiple: false, ack: true);
+        await Assert.ThrowsAsync<PublishReturnedException>(async () => await first.Task);
+
+        var second = new ConfirmWaiter(tracker);
+        tracker.Register(second, ("", "q"));
+        tracker.Return(312, "NO_ROUTE", "", "q");
+        tracker.Settle(2, multiple: false, ack: true);
+        await Assert.ThrowsAsync<PublishReturnedException>(async () => await second.Task);
+    }
+
+    [Fact]
     public async Task A_multiple_ack_past_the_last_publish_settles_what_is_pending()
     {
         var (tracker, w) = WithWaiters(2);

@@ -620,6 +620,32 @@ public class ConnectionTests : LowLevelTest
         Assert.True(await Within(late.Task));
     }
 
+    [Fact]
+    public async Task Events_after_the_close_run_one_at_a_time_in_order()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        await broker.SendCloseAsync(Ct);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+        await Within(conn.EventLoop);
+        using var release = new ManualResetEventSlim();
+        var first = Signal<bool>();
+        var second = Signal<bool>();
+
+        conn.QueueEvent(() =>
+        {
+            first.TrySetResult(true);
+            release.Wait(Ct);
+        });
+        conn.QueueEvent(() => second.TrySetResult(release.IsSet));
+
+        await Within(first.Task);
+        await Task.WhenAny(second.Task, Task.Delay(100, Ct));
+        Assert.False(second.Task.IsCompleted, "The 2nd event ran while the 1st was running");
+        release.Set();
+        Assert.True(await Within(second.Task));
+    }
+
     /// <summary>Splits what the client sent into frames; a cut last frame is kept as it is.</summary>
     private static List<byte[]> Frames(byte[] bytes)
     {
