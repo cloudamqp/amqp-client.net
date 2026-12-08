@@ -237,8 +237,6 @@ public class MessageCodecsTests
     [Theory]
     [InlineData(typeof(CryptographicException))]
     [InlineData(typeof(InvalidDataException))]
-    [InlineData(typeof(JsonException))]
-    [InlineData(typeof(NotSupportedException))]
     public async Task A_transform_exception_for_a_bad_message_becomes_message_decode_exception(
         Type type
     )
@@ -261,6 +259,8 @@ public class MessageCodecsTests
     [InlineData(typeof(TimeoutException))]
     [InlineData(typeof(InvalidOperationException))]
     [InlineData(typeof(TaskCanceledException))]
+    [InlineData(typeof(JsonException))]
+    [InlineData(typeof(NotSupportedException))]
     public async Task Other_transform_exceptions_on_decode_are_not_wrapped(Type type)
     {
         var codecs = new MessageCodecs().AddTransform(
@@ -275,15 +275,20 @@ public class MessageCodecsTests
         Assert.Equal("x", message.BodyString);
     }
 
-    [Fact]
-    public void A_serializer_exception_other_than_a_bad_body_is_not_wrapped()
+    [Theory]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(CryptographicException))]
+    [InlineData(typeof(InvalidDataException))]
+    public void A_serializer_exception_other_than_a_bad_body_is_not_wrapped(Type type)
     {
-        var codecs = new MessageCodecs().AddSerializer(new ThrowingSerializer());
+        var codecs = new MessageCodecs().AddSerializer(
+            new ThrowingSerializer((Exception)Activator.CreateInstance(type)!)
+        );
         Message message = Delivered(
             new Properties { ContentType = "application/x-remote" },
             "x"u8.ToArray()
         );
-        Assert.Throws<TimeoutException>(() => codecs.Deserialize<Order>(message));
+        Assert.Throws(type, () => codecs.Deserialize<Order>(message));
     }
 
     [Fact]
@@ -355,14 +360,13 @@ public class MessageCodecsTests
         ) => throw error;
     }
 
-    private sealed class ThrowingSerializer : IMessageSerializer
+    private sealed class ThrowingSerializer(Exception error) : IMessageSerializer
     {
         public string ContentType => "application/x-remote";
 
         public void Serialize<T>(T value, IBufferWriter<byte> output) { }
 
-        public T? Deserialize<T>(ReadOnlyMemory<byte> body) =>
-            throw new TimeoutException("schema registry did not answer");
+        public T? Deserialize<T>(ReadOnlyMemory<byte> body) => throw error;
     }
 
     private sealed class GatedTransform(Task gate) : IMessageTransform

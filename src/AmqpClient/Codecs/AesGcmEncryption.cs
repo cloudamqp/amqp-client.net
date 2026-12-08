@@ -29,7 +29,7 @@ public interface IEncryptionKeyProvider
     /// Throw <see cref="MessageDecodeException"/> for a key ID that does not exist, as
     /// <see cref="StaticKeyRing"/> does: the message can never be decrypted, so the client rejects
     /// it without requeue. Any other exception counts as a transient failure, for example when a
-    /// key management service does not answer: a subscription requeues the message once, as
+    /// key management service does not answer: a subscription waits and requeues the message, as
     /// described on <see cref="IMessageTransform.DecodeAsync"/>.
     /// </remarks>
     ValueTask<ReadOnlyMemory<byte>> GetKeyAsync(string keyId, CancellationToken cancellationToken);

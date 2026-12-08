@@ -28,6 +28,7 @@ public sealed class Subscription : IAsyncDisposable
     private TaskCompletionSource<AmqpConsumer> _current = NewCurrent();
     private Task _workers = Task.CompletedTask;
     private int _stopped;
+    private int _decodeFailures;
 
     internal Subscription(
         AmqpClient client,
@@ -280,6 +281,17 @@ public sealed class Subscription : IAsyncDisposable
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A message that can't be decoded must not stop the subscription
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            await RejectUndecodedAsync(message, e, CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+        Volatile.Write(ref _decodeFailures, 0);
+        try
+        {
             await _handler!(message).ConfigureAwait(false);
             await SettleAsync(message.AckAsync()).ConfigureAwait(false);
         }
@@ -292,6 +304,41 @@ public sealed class Subscription : IAsyncDisposable
                 _options.RequeueOnReject && !message.Redelivered && e is not MessageDecodeException;
             await SettleAsync(message.RejectAsync(requeue)).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Rejects a message whose decode failed with <paramref name="error"/>. A message that can
+    /// never be decoded is rejected without requeue. After a transient failure it waits, from
+    /// <see cref="AmqpClient.DecodeRetryDelay"/> after the first failure in a row, doubling up to
+    /// <see cref="AmqpClient.MaxDecodeRetryDelay"/>, and then requeues the message. The wait ends
+    /// at once when the subscription stops or <paramref name="cancellationToken"/> is cancelled.
+    /// </summary>
+    private async Task RejectUndecodedAsync(
+        Message message,
+        Exception error,
+        CancellationToken cancellationToken
+    )
+    {
+        Report(message, error);
+        bool transient = error is not MessageDecodeException;
+        if (transient)
+        {
+            int failures = Interlocked.Increment(ref _decodeFailures);
+            TimeSpan delay = TimeSpan.FromTicks(
+                Math.Min(
+                    _client.DecodeRetryDelay.Ticks << Math.Min(failures - 1, 16),
+                    _client.MaxDecodeRetryDelay.Ticks
+                )
+            );
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(
+                _stop.Token,
+                cancellationToken
+            );
+            // WhenAny ignores the cancellation
+            await Task.WhenAny(Task.Delay(delay, wait.Token)).ConfigureAwait(false);
+        }
+        await SettleAsync(message.RejectAsync(transient, CancellationToken.None))
+            .ConfigureAwait(false);
     }
 
     private void Report(Message message, Exception error)
@@ -369,13 +416,7 @@ public sealed class Subscription : IAsyncDisposable
                         )
                     )
                 {
-                    Report(message, e);
-                    bool requeue =
-                        _options.RequeueOnReject
-                        && !message.Redelivered
-                        && e is not MessageDecodeException;
-                    await SettleAsync(message.RejectAsync(requeue, CancellationToken.None))
-                        .ConfigureAwait(false);
+                    await RejectUndecodedAsync(message, e, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
                 catch (AmqpException e)
@@ -389,6 +430,7 @@ public sealed class Subscription : IAsyncDisposable
                         yield break;
                     break;
                 }
+                Volatile.Write(ref _decodeFailures, 0);
                 yield return message;
             }
         }

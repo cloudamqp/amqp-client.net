@@ -348,43 +348,50 @@ public class CodecTests
     }
 
     [Fact]
-    public async Task A_timeout_in_a_transform_requeues_the_message_once_and_the_worker_goes_on()
+    public async Task A_timeout_in_a_transform_requeues_the_message_and_the_worker_goes_on()
     {
         await using var names = new Names();
+        int decodes = 0;
         var codecs = new MessageCodecs().AddTransform(
-            new HookTransform(decode: _ => throw new TaskCanceledException("key service timed out"))
+            new HookTransform(decode: _ =>
+                Interlocked.Increment(ref decodes) <= 4
+                    ? throw new TaskCanceledException("key service timed out")
+                    : Task.CompletedTask
+            )
         );
         await using var client = await Clients.StartAsync(
             options: new ClientOptions { Codecs = codecs }
         );
+        client.DecodeRetryDelay = TimeSpan.FromMilliseconds(10);
         var (queue, dlq) = await DeadLetteredQueueAsync(client, names);
-        int handled = 0;
-        var errors = new ConcurrentQueue<(bool Redelivered, Exception Error)>();
+        var handled = new ConcurrentQueue<string>();
+        var errors = new ConcurrentQueue<Exception>();
         await queue.SubscribeAsync(
-            _ =>
+            m =>
             {
-                Interlocked.Increment(ref handled);
+                handled.Enqueue(m.BodyString);
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m.Redelivered, e)) },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
             Wait.Ct
         );
 
         await queue.PublishAsync("one", cancellationToken: Wait.Ct);
         await queue.PublishAsync("two", cancellationToken: Wait.Ct);
 
-        await Wait.UntilAsync(
-            async () => await Mgmt.QueueCountAsync(dlq.Name, "messages_ready") == 2,
-            "two dead-lettered messages"
-        );
+        await Wait.UntilAsync(() => handled.Count == 2, "both messages handled");
+        Assert.Equal(["one", "two"], handled.Order());
         Assert.Equal(4, errors.Count);
-        Assert.All(errors, e => Assert.IsType<TaskCanceledException>(e.Error));
-        Assert.Equal(2, errors.Count(e => e.Redelivered));
-        Assert.Equal(0, Volatile.Read(ref handled));
+        Assert.All(errors, e => Assert.IsType<TaskCanceledException>(e));
+        Assert.Equal(0u, (await client.PassiveDeclareAsync(dlq.Name)).MessageCount);
     }
 
-    [Fact]
-    public async Task A_key_provider_outage_requeues_the_message_once_before_it_dead_letters_it()
+    [Theory]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(JsonException))]
+    public async Task A_key_provider_failure_requeues_the_message_until_the_provider_answers(
+        Type failure
+    )
     {
         await using var names = new Names();
         await using var publisher = await Clients.StartAsync(
@@ -394,38 +401,71 @@ public class CodecTests
             options: new ClientOptions
             {
                 Codecs = new MessageCodecs().AddTransform(
-                    new AesGcmEncryption(new Kms(failures: int.MaxValue))
+                    new AesGcmEncryption(new Kms(3, failure))
                 ),
             }
         );
+        consumer.DecodeRetryDelay = TimeSpan.FromMilliseconds(10);
         var (queue, dlq) = await DeadLetteredQueueAsync(consumer, names);
-        var errors = new ConcurrentQueue<(bool Redelivered, Exception Error)>();
+        var errors = new ConcurrentQueue<Exception>();
+        var received = Wait.Signal<Message>();
         await queue.SubscribeAsync(
-            _ => Task.CompletedTask,
-            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m.Redelivered, e)) },
+            m =>
+            {
+                received.TrySetResult(m);
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
             Wait.Ct
         );
 
         await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
 
-        await Wait.UntilAsync(
-            async () => (await consumer.PassiveDeclareAsync(dlq.Name)).MessageCount == 1,
-            "the dead-lettered message"
+        Message message = await Wait.For(received.Task);
+        Assert.Equal(Secret, message.BodyString);
+        Assert.True(message.Redelivered);
+        Assert.Equal(3, errors.Count);
+        Assert.All(errors, e => Assert.IsType(failure, e));
+        Assert.Equal(0u, (await consumer.PassiveDeclareAsync(dlq.Name)).MessageCount);
+    }
+
+    [Fact]
+    public async Task A_subscription_stopped_while_it_waits_to_requeue_leaves_the_message_queued()
+    {
+        await using var names = new Names();
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
         );
-        Assert.Collection(
-            errors,
-            first =>
+        await using var consumer = await Clients.StartAsync(
+            options: new ClientOptions
             {
-                Assert.False(first.Redelivered);
-                Assert.IsType<TimeoutException>(first.Error);
-            },
-            second =>
-            {
-                Assert.True(second.Redelivered);
-                Assert.IsType<TimeoutException>(second.Error);
+                Codecs = new MessageCodecs().AddTransform(
+                    new AesGcmEncryption(new Kms(int.MaxValue))
+                ),
             }
         );
-        AssertEncrypted(await RawGetAsync(dlq.Name));
+        consumer.DecodeRetryDelay = TimeSpan.FromMinutes(1);
+        var queue = await consumer.QueueAsync(
+            names.Queue("stop-in-backoff"),
+            cancellationToken: Wait.Ct
+        );
+        int errors = 0;
+        Subscription subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            new SubscribeOptions { OnError = (_, _) => Interlocked.Increment(ref errors) },
+            Wait.Ct
+        );
+
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => Volatile.Read(ref errors) == 1, "the failed decode");
+        await Task.Delay(200, Wait.Ct);
+        Assert.Equal(1, Volatile.Read(ref errors));
+        await Wait.For(subscription.CancelAsync());
+
+        await Wait.UntilAsync(
+            async () => (await consumer.PassiveDeclareAsync(queue.Name)).MessageCount == 1,
+            "the requeued message"
+        );
     }
 
     [Theory]
@@ -505,7 +545,7 @@ public class CodecTests
     }
 
     [Fact]
-    public async Task ConsumeAsync_requeues_a_message_once_when_the_key_provider_fails()
+    public async Task ConsumeAsync_requeues_a_message_when_the_key_provider_fails()
     {
         await using var names = new Names();
         await using var publisher = await Clients.StartAsync(
@@ -514,9 +554,10 @@ public class CodecTests
         await using var client = await Clients.StartAsync(
             options: new ClientOptions
             {
-                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(new Kms(1))),
+                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(new Kms(3))),
             }
         );
+        client.DecodeRetryDelay = TimeSpan.FromMilliseconds(10);
         var queue = await client.QueueAsync(names.Queue("consume-kms"), cancellationToken: Wait.Ct);
         await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
 
@@ -561,6 +602,32 @@ public class CodecTests
     }
 
     [Fact]
+    public async Task GetAsync_drops_a_message_whose_decode_fails_again_on_the_redelivery()
+    {
+        await using var names = new Names();
+        var codecs = new MessageCodecs().AddTransform(
+            new HookTransform(decode: _ => throw new InvalidOperationException("broken"))
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = codecs }
+        );
+        var queue = await client.QueueAsync(names.Queue("get-broken"), cancellationToken: Wait.Ct);
+        await queue.PublishAsync("x", cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(queue.Name)).MessageCount == 1,
+            "the published message"
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.GetAsync(queue.Name, cancellationToken: Wait.Ct)
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.GetAsync(queue.Name, cancellationToken: Wait.Ct)
+        );
+        Assert.Null(await client.GetAsync(queue.Name, cancellationToken: Wait.Ct));
+    }
+
+    [Fact]
     public async Task GetAsync_cancelled_during_decode_puts_the_message_back()
     {
         await using var names = new Names();
@@ -589,8 +656,11 @@ public class CodecTests
         Assert.True(again.Redelivered);
     }
 
-    /// <summary>A key service that does not answer the first <paramref name="failures"/> calls.</summary>
-    private sealed class Kms(int failures) : IEncryptionKeyProvider
+    /// <summary>
+    /// A key service that fails the first <paramref name="failures"/> calls, by default with a
+    /// timeout.
+    /// </summary>
+    private sealed class Kms(int failures, Type? failure = null) : IEncryptionKeyProvider
     {
         private int _calls;
 
@@ -598,7 +668,7 @@ public class CodecTests
 
         public ValueTask<ReadOnlyMemory<byte>> GetKeyAsync(string keyId, CancellationToken ct) =>
             Interlocked.Increment(ref _calls) <= failures
-                ? throw new TimeoutException("KMS did not answer")
+                ? throw (Exception)Activator.CreateInstance(failure ?? typeof(TimeoutException))!
                 : ValueTask.FromResult<ReadOnlyMemory<byte>>(Clients.Key(1));
     }
 }

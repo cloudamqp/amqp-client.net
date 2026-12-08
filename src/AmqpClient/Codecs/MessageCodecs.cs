@@ -26,8 +26,12 @@ public interface IMessageSerializer
     /// <summary>Reads a <typeparamref name="T"/> from <paramref name="body"/>.</summary>
     /// <remarks>
     /// For a body that can never be read, throw <see cref="MessageDecodeException"/>,
-    /// <see cref="JsonException"/> or <see cref="NotSupportedException"/>. Any other exception
-    /// counts as a transient failure, as described on <see cref="IMessageTransform.DecodeAsync"/>.
+    /// <see cref="JsonException"/> or <see cref="NotSupportedException"/>:
+    /// <see cref="Message.Parse{T}"/> throws them as <see cref="MessageDecodeException"/>, and a
+    /// subscription rejects the message without requeue when its handler lets that exception
+    /// through. <see cref="Message.Parse{T}"/> throws any other exception as it is, and a
+    /// subscription handles it like any other exception of its handler (see
+    /// <see cref="SubscribeOptions.RequeueOnReject"/>).
     /// </remarks>
     T? Deserialize<T>(ReadOnlyMemory<byte> body);
 }
@@ -52,12 +56,15 @@ public interface IMessageTransform
     /// <remarks>
     /// Throw <see cref="MessageDecodeException"/> for a message that can never be decoded, for
     /// example a corrupt or tampered one: the client rejects it without requeue.
-    /// <see cref="CryptographicException"/>, <see cref="InvalidDataException"/>,
-    /// <see cref="JsonException"/> and <see cref="NotSupportedException"/> count the same. Any
-    /// other exception counts as a transient failure, for example when a key service does not
-    /// answer: a subscription handles it like an exception of its handler and requeues the
-    /// message once (see <see cref="SubscribeOptions.RequeueOnReject"/>), and
-    /// <see cref="AmqpClient.GetAsync"/> puts the message back and throws the exception.
+    /// <see cref="CryptographicException"/> and <see cref="InvalidDataException"/> count the same.
+    /// Any other exception counts as a transient failure, for example when a key service does not
+    /// answer or sends an error page that does not parse. A subscription and
+    /// <see cref="AmqpQueue.ConsumeAsync"/> then wait and requeue the message, for as long as the
+    /// failure lasts, also when <see cref="SubscribeOptions.RequeueOnReject"/> is false. The wait
+    /// is 1 second after the first failure in a row and doubles up to 30 seconds; a successful
+    /// decode resets it. <see cref="AmqpClient.GetAsync"/> puts the message back, unless it is
+    /// redelivered, and throws the exception. With <see cref="SubscribeOptions.NoAck"/> or a get
+    /// with no ack, the broker has already removed the message, so it is lost.
     /// </remarks>
     ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
         ReadOnlyMemory<byte> body,
@@ -256,13 +263,7 @@ public sealed class MessageCodecs
                     .DecodeAsync(body, context, cancellationToken)
                     .ConfigureAwait(false);
         }
-        catch (Exception e)
-            when (e
-                    is CryptographicException
-                        or InvalidDataException
-                        or JsonException
-                        or NotSupportedException
-            )
+        catch (Exception e) when (e is CryptographicException or InvalidDataException)
         {
             throw new MessageDecodeException(
                 $"Could not decode message {message.DeliveryTag} "
@@ -290,13 +291,7 @@ public sealed class MessageCodecs
                 );
             return serializer.Deserialize<T>(message.Body);
         }
-        catch (Exception e)
-            when (e
-                    is CryptographicException
-                        or InvalidDataException
-                        or JsonException
-                        or NotSupportedException
-            )
+        catch (Exception e) when (e is JsonException or NotSupportedException)
         {
             throw new MessageDecodeException(
                 $"Could not deserialize {contentType} body as {typeof(T).Name}: {e.Message}",
