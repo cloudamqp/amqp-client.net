@@ -23,18 +23,38 @@ internal sealed class FakeBroker : IAsyncDisposable
 
     public FakeBroker() => _listener.Start();
 
-    public async Task<AmqpConnection> ConnectAsync(CancellationToken ct)
+    /// <summary>
+    /// Connects a client with <paramref name="options"/>. The broker offers
+    /// <paramref name="frameMax"/> in its tune.
+    /// </summary>
+    public async Task<AmqpConnection> ConnectAsync(
+        CancellationToken ct,
+        ConnectionOptions? options = null,
+        uint frameMax = 131_072
+    )
     {
-        Task handshake = HandshakeAsync(ct);
-        _connection = await AmqpConnection.ConnectAsync(
-            $"amqp://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/",
-            ct
-        );
+        Task handshake = HandshakeAsync(frameMax, ct);
+        try
+        {
+            _connection = await AmqpConnection.ConnectAsync(
+                (options ?? new ConnectionOptions()) with
+                {
+                    Host = "127.0.0.1",
+                    Port = ((IPEndPoint)_listener.LocalEndpoint).Port,
+                },
+                ct
+            );
+        }
+        catch
+        {
+            handshake.ObserveFault();
+            throw;
+        }
         await handshake;
         return _connection;
     }
 
-    private async Task HandshakeAsync(CancellationToken ct)
+    private async Task HandshakeAsync(uint frameMax, CancellationToken ct)
     {
         _peer = await _listener.AcceptTcpClientAsync(ct);
         await _peer.GetStream().ReadExactlyAsync(new byte[8], ct);
@@ -42,7 +62,7 @@ internal sealed class FakeBroker : IAsyncDisposable
         byte[] locale = [.. U32(5), .. "en_US"u8];
         await SendAsync(0, Method.ConnectionStart, [0, 9, .. U32(0), .. plain, .. locale], ct);
         await ReadAsync(ct); // start-ok
-        await SendAsync(0, Method.ConnectionTune, [.. U16(2047), .. U32(131_072), .. U16(0)], ct);
+        await SendAsync(0, Method.ConnectionTune, [.. U16(2047), .. U32(frameMax), .. U16(0)], ct);
         await ReadAsync(ct); // tune-ok
         await ReadAsync(ct); // open
         await SendAsync(0, Method.ConnectionOpenOk, [0], ct);

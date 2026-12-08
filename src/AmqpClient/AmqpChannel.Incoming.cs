@@ -72,7 +72,7 @@ public sealed partial class AmqpChannel
                 _closeOk.TrySetResult();
                 break;
             case Method.ChannelFlow:
-                _ = ReplyFlowAsync(r.ReadUInt8() != 0);
+                _ = RefuseFlowAsync();
                 break;
             default:
                 HandleReply(method, ref r);
@@ -199,15 +199,23 @@ public sealed partial class AmqpChannel
             Connection.ReleaseChannel(this);
     }
 
-    private async Task ReplyFlowAsync(bool active)
+    private async Task RefuseFlowAsync()
     {
-        await SendIgnoringClosedAsync(
-                Method.ChannelFlowOk,
-                1,
-                active,
-                static (ref WireWriter w, in bool a) => w.WriteUInt8(Bits(a))
-            )
-            .ConfigureAwait(false);
+        const string Reason = "NOT_IMPLEMENTED - channel.flow is not supported";
+        try
+        {
+            await CloseCoreAsync(
+                    Reason,
+                    540,
+                    Method.ChannelFlow,
+                    new ChannelClosedException(Id, 540, Reason, 20, 20)
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is AmqpException or TimeoutException)
+        {
+            // Closed meanwhile, or the broker did not answer; the channel is closed either way.
+        }
     }
 
     private async Task SendIgnoringClosedAsync<TState>(
@@ -284,8 +292,12 @@ public sealed partial class AmqpChannel
         r.ReadUInt16(); // class
         r.ReadUInt16(); // weight
         ulong bodySize = r.ReadUInt64();
-        if (bodySize > (ulong)Array.MaxLength)
-            throw new AmqpProtocolException($"Body size {bodySize} on channel {Id} is too large");
+        int maxMessageSize = Connection.Options.MaxMessageSize;
+        if (bodySize > (ulong)maxMessageSize)
+            throw new AmqpProtocolException(
+                $"Body size {bodySize} on channel {Id} is larger than MaxMessageSize "
+                    + maxMessageSize
+            );
         Exception? error;
         try
         {

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -451,6 +452,70 @@ public class ConsumeTests : LowLevelTest
     {
         while (consumer.Reader.Count < count)
             await Task.Delay(20, Ct);
+    }
+
+    [Fact]
+    public async Task A_message_of_MaxMessageSize_arrives_and_a_larger_one_closes_the_connection()
+    {
+        AmqpConnection conn = await ConnectAsync(Options with { MaxMessageSize = 1000 });
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(ch);
+        await PublishConfirmedAsync(ch, "", queue, new byte[1000]);
+        await PublishConfirmedAsync(ch, "", queue, new byte[1001]);
+
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+
+        Assert.Equal(1000, (await consumer.Reader.ReadAsync(Ct)).Body.Length);
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            Within(consumer.Completion)
+        );
+        Assert.Contains("Body size 1001", e.Message);
+        Assert.Contains("MaxMessageSize 1000", e.Message);
+    }
+
+    [Fact]
+    public async Task A_header_over_MaxMessageSize_closes_the_connection_before_the_body()
+    {
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var broker = new FakeBroker();
+            AmqpConnection conn = await broker.ConnectAsync(
+                Ct,
+                new ConnectionOptions { MaxMessageSize = 1024 }
+            );
+            AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+            Task<AmqpConsumer> consume = ch.BasicConsumeAsync("q", cancellationToken: Ct);
+            Assert.Equal(Method.BasicConsume, (await broker.ReadAsync(Ct)).Method);
+            await broker.SendAsync(ch.Id, Method.BasicConsumeOk, [1, (byte)'t'], Ct);
+            AmqpConsumer consumer = await Within(consume);
+
+            await broker.SendFramesAsync(
+                [
+                    .. FakeBroker.MethodFrame(
+                        ch.Id,
+                        Method.BasicDeliver,
+                        [1, (byte)'t', .. FakeBroker.U64(1), 0, 0, 1, (byte)'q']
+                    ),
+                    .. FakeBroker.EncodeFrame(
+                        FrameType.Header,
+                        ch.Id,
+                        [.. FakeBroker.U16(60), 0, 0, .. FakeBroker.U64(1025), 0, 0]
+                    ),
+                ],
+                Ct
+            );
+
+            var e = await Assert.ThrowsAnyAsync<AmqpException>(() => Within(conn.Completion));
+            Assert.Contains(
+                $"Body size 1025 on channel {ch.Id} is larger than MaxMessageSize 1024",
+                e.Message
+            );
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(consumer.Completion));
+        });
+
+        Assert.DoesNotContain(unobserved, e =>
+            e.Message.Contains("MaxMessageSize", StringComparison.Ordinal)
+        );
     }
 
     [Fact]

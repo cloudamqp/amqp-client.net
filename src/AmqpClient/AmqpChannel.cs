@@ -96,17 +96,33 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// The broker did not answer within 30 seconds. The channel is closed anyway, and its ID is
     /// not used again on this connection.
     /// </exception>
-    public async Task CloseAsync(string reason = "", ushort code = 200)
+    public Task CloseAsync(string reason = "", ushort code = 200) =>
+        CloseCoreAsync(
+            reason,
+            code,
+            0,
+            new ChannelClosedException($"Channel {Id} closed by the client")
+        );
+
+    /// <summary>
+    /// Closes the channel with the class and method ID of <paramref name="method"/>, the method
+    /// that caused the close, or 0. Sends fail with <paramref name="closing"/>.
+    /// </summary>
+    private async Task CloseCoreAsync(
+        string reason,
+        ushort code,
+        uint method,
+        ChannelClosedException closing
+    )
     {
         if (IsClosed)
             return;
         int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
-        var closing = new ChannelClosedException($"Channel {Id} closed by the client");
         try
         {
             await Connection
                 .WriteAsync(
-                    (channel: this, closing, reason, code, size),
+                    (channel: this, closing, reason, code, method, size),
                     static (output, s) =>
                     {
                         AmqpChannel ch = s.channel;
@@ -118,7 +134,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
                         );
                         w.WriteUInt16(s.code);
                         w.WriteShortString(s.reason);
-                        w.WriteUInt32(0);
+                        w.WriteUInt32(s.method);
                         FrameWriter.Finish(output, s.size);
                         Volatile.Write(ref ch._closing, s.closing);
                     },

@@ -72,11 +72,20 @@ public sealed record ConnectionOptions
     /// </summary>
     public int MaxPendingWriteBytes { get; init; } = 4 * 1024 * 1024;
 
+    /// <summary>
+    /// Largest body in bytes of a message from the broker. The default is 128 MiB, the default
+    /// limit of LavinMQ; RabbitMQ 4 allows 16 MiB by default. The client checks the size that the
+    /// header frame announces, before it allocates the body, and closes the connection when it is
+    /// larger. Must be 1 to <see cref="Array.MaxLength"/>.
+    /// </summary>
+    public int MaxMessageSize { get; init; } = 128 * 1024 * 1024;
+
     /// <summary>Parses an <c>amqp://</c> or <c>amqps://</c> URI.</summary>
     /// <remarks>
     /// Query parameters: <c>heartbeat</c>, <c>frame_max</c>, <c>channel_max</c>,
     /// <c>connection_name</c> (or <c>name</c>), <c>verify_peer</c>, <c>connect_timeout</c>
-    /// (seconds) and <c>keepalive</c> (<c>idle:interval:count</c>).
+    /// (seconds), <c>keepalive</c> (<c>idle:interval:count</c>) and <c>max_message_size</c>
+    /// (bytes).
     /// </remarks>
     public static ConnectionOptions Parse(string uri)
     {
@@ -145,6 +154,7 @@ public sealed record ConnectionOptions
                     ConnectTimeout = TimeSpan.FromSeconds(ParseSeconds(key, value)),
                 },
                 "keepalive" => options with { Keepalive = ParseKeepalive(value) },
+                "max_message_size" => options with { MaxMessageSize = ParseInt(key, value) },
                 _ => options,
             };
         }
@@ -217,6 +227,12 @@ public sealed record ConnectionOptions
                 nameof(MaxPendingWriteBytes),
                 MaxPendingWriteBytes,
                 "Must be positive"
+            );
+        if (MaxMessageSize < 1 || MaxMessageSize > Array.MaxLength)
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxMessageSize),
+                MaxMessageSize,
+                $"Must be 1 to {Array.MaxLength}"
             );
     }
 
