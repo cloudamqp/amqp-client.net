@@ -307,6 +307,29 @@ public class RpcTests
     }
 
     [Theory]
+    [InlineData(-2.0)]
+    [InlineData(50.0 * 24 * 60 * 60 * 1000)]
+    public async Task RpcCallAsync_refuses_a_timeout_out_of_range_before_it_publishes(
+        double timeoutMs
+    )
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            client.RpcCallAsync(
+                queue.Name,
+                "hi",
+                TimeSpan.FromMilliseconds(timeoutMs),
+                cancellationToken: Wait.Ct
+            )
+        );
+
+        await Task.Delay(200, Wait.Ct);
+        Assert.Equal(0u, (await client.PassiveDeclareAsync(queue.Name)).MessageCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_throwing_server_handler_makes_the_caller_time_out(bool withOptions)

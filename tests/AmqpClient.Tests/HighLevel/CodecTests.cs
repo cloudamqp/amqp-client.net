@@ -536,13 +536,15 @@ public class CodecTests
             names.Queue("cancel-in-backoff"),
             cancellationToken: Wait.Ct
         );
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
         Subscription subscription = await queue.SubscribeAsync(
             _ => Task.CompletedTask,
             cancellationToken: Wait.Ct
         );
 
-        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
         await Wait.UntilAsync(() => kms.Calls == 1, "the failed decode");
+        await Task.Delay(200, Wait.Ct);
         await queue.DeleteAsync(cancellationToken: Wait.Ct);
 
         await Assert.ThrowsAsync<ConsumerCancelledException>(() =>

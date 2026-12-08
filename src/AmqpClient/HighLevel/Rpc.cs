@@ -120,9 +120,13 @@ public sealed partial class AmqpClient
     {
         ArgumentNullException.ThrowIfNull(queue);
         TimeSpan wait = timeout ?? TimeSpan.FromSeconds(30);
-        if (wait < TimeSpan.Zero && wait != Timeout.InfiniteTimeSpan)
-            throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "Must not be negative");
         long ms = (long)Math.Ceiling(wait.TotalMilliseconds);
+        if (wait != Timeout.InfiniteTimeSpan && (ms < 0 || ms > uint.MaxValue - 1))
+            throw new ArgumentOutOfRangeException(
+                nameof(timeout),
+                timeout,
+                "Must not be negative or longer than about 49.7 days"
+            );
         Properties callProperties = (properties ?? new Properties()) with
         {
             CorrelationId = RandomNumberGenerator.GetHexString(32, lowercase: true),

@@ -338,8 +338,7 @@ public sealed class Subscription : IAsyncDisposable
                 cancellationToken
             );
             // WhenAny ignores the cancellation
-            await Task.WhenAny(Task.Delay(delay, wait.Token), consumer.Completion)
-                .ConfigureAwait(false);
+            await Task.WhenAny(Task.Delay(delay, wait.Token), consumer.Ended).ConfigureAwait(false);
         }
         try
         {

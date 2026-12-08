@@ -26,6 +26,9 @@ namespace CloudAMQP.Amqp;
 /// </remarks>
 public sealed class AmqpConsumer : IAsyncDisposable
 {
+    private readonly TaskCompletionSource _ended = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private readonly Channel<Message> _messages =
         System.Threading.Channels.Channel.CreateUnbounded<Message>(
             new UnboundedChannelOptions
@@ -101,9 +104,13 @@ public sealed class AmqpConsumer : IAsyncDisposable
 
     internal void Deliver(Message message) => _messages.Writer.TryWrite(message);
 
+    /// <summary>Completes when the consumer ends, also while buffered messages are left.</summary>
+    internal Task Ended => _ended.Task;
+
     internal void Complete(Exception? error = null)
     {
         _messages.Writer.TryComplete(error);
+        _ended.TrySetResult();
         // The broker delivers these again, and an ack on the closed channel would fail
         if (Channel.IsClosed && !NoAck)
         {
