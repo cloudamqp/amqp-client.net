@@ -468,6 +468,50 @@ public class CodecTests
         );
     }
 
+    [Fact]
+    public async Task An_rpc_server_without_decode_retries_dead_letters_a_request_at_once()
+    {
+        await using var names = new Names();
+        await using var caller = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await using var server = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(
+                    new AesGcmEncryption(new Kms(int.MaxValue))
+                ),
+            }
+        );
+        var (queue, dlq) = await DeadLetteredQueueAsync(server, names);
+        int errors = 0;
+        await server.RpcServerAsync<string, string>(
+            queue.Name,
+            request => Task.FromResult(request!),
+            new SubscribeOptions
+            {
+                RetryTransientDecodeFailures = false,
+                OnError = (_, _) => Interlocked.Increment(ref errors),
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            caller.RpcCallAsync(
+                queue.Name,
+                Secret,
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken: Wait.Ct
+            )
+        );
+
+        await Wait.UntilAsync(
+            async () => (await server.PassiveDeclareAsync(dlq.Name)).MessageCount == 1,
+            "the dead-lettered request"
+        );
+        Assert.Equal(1, Volatile.Read(ref errors));
+    }
+
     [Theory]
     [InlineData("tampered ciphertext", typeof(AuthenticationTagMismatchException))]
     [InlineData("invalid json", typeof(JsonException))]

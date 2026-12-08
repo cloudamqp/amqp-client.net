@@ -154,7 +154,8 @@ public sealed partial class AmqpClient
     /// not copied from the request. If the handler throws or the request can never be decoded,
     /// the request is rejected without requeue and the caller times out:
     /// <see cref="SubscribeOptions.RequeueOnReject"/> is not used. A request whose decode fails for
-    /// a transient reason is requeued after a wait, as in a subscription.
+    /// a transient reason is requeued after a wait, as in a subscription, unless
+    /// <see cref="SubscribeOptions.RetryTransientDecodeFailures"/> is false.
     /// </summary>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,
