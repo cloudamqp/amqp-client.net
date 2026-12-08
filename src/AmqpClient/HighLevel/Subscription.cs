@@ -36,6 +36,7 @@ public sealed class Subscription : IAsyncDisposable
         SubscribeOptions options
     )
     {
+        _completion.Task.ObserveFault();
         _client = client;
         Queue = queue;
         _handler = handler;
@@ -63,7 +64,8 @@ public sealed class Subscription : IAsyncDisposable
     /// <see cref="ClientOptions.MaxRetries"/> times after a reconnect or after its channel closed,
     /// and with <see cref="ConnectionClosedException"/> if the client gave up reconnecting. Without
     /// <see cref="ClientOptions.MaxRetries"/>, a subscription that the broker keeps refusing does
-    /// not complete: it keeps trying.
+    /// not complete: it keeps trying. Reading it is optional: an unread fault does not reach
+    /// <see cref="TaskScheduler.UnobservedTaskException"/>.
     /// </summary>
     public Task Completion => _completion.Task;
 

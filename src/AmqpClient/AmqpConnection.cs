@@ -53,6 +53,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     private AmqpConnection(ConnectionOptions options, Socket socket, Stream stream)
     {
+        _completion.Task.ObserveFault();
         _options = options;
         _socket = socket;
         _stream = stream;
@@ -100,7 +101,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     /// <summary>
     /// Completes when the connection closes. Faults with <see cref="ConnectionClosedException"/>
-    /// unless the client closed it.
+    /// unless the client closed it. Reading it is optional: an unread fault does not reach
+    /// <see cref="TaskScheduler.UnobservedTaskException"/>.
     /// </summary>
     public Task Completion => _completion.Task;
 

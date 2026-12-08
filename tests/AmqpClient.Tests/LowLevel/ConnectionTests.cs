@@ -425,6 +425,27 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task A_broker_close_that_nobody_reads_leaves_no_unobserved_exception()
+    {
+        string reason = Broker.Name("unread-close");
+
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var broker = new FakeBroker();
+            AmqpConnection conn = await broker.ConnectAsync(Ct);
+            byte[] close = [.. FakeBroker.U16(320), .. FakeBroker.ShortString(reason), 0, 0, 0, 0];
+            await broker.SendAsync(0, Method.ConnectionClose, close, Ct);
+            Assert.Equal(Method.ConnectionCloseOk, (await broker.ReadAsync(Ct)).Method);
+            await Within(conn.EventLoop);
+            Assert.True(conn.IsClosed);
+        });
+
+        Assert.DoesNotContain(unobserved, e =>
+            e.Message.Contains(reason, StringComparison.Ordinal)
+        );
+    }
+
+    [Fact]
     public async Task A_close_after_a_cancelled_UpdateSecretAsync_leaves_no_unobserved_exception()
     {
         string reason = Broker.Name("update-secret");

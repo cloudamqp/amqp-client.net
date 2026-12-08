@@ -442,6 +442,27 @@ public class SubscribeTests
     }
 
     [Fact]
+    public async Task A_broker_cancel_that_nobody_reads_leaves_no_unobserved_exception()
+    {
+        await using var names = new Names();
+        string name = names.Queue("unread-cancel");
+
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var client = await Clients.StartAsync();
+            var queue = await client.QueueAsync(name, cancellationToken: Wait.Ct);
+            var subscription = await queue.SubscribeAsync(
+                _ => Task.CompletedTask,
+                cancellationToken: Wait.Ct
+            );
+            await Mgmt.DeleteQueueAsync(name);
+            await Wait.UntilAsync(() => subscription.IsStopped, "the subscription to stop");
+        });
+
+        Assert.DoesNotContain(unobserved, e => e.Message.Contains(name, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Parse_reads_json_and_strings_in_a_handler()
     {
         await using var client = await Clients.StartAsync();
