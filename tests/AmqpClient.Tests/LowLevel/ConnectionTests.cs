@@ -335,6 +335,20 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task CloseAsync_with_a_too_long_reason_keeps_the_connection_usable()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => conn.CloseAsync(new string('x', 256)));
+
+        Task close = conn.CloseAsync();
+        Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(0, Method.ConnectionCloseOk, [], Ct);
+        await Within(close);
+    }
+
+    [Fact]
     public async Task DisposeAsync_can_run_twice()
     {
         AmqpConnection conn = await AmqpConnection.ConnectAsync(Broker.Uri, Ct);
