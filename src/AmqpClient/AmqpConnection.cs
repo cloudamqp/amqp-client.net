@@ -315,6 +315,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         }
         finally
         {
+            _updateSecretOk?.Task.ObserveFault();
             _updateSecretLock.Release();
         }
     }

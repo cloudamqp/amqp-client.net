@@ -1,4 +1,5 @@
 using System.Reflection;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -192,6 +193,25 @@ public class ConfirmTrackerTests
         tracker.Settle(1, multiple: false, ack: false);
         Assert.False(await tracker.WaitForAllAsync(Ct));
         Assert.True(await tracker.WaitForAllAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_close_after_a_canceled_wait_leaves_no_unobserved_exception()
+    {
+        var closed = new ChannelClosedException("closed");
+
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            var tracker = new ConfirmTracker();
+            tracker.Register(null);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            ValueTask<bool> abandoned = tracker.WaitForAllAsync(cts.Token);
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await abandoned);
+            tracker.Close(closed);
+        });
+
+        Assert.DoesNotContain(unobserved, e => e.InnerException == closed);
     }
 
     [Fact]

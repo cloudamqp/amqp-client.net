@@ -94,10 +94,24 @@ public sealed partial class AmqpChannel
             )
             .ConfigureAwait(false);
         ValueTask<bool> confirm = waiter.Task;
+        bool ack;
         // AsTask allocates, so only pay for it when the caller can cancel
-        bool ack = cancellationToken.CanBeCanceled
-            ? await confirm.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false)
-            : await confirm.ConfigureAwait(false);
+        if (cancellationToken.CanBeCanceled)
+        {
+            Task<bool> confirmed = confirm.AsTask();
+            try
+            {
+                ack = await confirmed.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                confirmed.ObserveFault();
+            }
+        }
+        else
+        {
+            ack = await confirm.ConfigureAwait(false);
+        }
         if (!ack)
             throw new PublishNackedException(
                 $"The broker nacked the message to exchange '{exchange}', "
@@ -295,6 +309,7 @@ public sealed partial class AmqpChannel
         finally
         {
             Interlocked.CompareExchange(ref _rpc, null, pending);
+            pending.Result.Task.ObserveFault();
             _rpcLock.Release();
         }
     }

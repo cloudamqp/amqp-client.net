@@ -16,16 +16,12 @@ public sealed class LifecycleFuzzDefinition;
 /// parallel runs, because a failure found among parallel runs often depends on their load.
 /// </summary>
 /// <remarks>
-/// AMQP_FUZZ_STRICT=1 also fails on unobserved task exceptions (#79); make it the default once
-/// that is fixed. The test runs alone, so that the check for unobserved task exceptions sees only
-/// its own.
+/// The test fails on unobserved task exceptions; it runs alone, so that the check sees only its
+/// own.
 /// </remarks>
 [Collection(nameof(LifecycleFuzzTests))]
 public class LifecycleFuzzTests
 {
-    private static readonly bool Strict =
-        Environment.GetEnvironmentVariable("AMQP_FUZZ_STRICT") == "1";
-
     [Fact]
     public async Task Random_lifecycles_keep_to_the_protocol_and_every_call_ends()
     {
@@ -77,17 +73,13 @@ public class LifecycleFuzzTests
             $"{seeds.Length} runs, {unobserved.Count} unobserved task exceptions"
         );
         Assert.True(
-            failed.IsEmpty && (unobserved.IsEmpty || !Strict),
+            failed.IsEmpty && unobserved.IsEmpty,
             $"{failed.Count} of {seeds.Length} runs failed; replay a seed with AMQP_FUZZ_SEED, "
                 + "which runs it 8 times in parallel.\n"
                 + string.Join("\n", failed.Select(r => r.Split('\n')[0]))
                 + "\n\n"
                 + string.Join("\n\n", failed.Take(3))
-                + (
-                    Strict
-                        ? string.Concat(unobserved.Select(e => $"\nUnobserved task exception: {e}"))
-                        : ""
-                )
+                + string.Concat(unobserved.Select(e => $"\nUnobserved task exception: {e}"))
         );
     }
 
