@@ -89,7 +89,8 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// queues. Once the close is sent, every send on the channel throws
     /// <see cref="ChannelClosedException"/>, while deliveries and confirms that the broker sent
     /// before it are still handled. A second call during the close sends nothing and waits for
-    /// the close-ok too.
+    /// the close-ok too. A call while the connection closes sends nothing and returns once the
+    /// connection is closed.
     /// </summary>
     /// <exception cref="TimeoutException">
     /// The broker did not answer within 30 seconds. The channel is closed anyway, and its ID is
@@ -124,6 +125,10 @@ public sealed partial class AmqpChannel : IAsyncDisposable
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
+            await _closeOk.Task.WaitAsync(CloseTimeout).ConfigureAwait(false);
+        }
+        catch (ConnectionClosedException)
+        {
             await _closeOk.Task.WaitAsync(CloseTimeout).ConfigureAwait(false);
         }
         finally

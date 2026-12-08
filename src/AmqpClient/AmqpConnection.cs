@@ -48,6 +48,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private long _lastReadTicks;
     private long _lastWriteTicks;
     private volatile bool _blocked;
+    private int _closeStarted;
+    private bool _closeSent; // Under the write gate
 
     private AmqpConnection(ConnectionOptions options, Socket socket, Stream stream)
     {
@@ -375,7 +377,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// <summary>
     /// Closes the connection gracefully. Sends connection.close and waits for the broker's
     /// close-ok, at most 5 seconds in total, also when the write buffer is full; then closes the
-    /// socket.
+    /// socket. Once connection.close is sent, every send on the connection and its channels throws
+    /// <see cref="ConnectionClosedException"/>. A second call during the close sends nothing and
+    /// waits for the close-ok too.
     /// </summary>
     public async Task CloseAsync(string reason = "", ushort code = 200)
     {
@@ -386,12 +390,17 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 .ConfigureAwait(false);
             return;
         }
+        int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
         using var timeout = new CancellationTokenSource(CloseTimeout);
         try
         {
-            if (!_blocked)
+            if (Interlocked.Exchange(ref _closeStarted, 1) == 1)
             {
-                await WriteCloseAsync(reason, code, timeout.Token).ConfigureAwait(false);
+                await _closeOk.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            else if (!_blocked)
+            {
+                await WriteCloseAsync(reason, code, size, timeout.Token).ConfigureAwait(false);
                 await _closeOk.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
             }
         }
@@ -410,12 +419,11 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private ValueTask WriteCloseAsync(
         string reason,
         ushort code,
+        int size,
         CancellationToken cancellationToken
-    )
-    {
-        int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
-        return WriteAsync(
-            (reason, code, size),
+    ) =>
+        WriteAsync(
+            (connection: this, reason, code, size),
             static (output, s) =>
             {
                 var w = new WireWriter(
@@ -425,10 +433,10 @@ public sealed partial class AmqpConnection : IAsyncDisposable
                 w.WriteShortString(s.reason);
                 w.WriteUInt32(0);
                 FrameWriter.Finish(output, s.size);
+                s.connection._closeSent = true;
             },
             cancellationToken
         );
-    }
 
     /// <summary>Closes the connection.</summary>
     public async ValueTask DisposeAsync()

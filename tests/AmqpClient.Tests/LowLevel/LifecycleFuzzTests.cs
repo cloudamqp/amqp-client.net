@@ -16,8 +16,9 @@ public sealed class LifecycleFuzzDefinition;
 /// parallel runs, because a failure found among parallel runs often depends on their load.
 /// </summary>
 /// <remarks>
-/// AMQP_FUZZ_STRICT=1 also fails on #78 and #79; make it the default once they are fixed. The test
-/// runs alone, so that the check for unobserved task exceptions sees only its own.
+/// AMQP_FUZZ_STRICT=1 also fails on unobserved task exceptions (#79); make it the default once
+/// that is fixed. The test runs alone, so that the check for unobserved task exceptions sees only
+/// its own.
 /// </remarks>
 [Collection(nameof(LifecycleFuzzTests))]
 public class LifecycleFuzzTests
@@ -152,7 +153,7 @@ public class LifecycleFuzzTests
         {
             try
             {
-                await using (_broker = new CheckingBroker(Log, sendsAfterCloseAllowed: !Strict))
+                await using (_broker = new CheckingBroker(Log))
                 {
                     using (var connect = new CancellationTokenSource(Bound))
                         _conn = await _broker.ConnectAsync(connect.Token);
