@@ -27,8 +27,7 @@ namespace CloudAMQP.Amqp.Tests.Support;
 /// frame that crossed a send is never reported.
 /// </para>
 /// </remarks>
-internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAllowed)
-    : IAsyncDisposable
+internal sealed class CheckingBroker(Action<string> log) : IAsyncDisposable
 {
     /// <summary>The ID of a request whose arguments carry none.</summary>
     public const int NoId = -1;
@@ -470,7 +469,7 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
         if (frame.Channel == 0)
             CheckConnectionFrame(frame);
         else if (_clientClose)
-            AfterClientClose(frame);
+            Violation($"{Describe(frame)} after connection.close");
         else
             CheckChannelFrame(frame);
     }
@@ -481,7 +480,7 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
         uint method = frame.Method;
         if (_clientClose && !(method == Method.ConnectionCloseOk && _brokerClose))
         {
-            AfterClientClose(frame);
+            Violation($"{Describe(frame)} after connection.close");
             return;
         }
         switch (method)
@@ -600,14 +599,6 @@ internal sealed class CheckingBroker(Action<string> log, bool sendsAfterCloseAll
         _received.Add(request.Id);
         if (!_brokerClose)
             ch.Pending.Add(request);
-    }
-
-    private void AfterClientClose(FakeBroker.Frame frame)
-    {
-        if (sendsAfterCloseAllowed)
-            log($"broker discards {Describe(frame)} after connection.close");
-        else
-            Violation($"{Describe(frame)} after connection.close");
     }
 
     private void Violation(string message)

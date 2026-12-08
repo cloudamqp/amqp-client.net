@@ -286,6 +286,69 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Nothing_is_sent_after_connection_close()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        Task close = conn.CloseAsync();
+        Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
+        Task<byte[]> rest = broker.ReadToEndAsync(Ct);
+
+        Task open = conn.OpenChannelAsync(Ct);
+        Task qos = ch.BasicQosAsync(1, cancellationToken: Ct);
+        Task second = conn.CloseAsync();
+        Task closeChannel = ch.CloseAsync();
+        await Task.Delay(300, Ct); // Time for anything sent to arrive
+        Assert.False(second.IsCompleted);
+        Assert.False(closeChannel.IsCompleted);
+        await broker.SendAsync(0, Method.ConnectionCloseOk, [], Ct);
+
+        await Within(Task.WhenAll(close, second, closeChannel));
+        Assert.Empty(
+            Frames(await Within(rest))
+                .Select(f => Method.Name(BinaryPrimitives.ReadUInt32BigEndian(f.AsSpan(7))))
+        );
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(open));
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(qos));
+        Assert.True(conn.Completion.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Only_close_ok_is_sent_after_connection_close_when_the_broker_closes_too()
+    {
+        byte[] closeOk = FakeBroker.MethodFrame(0, Method.ConnectionCloseOk, []);
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        Task close = conn.CloseAsync();
+        Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
+        Task<byte[]> rest = broker.ReadToEndAsync(Ct);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", "q", cancellationToken: Ct).AsTask()
+        );
+
+        await broker.SendCloseAsync(Ct);
+
+        await Within(close);
+        Assert.Equal([closeOk], Frames(await Within(rest)));
+    }
+
+    [Fact]
+    public async Task CloseAsync_with_a_too_long_reason_keeps_the_connection_usable()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => conn.CloseAsync(new string('x', 256)));
+
+        Task close = conn.CloseAsync();
+        Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(0, Method.ConnectionCloseOk, [], Ct);
+        await Within(close);
+    }
+
+    [Fact]
     public async Task DisposeAsync_can_run_twice()
     {
         AmqpConnection conn = await AmqpConnection.ConnectAsync(Broker.Uri, Ct);

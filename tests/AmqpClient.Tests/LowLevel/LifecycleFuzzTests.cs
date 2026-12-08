@@ -17,15 +17,11 @@ public sealed class LifecycleFuzzDefinition;
 /// </summary>
 /// <remarks>
 /// The test fails on unobserved task exceptions; it runs alone, so that the check sees only its
-/// own. AMQP_FUZZ_STRICT=1 also fails on frames sent after connection.close (#78); make it the
-/// default once that is fixed.
+/// own.
 /// </remarks>
 [Collection(nameof(LifecycleFuzzTests))]
 public class LifecycleFuzzTests
 {
-    private static readonly bool Strict =
-        Environment.GetEnvironmentVariable("AMQP_FUZZ_STRICT") == "1";
-
     [Fact]
     public async Task Random_lifecycles_keep_to_the_protocol_and_every_call_ends()
     {
@@ -149,7 +145,7 @@ public class LifecycleFuzzTests
         {
             try
             {
-                await using (_broker = new CheckingBroker(Log, sendsAfterCloseAllowed: !Strict))
+                await using (_broker = new CheckingBroker(Log))
                 {
                     using (var connect = new CancellationTokenSource(Bound))
                         _conn = await _broker.ConnectAsync(connect.Token);

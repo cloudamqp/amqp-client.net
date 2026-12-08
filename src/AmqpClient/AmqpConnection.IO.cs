@@ -35,6 +35,8 @@ public sealed partial class AmqpConnection
             if (pending.IsCompleted)
             {
                 ThrowIfClosed();
+                if (_closeSent)
+                    throw new ConnectionClosedException("Connection closed by the client");
                 write(_outgoing.Writer, state);
 #pragma warning disable CA2012 // Consumed once on each path: Result when done, else AsTask
                 ValueTask<FlushResult> flush = _outgoing.Writer.FlushAsync(CancellationToken.None);
