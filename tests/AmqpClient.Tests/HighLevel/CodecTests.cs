@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -469,6 +471,120 @@ public class CodecTests
     }
 
     [Fact]
+    public async Task The_wait_before_a_requeue_doubles_and_resets_after_a_decode()
+    {
+        await using var names = new Names();
+        int failures = 3;
+        var codecs = new MessageCodecs().AddTransform(
+            new HookTransform(decode: _ =>
+                Interlocked.Decrement(ref failures) >= 0
+                    ? throw new TimeoutException("key service timed out")
+                    : Task.CompletedTask
+            )
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = codecs }
+        );
+        client.DecodeRetryDelay = TimeSpan.FromMilliseconds(100);
+        var queue = await client.QueueAsync(names.Queue("backoff"), cancellationToken: Wait.Ct);
+        var clock = Stopwatch.StartNew();
+        var errors = new ConcurrentQueue<TimeSpan>();
+        var handled = new ConcurrentQueue<TimeSpan>();
+        await queue.SubscribeAsync(
+            _ =>
+            {
+                handled.Enqueue(clock.Elapsed);
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (_, _) => errors.Enqueue(clock.Elapsed) },
+            Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => handled.Count == 1, "the first message handled");
+        Volatile.Write(ref failures, 1);
+        await queue.PublishAsync("two", cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => handled.Count == 2, "the second message handled");
+
+        TimeSpan[] e = [.. errors];
+        TimeSpan[] h = [.. handled];
+        Assert.Equal(4, e.Length);
+        Assert.True(e[1] - e[0] >= TimeSpan.FromMilliseconds(95));
+        Assert.True(e[2] - e[1] >= TimeSpan.FromMilliseconds(190));
+        Assert.True(h[0] - e[2] >= TimeSpan.FromMilliseconds(380));
+        Assert.InRange(h[1] - e[3], TimeSpan.FromMilliseconds(95), TimeSpan.FromMilliseconds(799));
+    }
+
+    [Fact]
+    public async Task A_broker_cancel_ends_the_wait_before_a_requeue()
+    {
+        await using var names = new Names();
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var kms = new Kms(int.MaxValue);
+        await using var consumer = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(kms)),
+            }
+        );
+        consumer.DecodeRetryDelay = consumer.MaxDecodeRetryDelay = TimeSpan.FromMinutes(10);
+        var queue = await consumer.QueueAsync(
+            names.Queue("cancel-in-backoff"),
+            cancellationToken: Wait.Ct
+        );
+        Subscription subscription = await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            cancellationToken: Wait.Ct
+        );
+
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => kms.Calls == 1, "the failed decode");
+        await queue.DeleteAsync(cancellationToken: Wait.Ct);
+
+        await Assert.ThrowsAsync<ConsumerCancelledException>(() =>
+            Wait.For(subscription.Completion)
+        );
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_goes_on_after_a_connection_loss_while_it_waits_to_requeue()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var kms = new Kms(1);
+        await using var consumer = await Clients.StartAsync(
+            proxy.Uri(),
+            new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(kms)),
+            }
+        );
+        consumer.DecodeRetryDelay = consumer.MaxDecodeRetryDelay = TimeSpan.FromMinutes(10);
+        var queue = await consumer.QueueAsync(
+            names.Queue("consume-cut"),
+            cancellationToken: Wait.Ct
+        );
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
+
+        await using var messages = queue
+            .ConsumeAsync(cancellationToken: Wait.Ct)
+            .GetAsyncEnumerator(Wait.Ct);
+        Task<bool> next = messages.MoveNextAsync().AsTask();
+        await Wait.UntilAsync(() => kms.Calls == 1, "the failed decode");
+        proxy.Cut();
+
+        Assert.True(await Wait.For(next));
+        Assert.Equal(Secret, messages.Current.BodyString);
+        Assert.True(messages.Current.Redelivered);
+        await messages.Current.AckAsync(Wait.Ct);
+    }
+
+    [Fact]
     public async Task An_rpc_server_without_decode_retries_dead_letters_a_request_at_once()
     {
         await using var names = new Names();
@@ -707,6 +823,8 @@ public class CodecTests
     private sealed class Kms(int failures, Type? failure = null) : IEncryptionKeyProvider
     {
         private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
 
         public string CurrentKeyId => "k1";
 

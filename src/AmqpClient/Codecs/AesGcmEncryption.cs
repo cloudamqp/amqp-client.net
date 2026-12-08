@@ -28,7 +28,8 @@ public interface IEncryptionKeyProvider
     /// <remarks>
     /// Throw <see cref="MessageDecodeException"/> for a key ID that does not exist, as
     /// <see cref="StaticKeyRing"/> does: the message can never be decrypted, so the client rejects
-    /// it without requeue. Any other exception counts as a transient failure, for example when a
+    /// it without requeue. <see cref="CryptographicException"/> and
+    /// <see cref="System.IO.InvalidDataException"/> count the same. Any other exception counts as a transient failure, for example when a
     /// key management service does not answer: a subscription waits and requeues the message, as
     /// described on <see cref="IMessageTransform.DecodeAsync"/>.
     /// </remarks>

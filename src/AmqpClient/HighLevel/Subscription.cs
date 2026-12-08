@@ -241,7 +241,7 @@ public sealed class Subscription : IAsyncDisposable
                 {
                     // After a stop, leave the rest unacked so closing the channel requeues them
                     while (!IsStopped && consumer.Reader.TryRead(out Message? message))
-                        await HandleAsync(message).ConfigureAwait(false);
+                        await HandleAsync(message, consumer).ConfigureAwait(false);
                     if (IsStopped)
                         return;
                 }
@@ -269,7 +269,7 @@ public sealed class Subscription : IAsyncDisposable
         return true;
     }
 
-    private async Task HandleAsync(Message message)
+    private async Task HandleAsync(Message message, AmqpConsumer consumer)
     {
         try
         {
@@ -286,7 +286,8 @@ public sealed class Subscription : IAsyncDisposable
         catch (Exception e)
 #pragma warning restore CA1031
         {
-            await RejectUndecodedAsync(message, e, CancellationToken.None).ConfigureAwait(false);
+            await RejectUndecodedAsync(message, consumer, e, CancellationToken.None)
+                .ConfigureAwait(false);
             return;
         }
         Volatile.Write(ref _decodeFailures, 0);
@@ -312,10 +313,12 @@ public sealed class Subscription : IAsyncDisposable
     /// <see cref="AmqpClient.DecodeRetryDelay"/> after the first failure in a row, doubling up to
     /// <see cref="AmqpClient.MaxDecodeRetryDelay"/>, and then requeues the message, unless
     /// <see cref="SubscribeOptions.RetryTransientDecodeFailures"/> is false. The wait ends at once
-    /// when the subscription stops or <paramref name="cancellationToken"/> is cancelled.
+    /// when the subscription stops, <paramref name="consumer"/> ends or
+    /// <paramref name="cancellationToken"/> is cancelled.
     /// </summary>
     private async Task RejectUndecodedAsync(
         Message message,
+        AmqpConsumer consumer,
         Exception error,
         CancellationToken cancellationToken
     )
@@ -336,10 +339,17 @@ public sealed class Subscription : IAsyncDisposable
                 cancellationToken
             );
             // WhenAny ignores the cancellation
-            await Task.WhenAny(Task.Delay(delay, wait.Token)).ConfigureAwait(false);
+            await Task.WhenAny(Task.Delay(delay, wait.Token), consumer.Completion)
+                .ConfigureAwait(false);
         }
-        await SettleAsync(message.RejectAsync(requeue, CancellationToken.None))
-            .ConfigureAwait(false);
+        try
+        {
+            await message.RejectAsync(requeue, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (AmqpException e)
+        {
+            Log.SettleFailed(_client.Logger, Queue.Name, e.Message);
+        }
     }
 
     private void Report(Message message, Exception error)
@@ -417,7 +427,8 @@ public sealed class Subscription : IAsyncDisposable
                         )
                     )
                 {
-                    await RejectUndecodedAsync(message, e, cancellationToken).ConfigureAwait(false);
+                    await RejectUndecodedAsync(message, consumer, e, cancellationToken)
+                        .ConfigureAwait(false);
                     continue;
                 }
                 catch (AmqpException e)
