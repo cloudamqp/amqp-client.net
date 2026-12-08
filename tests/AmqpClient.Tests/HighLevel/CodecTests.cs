@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.HighLevel;
@@ -346,7 +348,7 @@ public class CodecTests
     }
 
     [Fact]
-    public async Task A_timeout_in_a_transform_dead_letters_the_message_and_the_worker_goes_on()
+    public async Task A_timeout_in_a_transform_requeues_the_message_once_and_the_worker_goes_on()
     {
         await using var names = new Names();
         var codecs = new MessageCodecs().AddTransform(
@@ -357,14 +359,14 @@ public class CodecTests
         );
         var (queue, dlq) = await DeadLetteredQueueAsync(client, names);
         int handled = 0;
-        var errors = new ConcurrentQueue<Exception>();
+        var errors = new ConcurrentQueue<(bool Redelivered, Exception Error)>();
         await queue.SubscribeAsync(
             _ =>
             {
                 Interlocked.Increment(ref handled);
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m.Redelivered, e)) },
             Wait.Ct
         );
 
@@ -375,13 +377,187 @@ public class CodecTests
             async () => await Mgmt.QueueCountAsync(dlq.Name, "messages_ready") == 2,
             "two dead-lettered messages"
         );
-        Assert.Equal(2, errors.Count);
-        Assert.All(errors, e =>
-            Assert.IsType<TaskCanceledException>(
-                Assert.IsType<MessageDecodeException>(e).InnerException
-            )
-        );
+        Assert.Equal(4, errors.Count);
+        Assert.All(errors, e => Assert.IsType<TaskCanceledException>(e.Error));
+        Assert.Equal(2, errors.Count(e => e.Redelivered));
         Assert.Equal(0, Volatile.Read(ref handled));
+    }
+
+    [Fact]
+    public async Task A_key_provider_outage_requeues_the_message_once_before_it_dead_letters_it()
+    {
+        await using var names = new Names();
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await using var consumer = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(
+                    new AesGcmEncryption(new Kms(failures: int.MaxValue))
+                ),
+            }
+        );
+        var (queue, dlq) = await DeadLetteredQueueAsync(consumer, names);
+        var errors = new ConcurrentQueue<(bool Redelivered, Exception Error)>();
+        await queue.SubscribeAsync(
+            _ => Task.CompletedTask,
+            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m.Redelivered, e)) },
+            Wait.Ct
+        );
+
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(
+            async () => (await consumer.PassiveDeclareAsync(dlq.Name)).MessageCount == 1,
+            "the dead-lettered message"
+        );
+        Assert.Collection(
+            errors,
+            first =>
+            {
+                Assert.False(first.Redelivered);
+                Assert.IsType<TimeoutException>(first.Error);
+            },
+            second =>
+            {
+                Assert.True(second.Redelivered);
+                Assert.IsType<TimeoutException>(second.Error);
+            }
+        );
+        AssertEncrypted(await RawGetAsync(dlq.Name));
+    }
+
+    [Theory]
+    [InlineData("tampered ciphertext", typeof(AuthenticationTagMismatchException))]
+    [InlineData("invalid json", typeof(JsonException))]
+    [InlineData("corrupt gzip", typeof(InvalidDataException))]
+    public async Task A_bad_message_is_dead_lettered_on_the_first_delivery(
+        string scenario,
+        Type cause
+    )
+    {
+        await using var names = new Names();
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await using var consumer = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs()
+                    .AddTransform(new GzipTransform())
+                    .AddTransform(new AesGcmEncryption("k1", Clients.Key(1))),
+            }
+        );
+        var (queue, dlq) = await DeadLetteredQueueAsync(consumer, names);
+        var errors = new ConcurrentQueue<(bool Redelivered, Exception Error)>();
+        await queue.SubscribeAsync(
+            m =>
+            {
+                m.Parse<Order>();
+                return Task.CompletedTask;
+            },
+            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m.Redelivered, e)) },
+            Wait.Ct
+        );
+
+        switch (scenario)
+        {
+            case "tampered ciphertext":
+                var held = await consumer.QueueAsync(
+                    names.Queue("held"),
+                    cancellationToken: Wait.Ct
+                );
+                await publisher.PublishAsync(Secret, "", held.Name, cancellationToken: Wait.Ct);
+                Message raw = await RawGetAsync(held.Name);
+                byte[] body = raw.Body.ToArray();
+                body[^1] ^= 1;
+                await using (var plain = await Clients.StartAsync())
+                    await plain.PublishAsync(body, "", queue.Name, raw.Properties, Wait.Ct);
+                break;
+            case "invalid json":
+                await publisher.PublishAsync(
+                    "{not json"u8.ToArray(),
+                    "",
+                    queue.Name,
+                    new Properties { ContentType = "application/json" },
+                    Wait.Ct
+                );
+                break;
+            default:
+                await publisher.PublishAsync(
+                    "not gzip"u8.ToArray(),
+                    "",
+                    queue.Name,
+                    new Properties { ContentType = "application/json", ContentEncoding = "gzip" },
+                    Wait.Ct
+                );
+                break;
+        }
+
+        await Wait.UntilAsync(
+            async () => (await consumer.PassiveDeclareAsync(dlq.Name)).MessageCount == 1,
+            "the dead-lettered message"
+        );
+        (bool redelivered, Exception error) = Assert.Single(errors);
+        Assert.False(redelivered);
+        Assert.IsType(cause, Assert.IsType<MessageDecodeException>(error).InnerException);
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_requeues_a_message_once_when_the_key_provider_fails()
+    {
+        await using var names = new Names();
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(new Kms(1))),
+            }
+        );
+        var queue = await client.QueueAsync(names.Queue("consume-kms"), cancellationToken: Wait.Ct);
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        timeout.CancelAfter(Wait.Timeout);
+        await foreach (Message message in queue.ConsumeAsync(cancellationToken: timeout.Token))
+        {
+            Assert.Equal(Secret, message.BodyString);
+            Assert.True(message.Redelivered);
+            await message.AckAsync(Wait.Ct);
+            break;
+        }
+    }
+
+    [Fact]
+    public async Task GetAsync_puts_the_message_back_when_the_key_provider_fails()
+    {
+        await using var names = new Names();
+        await using var publisher = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(new Kms(1))),
+            }
+        );
+        var queue = await client.QueueAsync(names.Queue("get-kms"), cancellationToken: Wait.Ct);
+        await publisher.PublishAsync(Secret, "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(queue.Name)).MessageCount == 1,
+            "the published message"
+        );
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.GetAsync(queue.Name, cancellationToken: Wait.Ct)
+        );
+
+        Message? again = await client.GetAsync(queue.Name, noAck: true, Wait.Ct);
+        Assert.Equal(Secret, again?.BodyString);
+        Assert.True(again!.Redelivered);
     }
 
     [Fact]
@@ -411,5 +587,18 @@ public class CodecTests
         Message again = await RawGetAsync(queue.Name);
         Assert.Equal("back", again.BodyString);
         Assert.True(again.Redelivered);
+    }
+
+    /// <summary>A key service that does not answer the first <paramref name="failures"/> calls.</summary>
+    private sealed class Kms(int failures) : IEncryptionKeyProvider
+    {
+        private int _calls;
+
+        public string CurrentKeyId => "k1";
+
+        public ValueTask<ReadOnlyMemory<byte>> GetKeyAsync(string keyId, CancellationToken ct) =>
+            Interlocked.Increment(ref _calls) <= failures
+                ? throw new TimeoutException("KMS did not answer")
+                : ValueTask.FromResult<ReadOnlyMemory<byte>>(Clients.Key(1));
     }
 }

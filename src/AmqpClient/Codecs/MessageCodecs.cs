@@ -1,7 +1,10 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -21,6 +24,11 @@ public interface IMessageSerializer
     void Serialize<T>(T value, IBufferWriter<byte> output);
 
     /// <summary>Reads a <typeparamref name="T"/> from <paramref name="body"/>.</summary>
+    /// <remarks>
+    /// For a body that can never be read, throw <see cref="MessageDecodeException"/>,
+    /// <see cref="JsonException"/> or <see cref="NotSupportedException"/>. Any other exception
+    /// counts as a transient failure, as described on <see cref="IMessageTransform.DecodeAsync"/>.
+    /// </remarks>
     T? Deserialize<T>(ReadOnlyMemory<byte> body);
 }
 
@@ -41,6 +49,16 @@ public interface IMessageTransform
     );
 
     /// <summary>Reverses <see cref="EncodeAsync"/> for an incoming body.</summary>
+    /// <remarks>
+    /// Throw <see cref="MessageDecodeException"/> for a message that can never be decoded, for
+    /// example a corrupt or tampered one: the client rejects it without requeue.
+    /// <see cref="CryptographicException"/>, <see cref="InvalidDataException"/>,
+    /// <see cref="JsonException"/> and <see cref="NotSupportedException"/> count the same. Any
+    /// other exception counts as a transient failure, for example when a key service does not
+    /// answer: a subscription handles it like an exception of its handler and requeues the
+    /// message once (see <see cref="SubscribeOptions.RequeueOnReject"/>), and
+    /// <see cref="AmqpClient.GetAsync"/> puts the message back and throws the exception.
+    /// </remarks>
     ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
         ReadOnlyMemory<byte> body,
         MessageContext context,
@@ -238,11 +256,13 @@ public sealed class MessageCodecs
                     .DecodeAsync(body, context, cancellationToken)
                     .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception e) when (e is not MessageDecodeException)
+        catch (Exception e)
+            when (e
+                    is CryptographicException
+                        or InvalidDataException
+                        or JsonException
+                        or NotSupportedException
+            )
         {
             throw new MessageDecodeException(
                 $"Could not decode message {message.DeliveryTag} "
@@ -270,7 +290,13 @@ public sealed class MessageCodecs
                 );
             return serializer.Deserialize<T>(message.Body);
         }
-        catch (Exception e) when (e is not MessageDecodeException)
+        catch (Exception e)
+            when (e
+                    is CryptographicException
+                        or InvalidDataException
+                        or JsonException
+                        or NotSupportedException
+            )
         {
             throw new MessageDecodeException(
                 $"Could not deserialize {contentType} body as {typeof(T).Name}: {e.Message}",

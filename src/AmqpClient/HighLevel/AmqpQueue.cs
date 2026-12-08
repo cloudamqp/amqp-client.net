@@ -90,7 +90,9 @@ public sealed class AmqpQueue
     /// It throws the exception that <see cref="Subscription.Completion"/> faults with, for example
     /// <see cref="ConnectionClosedException"/> when the client gives up reconnecting, or
     /// <see cref="ChannelClosedException"/> when the consumer cannot start again after its channel
-    /// closed.
+    /// closed. A message that can't be decoded is not yielded: it is rejected without requeue if
+    /// it can never be decoded, and otherwise requeued once, as a subscription does (see
+    /// <see cref="IMessageTransform.DecodeAsync"/>).
     /// </summary>
     public async IAsyncEnumerable<Message> ConsumeAsync(
         ushort prefetch = 20,

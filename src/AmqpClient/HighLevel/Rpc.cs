@@ -104,7 +104,8 @@ public sealed partial class AmqpClient
     /// </summary>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
     /// seconds).</exception>
-    /// <exception cref="MessageDecodeException">The reply could not be decoded.</exception>
+    /// <exception cref="MessageDecodeException">The reply can never be decoded. Other exceptions
+    /// of a transform or key provider are thrown as they are.</exception>
     public async Task<Message> RpcCallAsync<T>(
         string queue,
         T request,
@@ -150,8 +151,9 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Serves RPC requests on <paramref name="queue"/>, which is declared first. The handler's
     /// return value is sent to the caller. Its content type is chosen as for a published message,
-    /// not copied from the request. If the handler throws, the request is rejected without requeue
-    /// and the caller times out: <see cref="SubscribeOptions.RequeueOnReject"/> is not used.
+    /// not copied from the request. If the handler throws or the request can't be decoded, also
+    /// for a transient reason, the request is rejected without requeue and the caller times out:
+    /// <see cref="SubscribeOptions.RequeueOnReject"/> is not used.
     /// </summary>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,

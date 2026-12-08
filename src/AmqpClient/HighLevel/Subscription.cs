@@ -280,16 +280,6 @@ public sealed class Subscription : IAsyncDisposable
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
-        }
-        catch (MessageDecodeException e)
-        {
-            // Retrying won't help, so don't requeue: dead-letter or drop it.
-            Report(message, e);
-            await SettleAsync(message.RejectAsync(requeue: false)).ConfigureAwait(false);
-            return;
-        }
-        try
-        {
             await _handler!(message).ConfigureAwait(false);
             await SettleAsync(message.AckAsync()).ConfigureAwait(false);
         }
@@ -371,10 +361,20 @@ public sealed class Subscription : IAsyncDisposable
                         )
                         .ConfigureAwait(false);
                 }
-                catch (MessageDecodeException e)
+                catch (Exception e)
+                    when (message is not null
+                        && (
+                            e is not OperationCanceledException
+                            || !cancellationToken.IsCancellationRequested
+                        )
+                    )
                 {
-                    Report(message!, e);
-                    await SettleAsync(message!.RejectAsync(requeue: false, CancellationToken.None))
+                    Report(message, e);
+                    bool requeue =
+                        _options.RequeueOnReject
+                        && !message.Redelivered
+                        && e is not MessageDecodeException;
+                    await SettleAsync(message.RejectAsync(requeue, CancellationToken.None))
                         .ConfigureAwait(false);
                     continue;
                 }

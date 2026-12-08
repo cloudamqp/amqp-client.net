@@ -186,6 +186,8 @@ A key must be 32 bytes. If a provider returns another length, the publish fails 
 
 Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If the client cannot decrypt, decompress or deserialize a message, it rejects the message without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
 
+This applies to a message that can never be decoded: a transform, a key provider or a serializer marks such a message by throwing `MessageDecodeException`, as `StaticKeyRing` does for an unknown key ID. `CryptographicException`, `InvalidDataException`, `JsonException` and `NotSupportedException` count the same. Any other exception counts as a transient failure, for example when a key provider cannot reach its key management service. A subscription then handles the message like a handler exception (see [Handler errors](#handler-errors)): it calls `OnError`, requeues the message once, and rejects it without requeue if the decode fails again on the redelivery. `ConsumeAsync` does the same. `RpcServerAsync` never requeues. `GetAsync` puts the message back and throws the exception.
+
 ## Native AOT and trimming
 
 The library is compatible with trimming and Native AOT. Strings and bytes need no setup.
