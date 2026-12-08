@@ -104,6 +104,28 @@ public class MalformedInputTests
         await peer;
     }
 
+    [Theory]
+    [InlineData(new byte[] { 0, 0, 9, 1 })]
+    [InlineData(new byte[] { 0, 1, 0, 0 })]
+    public async Task A_protocol_header_from_the_peer_fails_the_connect_with_its_version(
+        byte[] version
+    )
+    {
+        var ct = TestContext.Current.CancellationToken;
+        (int port, Task peer) = DroppingPeer(reset: false, async stream =>
+        {
+            await stream.ReadExactlyAsync(new byte[8], ct);
+            await stream.WriteAsync((byte[])[.. "AMQP"u8, .. version], ct);
+        });
+
+        var e = await Assert.ThrowsAsync<AmqpProtocolException>(() =>
+            AmqpConnection.ConnectAsync($"amqp://127.0.0.1:{port}/", ct)
+        );
+
+        Assert.Contains($"protocol header AMQP {string.Join(' ', version)}", e.Message);
+        await peer;
+    }
+
     [Fact]
     public async Task Reset_while_the_client_writes_start_ok_fails_with_ConnectionClosedException()
     {

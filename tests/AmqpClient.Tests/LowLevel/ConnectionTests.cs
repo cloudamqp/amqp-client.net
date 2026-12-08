@@ -151,6 +151,38 @@ public class ConnectionTests : LowLevelTest
         Assert.Equal(7, info.GetProperty("timeout").GetInt32());
     }
 
+    [Theory]
+    [InlineData(8u)]
+    [InlineData(4095u)]
+    public async Task A_frame_max_from_the_broker_below_4096_fails_the_connect(uint frameMax)
+    {
+        await using var broker = new FakeBroker();
+
+        var e = await Assert.ThrowsAsync<AmqpProtocolException>(() =>
+            broker.ConnectAsync(Ct, frameMax: frameMax)
+        );
+
+        Assert.Contains($"frame_max {frameMax} ", e.Message);
+    }
+
+    [Fact]
+    public async Task A_frame_max_from_the_broker_of_4096_splits_a_publish_into_frames_of_4096()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct, frameMax: 4096);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+
+        await ch.BasicPublishAsync(new byte[10_000], "", "q", cancellationToken: Ct);
+
+        Assert.Equal(4096, conn.FrameMax);
+        Assert.Equal(Method.BasicPublish, (await broker.ReadAsync(Ct)).Method);
+        Assert.Equal(FrameType.Header, (await broker.ReadAsync(Ct)).Type);
+        int[] bodies = new int[3];
+        for (int i = 0; i < bodies.Length; i++)
+            bodies[i] = (await broker.ReadAsync(Ct)).Payload.Length;
+        Assert.Equal([4088, 4088, 1824], bodies);
+    }
+
     [Fact]
     public async Task Broker_forced_close_faults_completion_with_its_reply_code()
     {

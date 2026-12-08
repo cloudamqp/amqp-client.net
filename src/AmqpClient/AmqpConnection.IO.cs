@@ -407,6 +407,16 @@ public sealed partial class AmqpConnection
         {
             ReadResult result = await _reader.ReadAsync(cancellationToken).ConfigureAwait(false);
             ReadOnlySequence<byte> buffer = result.Buffer;
+            if (expected == Method.ConnectionStart && buffer.Length >= ProtocolHeader.Length)
+            {
+                byte[] header = buffer.Slice(0, ProtocolHeader.Length).ToArray();
+                if (header.AsSpan().StartsWith("AMQP"u8))
+                    throw new AmqpProtocolException(
+                        $"{_options.Host} refused the AMQP 0-9-1 protocol header and answered "
+                            + $"with protocol header AMQP {header[4]} {header[5]} {header[6]} "
+                            + $"{header[7]}"
+                    );
+            }
             if (
                 FrameReader.TryRead(
                     ref buffer,
@@ -504,6 +514,10 @@ public sealed partial class AmqpConnection
         var reader = new WireReader(tune.AsSpan(4));
         int channelMax = reader.ReadUInt16();
         int frameMax = (int)Math.Min(reader.ReadUInt32(), int.MaxValue);
+        if (frameMax is > 0 and < 4096)
+            throw new AmqpProtocolException(
+                $"The broker's frame_max {frameMax} is below the AMQP minimum of 4096"
+            );
         int heartbeat = reader.ReadUInt16();
         ChannelMax = NegotiateValue(
             channelMax == 0 ? ushort.MaxValue : channelMax,

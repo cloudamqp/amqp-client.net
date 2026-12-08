@@ -238,6 +238,34 @@ public class ChannelTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Channel_flow_from_the_broker_closes_the_channel_before_another_publish()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        var closed = Signal<Exception>();
+        ch.Closed += (_, reason) => closed.TrySetResult(reason);
+
+        await broker.SendAsync(ch.Id, Method.ChannelFlow, [0], Ct);
+        FakeBroker.Frame close = await broker.ReadAsync(Ct);
+        var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
+            ch.BasicPublishAsync("m"u8.ToArray(), "", "q", cancellationToken: Ct).AsTask()
+        );
+        await broker.SendAsync(ch.Id, Method.ChannelCloseOk, [], Ct);
+
+        Assert.Equal(Method.ChannelClose, close.Method);
+        Assert.Equal(ch.Id, close.Channel);
+        Assert.Equal(FakeBroker.U16(540), close.Payload[4..6]);
+        Assert.Equal([.. FakeBroker.U16(20), .. FakeBroker.U16(20)], close.Payload[^4..]);
+        Assert.Equal(540, e.ReplyCode);
+        var reason = Assert.IsType<ChannelClosedException>(await Within(closed.Task));
+        Assert.Equal(540, reason.ReplyCode);
+        // The next frame is channel.open, so the publish was not sent
+        await broker.OpenChannelAsync(Ct);
+        Assert.False(conn.IsClosed);
+    }
+
+    [Fact]
     public async Task A_close_crossed_by_a_close_from_the_broker_returns_when_the_connection_closes()
     {
         await using var broker = new FakeBroker();

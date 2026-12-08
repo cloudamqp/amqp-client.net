@@ -21,6 +21,7 @@ public class ConnectionOptionsTests
         Assert.True(o.VerifyPeer);
         Assert.Equal(TimeSpan.FromSeconds(30), o.ConnectTimeout);
         Assert.Equal((60, 10, 3), o.Keepalive);
+        Assert.Equal(128 * 1024 * 1024, o.MaxMessageSize);
     }
 
     [Fact]
@@ -74,7 +75,8 @@ public class ConnectionOptionsTests
     {
         var o = ConnectionOptions.Parse(
             "amqps://h/v?heartbeat=15&frame_max=8192&channel_max=100&connection_name=my%20app"
-                + "&verify_peer=false&connect_timeout=2.5&keepalive=30:5:4&unknown=1"
+                + "&verify_peer=false&connect_timeout=2.5&keepalive=30:5:4&max_message_size=4096"
+                + "&unknown=1"
         );
         Assert.Equal(15, o.Heartbeat);
         Assert.Equal(8192, o.FrameMax);
@@ -83,6 +85,7 @@ public class ConnectionOptionsTests
         Assert.False(o.VerifyPeer);
         Assert.Equal(TimeSpan.FromSeconds(2.5), o.ConnectTimeout);
         Assert.Equal((30, 5, 4), o.Keepalive);
+        Assert.Equal(4096, o.MaxMessageSize);
     }
 
     [Fact]
@@ -122,6 +125,7 @@ public class ConnectionOptionsTests
     [InlineData("frame_max=1.5")]
     [InlineData("channel_max=99999999999")]
     [InlineData("connect_timeout=1e300")]
+    [InlineData("max_message_size=1MB")]
     public void Invalid_numbers_throw_argument_exception(string query)
     {
         Assert.Throws<ArgumentException>(() => ConnectionOptions.Parse($"amqp://h?{query}"));
@@ -190,6 +194,7 @@ public class ConnectionOptionsTests
                 Keepalive = (1, 1, 1),
                 ConnectTimeout = TimeSpan.FromTicks(1),
                 MaxPendingWriteBytes = 1,
+                MaxMessageSize = 1,
             }
         ).Validate();
         (
@@ -198,6 +203,7 @@ public class ConnectionOptionsTests
                 Keepalive = (32767, 32767, 127),
                 ConnectTimeout = TimeSpan.FromMilliseconds(4294967294d),
                 MaxPendingWriteBytes = int.MaxValue,
+                MaxMessageSize = Array.MaxLength,
             }
         ).Validate();
         (new ConnectionOptions() with { Keepalive = null }).Validate();
@@ -262,6 +268,17 @@ public class ConnectionOptionsTests
         var o = new ConnectionOptions { MaxPendingWriteBytes = bytes };
         var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
         Assert.Equal(nameof(ConnectionOptions.MaxPendingWriteBytes), error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(int.MaxValue)]
+    public void Validate_rejects_a_max_message_size_out_of_range(int bytes)
+    {
+        var o = new ConnectionOptions { MaxMessageSize = bytes };
+        var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
+        Assert.Equal(nameof(ConnectionOptions.MaxMessageSize), error.ParamName);
     }
 
     [Fact]
