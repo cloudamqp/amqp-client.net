@@ -254,6 +254,49 @@ public class ChannelTests : LowLevelTest
     }
 
     [Fact]
+    public async Task An_open_that_the_broker_closes_releases_the_id_after_its_close_ok()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+
+        Task<AmqpChannel> open = conn.OpenChannelAsync(Ct);
+        FakeBroker.Frame request = await broker.ReadAsync(Ct);
+        Assert.Equal(Method.ChannelOpen, request.Method);
+        await broker.SendAsync(request.Channel, Method.ChannelClose, NotFound, Ct);
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Within(open));
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
+
+        AmqpChannel next = await broker.OpenChannelAsync(Ct);
+        Assert.Equal(request.Channel, next.Id);
+    }
+
+    [Fact]
+    public async Task An_open_that_the_broker_closes_keeps_the_id_while_its_close_ok_is_not_sent()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        Task<AmqpChannel> open = conn.OpenChannelAsync(Ct);
+        FakeBroker.Frame request = await broker.ReadAsync(Ct);
+        Assert.Equal(Method.ChannelOpen, request.Method);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task publisher = await PublishUntilBlockedAsync(ch, "q", stop.Token);
+
+        await broker.SendAsync(request.Channel, Method.ChannelClose, NotFound, Ct);
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Within(open));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
+        Task<AmqpChannel> next = conn.OpenChannelAsync(Ct);
+
+        FakeBroker.Frame frame;
+        do frame = await broker.ReadAsync(Ct);
+        while (frame.Method != Method.ChannelOpen);
+        Assert.NotEqual(request.Channel, frame.Channel);
+        await broker.SendCloseAsync(Ct);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(next));
+    }
+
+    [Fact]
     public async Task A_close_that_times_out_keeps_the_id()
     {
         await using var broker = new FakeBroker();

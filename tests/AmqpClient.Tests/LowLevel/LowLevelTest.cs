@@ -85,6 +85,48 @@ public abstract class LowLevelTest : IAsyncDisposable
             .AsTask()
             .WaitAsync(Timeout, Ct);
 
+    /// <summary>
+    /// Publishes 1 MB messages in the background until a publish has waited 200 ms for the socket,
+    /// so the write buffer is full. The returned publisher runs until a publish fails or
+    /// <paramref name="cancellationToken"/> is cancelled.
+    /// </summary>
+    protected async Task<Task> PublishUntilBlockedAsync(
+        AmqpChannel ch,
+        string routingKey,
+        CancellationToken cancellationToken
+    )
+    {
+        byte[] body = new byte[1024 * 1024];
+        int started = 0;
+        int finished = 0;
+        Task publisher = Task.Run(
+            async () =>
+            {
+                while (true)
+                {
+                    Interlocked.Increment(ref started);
+                    await ch.BasicPublishAsync(
+                        body,
+                        "",
+                        routingKey,
+                        cancellationToken: cancellationToken
+                    );
+                    Interlocked.Increment(ref finished);
+                }
+            },
+            Ct
+        );
+        int finishedBefore;
+        int startedBefore;
+        do
+        {
+            finishedBefore = Volatile.Read(ref finished);
+            startedBefore = Volatile.Read(ref started);
+            await Task.Delay(200, Ct);
+        } while (startedBefore == finishedBefore || Volatile.Read(ref finished) != finishedBefore);
+        return publisher;
+    }
+
     protected static byte[] RandomBytes(int length)
     {
         byte[] bytes = new byte[length];
