@@ -89,6 +89,7 @@ internal sealed class RpcClient
         finally
         {
             _pending.TryRemove(id, out _);
+            call.Task.ObserveFault();
         }
     }
 }

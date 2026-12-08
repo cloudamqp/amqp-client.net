@@ -362,6 +362,52 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task A_close_after_a_cancelled_UpdateSecretAsync_leaves_no_unobserved_exception()
+    {
+        string reason = Broker.Name("update-secret");
+
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var broker = new FakeBroker();
+            AmqpConnection conn = await broker.ConnectAsync(Ct);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task call = conn.UpdateSecretAsync("secret", "test", cts.Token);
+            Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+            byte[] close = [.. FakeBroker.U16(320), .. FakeBroker.ShortString(reason), 0, 0, 0, 0];
+            await broker.SendAsync(0, Method.ConnectionClose, close, Ct);
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+        });
+
+        Assert.DoesNotContain(unobserved, e =>
+            e.Message.Contains(reason, StringComparison.Ordinal)
+        );
+    }
+
+    [Fact]
+    public async Task A_close_after_a_refused_UpdateSecretAsync_leaves_no_unobserved_exception()
+    {
+        string reason = Broker.Name("update-secret");
+
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var broker = new FakeBroker();
+            AmqpConnection conn = await broker.ConnectAsync(Ct);
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                conn.UpdateSecretAsync(new string('s', conn.FrameMax), "test", Ct)
+            );
+            byte[] close = [.. FakeBroker.U16(320), .. FakeBroker.ShortString(reason), 0, 0, 0, 0];
+            await broker.SendAsync(0, Method.ConnectionClose, close, Ct);
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+        });
+
+        Assert.DoesNotContain(unobserved, e =>
+            e.Message.Contains(reason, StringComparison.Ordinal)
+        );
+    }
+
+    [Fact]
     public async Task An_unsolicited_update_secret_ok_does_not_make_later_calls_hang()
     {
         await using var broker = new FakeBroker();

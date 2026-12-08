@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -219,6 +220,41 @@ public class ConfirmTests : LowLevelTest
         var e = await Assert.ThrowsAsync<ChannelClosedException>(() => ch.WaitForConfirmsAsync(Ct));
 
         Assert.Equal(404, e.ReplyCode);
+    }
+
+    [Fact]
+    public async Task A_close_after_a_cancelled_confirm_wait_leaves_no_unobserved_exception()
+    {
+        string reason = Broker.Name("confirm");
+
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var broker = new FakeBroker();
+            AmqpConnection conn = await broker.ConnectAsync(Ct);
+            AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+            Task select = ch.ConfirmSelectAsync(Ct);
+            Assert.Equal(Method.ConfirmSelect, (await broker.ReadAsync(Ct)).Method);
+            await broker.SendAsync(ch.Id, Method.ConfirmSelectOk, [], Ct);
+            await Within(select);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task publish = ch.BasicPublishConfirmAsync(
+                    "m"u8.ToArray(),
+                    "",
+                    "q",
+                    cancellationToken: cts.Token
+                )
+                .AsTask();
+            Assert.Equal(Method.BasicPublish, (await broker.ReadAsync(Ct)).Method);
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publish);
+            byte[] close = [.. FakeBroker.U16(320), .. FakeBroker.ShortString(reason), 0, 0, 0, 0];
+            await broker.SendAsync(0, Method.ConnectionClose, close, Ct);
+            await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(conn.Completion));
+        });
+
+        Assert.DoesNotContain(unobserved, e =>
+            e.Message.Contains(reason, StringComparison.Ordinal)
+        );
     }
 
     private static Dictionary<string, object?> RejectPublish() =>

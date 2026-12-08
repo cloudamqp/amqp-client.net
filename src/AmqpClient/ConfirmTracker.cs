@@ -190,10 +190,16 @@ internal sealed class ConfirmTracker
             _barriers.Add(barrier);
             CompleteBarriers();
         }
-        bool allAcked = await barrier
-            .Waiter.Task.AsTask()
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        Task<bool> wait = barrier.Waiter.Task.AsTask();
+        bool allAcked;
+        try
+        {
+            allAcked = await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            wait.ObserveFault();
+        }
         lock (_lock)
         {
             _reportedUpTo = Math.Max(_reportedUpTo, barrier.UpTo);

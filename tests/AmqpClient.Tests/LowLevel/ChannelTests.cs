@@ -254,6 +254,39 @@ public class ChannelTests : LowLevelTest
     }
 
     [Fact]
+    public async Task A_close_while_a_call_waits_to_be_sent_leaves_no_unobserved_exception()
+    {
+        string reason = Broker.Name("call");
+
+        List<Exception> unobserved = await Unobserved.CollectAsync(async () =>
+        {
+            await using var broker = new FakeBroker();
+            await broker.ConnectAsync(Ct);
+            AmqpChannel publishing = await broker.OpenChannelAsync(Ct);
+            AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            Task publisher = await PublishUntilBlockedAsync(publishing, "q", stop.Token);
+            Task declare = ch.QueueDeclareAsync("q", passive: true, cancellationToken: stop.Token);
+            byte[] close =
+            [
+                .. FakeBroker.U16(404),
+                .. FakeBroker.ShortString(reason),
+                .. FakeBroker.U16(50),
+                .. FakeBroker.U16(10),
+            ];
+            await broker.SendAsync(ch.Id, Method.ChannelClose, close, Ct);
+            await Wait.UntilAsync(() => ch.IsClosed, "the channel to close");
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(declare));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
+        });
+
+        Assert.DoesNotContain(unobserved, e =>
+            e.Message.Contains(reason, StringComparison.Ordinal)
+        );
+    }
+
+    [Fact]
     public async Task An_open_that_the_broker_closes_releases_the_id_after_its_close_ok()
     {
         await using var broker = new FakeBroker();
