@@ -311,9 +311,8 @@ public sealed class Subscription : IAsyncDisposable
     /// Rejects a message whose decode failed with <paramref name="error"/>. A message that can
     /// never be decoded is rejected without requeue. After a transient failure it waits, from
     /// <see cref="AmqpClient.DecodeRetryDelay"/> after the first failure in a row, doubling up to
-    /// <see cref="AmqpClient.MaxDecodeRetryDelay"/>, and then requeues the message, unless
-    /// <see cref="SubscribeOptions.RetryTransientDecodeFailures"/> is false. The wait ends at once
-    /// when the subscription stops, <paramref name="consumer"/> ends or
+    /// <see cref="AmqpClient.MaxDecodeRetryDelay"/>, and then requeues the message. The wait ends
+    /// at once when the subscription stops, <paramref name="consumer"/> ends or
     /// <paramref name="cancellationToken"/> is cancelled.
     /// </summary>
     private async Task RejectUndecodedAsync(
@@ -324,8 +323,8 @@ public sealed class Subscription : IAsyncDisposable
     )
     {
         Report(message, error);
-        bool requeue = error is not MessageDecodeException && _options.RetryTransientDecodeFailures;
-        if (requeue)
+        bool transient = error is not MessageDecodeException;
+        if (transient)
         {
             int failures = Interlocked.Increment(ref _decodeFailures);
             TimeSpan delay = TimeSpan.FromTicks(
@@ -344,7 +343,7 @@ public sealed class Subscription : IAsyncDisposable
         }
         try
         {
-            await message.RejectAsync(requeue, CancellationToken.None).ConfigureAwait(false);
+            await message.RejectAsync(transient, CancellationToken.None).ConfigureAwait(false);
         }
         catch (AmqpException e)
         {

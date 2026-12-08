@@ -119,20 +119,10 @@ public sealed record SubscribeOptions
     /// <see cref="Message.Redelivered"/> on every message it delivers again, also after a
     /// connection loss or a stopped consumer whose prefetched messages the handler never saw, so
     /// those messages get no second try. False never requeues a message whose handler throws. A
-    /// message whose decode fails for a transient reason is handled by
-    /// <see cref="RetryTransientDecodeFailures"/> instead. Default true.
+    /// message whose decode fails for a transient reason is requeued after a wait either way (see
+    /// <see cref="IMessageTransform.DecodeAsync"/>). Default true.
     /// </summary>
     public bool RequeueOnReject { get; init; } = true;
-
-    /// <summary>
-    /// Requeue a message whose decode fails for a transient reason, for example when the key
-    /// provider can't reach its key service, after a wait, for as long as the failure lasts (see
-    /// <see cref="IMessageTransform.DecodeAsync"/>). False rejects it without requeue, as a
-    /// message that can never be decoded: the broker dead-letters or drops it. With
-    /// <see cref="AmqpClient.RpcServerAsync{TRequest, TResponse}"/>, a requeued request can be served after its caller
-    /// has timed out. Default true.
-    /// </summary>
-    public bool RetryTransientDecodeFailures { get; init; } = true;
 
     /// <summary>Only this consumer may consume from the queue.</summary>
     public bool Exclusive { get; init; }

@@ -278,15 +278,14 @@ public class CodecTests
             cancellationToken: Wait.Ct
         );
         var plain = await client.QueueAsync(names.Queue("plain"), cancellationToken: Wait.Ct);
-        await Assert.ThrowsAsync<TimeoutException>(() =>
-            client.RpcCallAsync(
-                requests.Name,
-                Secret,
-                TimeSpan.FromMilliseconds(100),
-                cancellationToken: Wait.Ct
-            )
+        Task<Message> call = client.RpcCallAsync(
+            requests.Name,
+            Secret,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Wait.Ct
         );
         Message request = await RawGetAsync(requests.Name);
+        await Assert.ThrowsAsync<TimeoutException>(() => call);
         AssertEncrypted(request);
 
         await using var connection = await AmqpConnection.ConnectAsync(Broker.Uri, Wait.Ct);
@@ -295,7 +294,10 @@ public class CodecTests
             request.Body,
             "",
             plain.Name,
-            request.Properties,
+            request.Properties with
+            {
+                Expiration = null,
+            },
             cancellationToken: Wait.Ct
         );
         await Wait.UntilAsync(
@@ -585,7 +587,7 @@ public class CodecTests
     }
 
     [Fact]
-    public async Task An_rpc_server_without_decode_retries_dead_letters_a_request_at_once()
+    public async Task A_request_requeued_after_its_caller_timed_out_is_dead_lettered_not_served()
     {
         await using var names = new Names();
         await using var caller = await Clients.StartAsync(
@@ -594,21 +596,21 @@ public class CodecTests
         await using var server = await Clients.StartAsync(
             options: new ClientOptions
             {
-                Codecs = new MessageCodecs().AddTransform(
-                    new AesGcmEncryption(new Kms(int.MaxValue))
-                ),
+                Codecs = new MessageCodecs().AddTransform(new AesGcmEncryption(new Kms(1))),
             }
         );
+        server.DecodeRetryDelay = TimeSpan.FromMilliseconds(600);
         var (queue, dlq) = await DeadLetteredQueueAsync(server, names);
         int errors = 0;
+        int served = 0;
         await server.RpcServerAsync<string, string>(
             queue.Name,
-            request => Task.FromResult(request!),
-            new SubscribeOptions
+            request =>
             {
-                RetryTransientDecodeFailures = false,
-                OnError = (_, _) => Interlocked.Increment(ref errors),
+                Interlocked.Increment(ref served);
+                return Task.FromResult(request!);
             },
+            new SubscribeOptions { OnError = (_, _) => Interlocked.Increment(ref errors) },
             cancellationToken: Wait.Ct
         );
 
@@ -616,16 +618,17 @@ public class CodecTests
             caller.RpcCallAsync(
                 queue.Name,
                 Secret,
-                TimeSpan.FromMilliseconds(500),
+                TimeSpan.FromMilliseconds(300),
                 cancellationToken: Wait.Ct
             )
         );
 
         await Wait.UntilAsync(
             async () => (await server.PassiveDeclareAsync(dlq.Name)).MessageCount == 1,
-            "the dead-lettered request"
+            "the expired request"
         );
         Assert.Equal(1, Volatile.Read(ref errors));
+        Assert.Equal(0, Volatile.Read(ref served));
     }
 
     [Theory]
