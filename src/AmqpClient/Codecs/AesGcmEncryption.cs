@@ -10,13 +10,20 @@ using System.Threading.Tasks;
 namespace CloudAMQP.Amqp;
 
 /// <summary>Supplies encryption keys by ID, for example from a key management service.</summary>
+/// <remarks>
+/// Each message gets a random 96-bit nonce, so rotate the current key before it has encrypted
+/// 2^32 messages (NIST SP 800-38D), counted over all publishers that share it.
+/// <see cref="GetKeyAsync"/> runs for every message, so a provider can count them.
+/// </remarks>
 public interface IEncryptionKeyProvider
 {
     /// <summary>ID of the key to encrypt new messages with.</summary>
     string CurrentKeyId { get; }
 
     /// <summary>
-    /// Returns the 32-byte AES-256 key with this ID. Cache keys; this runs for every message.
+    /// Returns the 32-byte AES-256 key with this ID. Cache keys; this runs for every message. A
+    /// key of another length fails the publish with <see cref="InvalidOperationException"/> and
+    /// the decryption with <see cref="MessageDecodeException"/>.
     /// </summary>
     ValueTask<ReadOnlyMemory<byte>> GetKeyAsync(string keyId, CancellationToken cancellationToken);
 }
@@ -113,6 +120,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
     /// <summary>Value of <see cref="AlgorithmHeader"/>.</summary>
     public const string Algorithm = "aes-256-gcm";
 
+    private const int KeySize = 32;
     private const int NonceSize = 12;
     private const int TagSize = 16;
 
@@ -141,6 +149,10 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
         ReadOnlyMemory<byte> key = await _keys
             .GetKeyAsync(keyId, cancellationToken)
             .ConfigureAwait(false);
+        if (key.Length != KeySize)
+            throw new InvalidOperationException(
+                $"Encryption key '{keyId}' is {key.Length} bytes, AES-256 keys are {KeySize}"
+            );
         Properties p = context.Properties;
         var headers = p.Headers is null
             ? new Dictionary<string, object?>()
@@ -189,6 +201,10 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
         ReadOnlyMemory<byte> key = await _keys
             .GetKeyAsync(keyId, cancellationToken)
             .ConfigureAwait(false);
+        if (key.Length != KeySize)
+            throw new MessageDecodeException(
+                $"Encryption key '{keyId}' is {key.Length} bytes, AES-256 keys are {KeySize}"
+            );
         int length = body.Length - NonceSize - TagSize;
         byte[] plaintext = GC.AllocateUninitializedArray<byte>(length);
         using var aes = new AesGcm(key.Span, TagSize);
