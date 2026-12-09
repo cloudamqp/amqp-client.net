@@ -19,9 +19,9 @@ namespace CloudAMQP.Amqp;
 /// </para>
 /// <para>
 /// When the channel or the connection closes, the consumer drops the buffered messages that need
-/// an ack: the broker delivers them again, and an ack on the closed channel would fail. A no-ack
-/// consumer keeps its buffered messages. After a cancel the channel stays open, and the buffered
-/// messages can still be read and acked.
+/// an ack, also after a cancel: the broker delivers them again, and an ack on the closed channel
+/// would fail. A no-ack consumer keeps its buffered messages. After a cancel the channel stays
+/// open, and the buffered messages can still be read and acked until it closes.
 /// </para>
 /// </remarks>
 public sealed class AmqpConsumer : IAsyncDisposable

@@ -150,8 +150,32 @@ public sealed partial class AmqpChannel
     private object? RemoveConsumer(string tag)
     {
         if (_consumers.TryRemove(tag, out AmqpConsumer? consumer))
-            consumer.Complete();
+            EndConsumer(consumer, null);
         return null;
+    }
+
+    /// <summary>
+    /// Completes a cancelled consumer. Until its buffered messages are read, a close of the channel
+    /// still drops them.
+    /// </summary>
+    private void EndConsumer(AmqpConsumer consumer, Exception? error)
+    {
+        if (!consumer.NoAck && consumer.Reader.Count > 0)
+        {
+            _endedWithBuffer[consumer] = 0;
+            _ = consumer.Completion.ContinueWith(
+                static (completion, state) =>
+                {
+                    var (channel, ended) = ((AmqpChannel, AmqpConsumer))state!;
+                    channel._endedWithBuffer.TryRemove(ended, out _);
+                },
+                (this, consumer),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+        }
+        consumer.Complete(error);
     }
 
     private void HandleServerCancel(ref WireReader r)
@@ -159,7 +183,8 @@ public sealed partial class AmqpChannel
         string tag = r.ReadShortString();
         bool noWait = (r.ReadUInt8() & 1) != 0;
         if (_consumers.TryRemove(tag, out AmqpConsumer? consumer))
-            consumer.Complete(
+            EndConsumer(
+                consumer,
                 new ConsumerCancelledException(
                     $"Consumer {tag} on queue '{consumer.Queue}' cancelled by the broker"
                 )
@@ -450,6 +475,9 @@ public sealed partial class AmqpChannel
         foreach (AmqpConsumer consumer in _consumers.Values)
             consumer.Complete(ClosedError(reason));
         _consumers.Clear();
+        foreach (AmqpConsumer consumer in _endedWithBuffer.Keys)
+            consumer.Complete();
+        _endedWithBuffer.Clear();
         Action<AmqpChannel, Exception>? handler = Closed;
         if (handler is not null)
             Connection.QueueEvent(() => handler(this, reason));
