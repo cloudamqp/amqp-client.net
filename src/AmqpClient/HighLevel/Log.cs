@@ -126,7 +126,7 @@ internal static partial class Log
     );
 
     [LoggerMessage(
-        22,
+        23,
         LogLevel.Warning,
         "The broker returned a message to exchange '{Exchange}', routing key '{RoutingKey}': ({ReplyCode}) {ReplyText}"
     )]
