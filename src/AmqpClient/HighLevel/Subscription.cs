@@ -28,6 +28,7 @@ public sealed class Subscription : IAsyncDisposable
     private TaskCompletionSource<AmqpConsumer> _current = NewCurrent();
     private Task _workers = Task.CompletedTask;
     private int _stopped;
+    private int _decodeFailures;
 
     internal Subscription(
         AmqpClient client,
@@ -240,7 +241,7 @@ public sealed class Subscription : IAsyncDisposable
                 {
                     // After a stop, leave the rest unacked so closing the channel requeues them
                     while (!IsStopped && consumer.Reader.TryRead(out Message? message))
-                        await HandleAsync(message).ConfigureAwait(false);
+                        await HandleAsync(message, consumer).ConfigureAwait(false);
                     if (IsStopped)
                         return;
                 }
@@ -268,7 +269,7 @@ public sealed class Subscription : IAsyncDisposable
         return true;
     }
 
-    private async Task HandleAsync(Message message)
+    private async Task HandleAsync(Message message, AmqpConsumer consumer)
     {
         try
         {
@@ -281,13 +282,15 @@ public sealed class Subscription : IAsyncDisposable
                 )
                 .ConfigureAwait(false);
         }
-        catch (MessageDecodeException e)
+#pragma warning disable CA1031 // A message that can't be decoded must not stop the subscription
+        catch (Exception e)
+#pragma warning restore CA1031
         {
-            // Retrying won't help, so don't requeue: dead-letter or drop it.
-            Report(message, e);
-            await SettleAsync(message.RejectAsync(requeue: false)).ConfigureAwait(false);
+            await RejectUndecodedAsync(message, consumer, e, CancellationToken.None)
+                .ConfigureAwait(false);
             return;
         }
+        Volatile.Write(ref _decodeFailures, 0);
         try
         {
             await _handler!(message).ConfigureAwait(false);
@@ -301,6 +304,49 @@ public sealed class Subscription : IAsyncDisposable
             bool requeue =
                 _options.RequeueOnReject && !message.Redelivered && e is not MessageDecodeException;
             await SettleAsync(message.RejectAsync(requeue)).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Rejects a message whose decode failed with <paramref name="error"/>. A message that can
+    /// never be decoded is rejected without requeue. After a transient failure it waits, from
+    /// <see cref="AmqpClient.DecodeRetryDelay"/> after the first failure in a row, doubling up to
+    /// <see cref="AmqpClient.MaxDecodeRetryDelay"/>, and then requeues the message. The wait ends
+    /// at once when the subscription stops, <paramref name="consumer"/> ends or
+    /// <paramref name="cancellationToken"/> is cancelled.
+    /// </summary>
+    private async Task RejectUndecodedAsync(
+        Message message,
+        AmqpConsumer consumer,
+        Exception error,
+        CancellationToken cancellationToken
+    )
+    {
+        Report(message, error);
+        bool transient = error is not MessageDecodeException;
+        if (transient)
+        {
+            int failures = Interlocked.Increment(ref _decodeFailures);
+            TimeSpan delay = TimeSpan.FromTicks(
+                Math.Min(
+                    _client.DecodeRetryDelay.Ticks << Math.Min(failures - 1, 16),
+                    _client.MaxDecodeRetryDelay.Ticks
+                )
+            );
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(
+                _stop.Token,
+                cancellationToken
+            );
+            // WhenAny ignores the cancellation
+            await Task.WhenAny(Task.Delay(delay, wait.Token), consumer.Ended).ConfigureAwait(false);
+        }
+        try
+        {
+            await message.RejectAsync(transient, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (AmqpException e)
+        {
+            Log.SettleFailed(_client.Logger, Queue.Name, e.Message);
         }
     }
 
@@ -371,10 +417,15 @@ public sealed class Subscription : IAsyncDisposable
                         )
                         .ConfigureAwait(false);
                 }
-                catch (MessageDecodeException e)
+                catch (Exception e)
+                    when (message is not null
+                        && (
+                            e is not OperationCanceledException
+                            || !cancellationToken.IsCancellationRequested
+                        )
+                    )
                 {
-                    Report(message!, e);
-                    await SettleAsync(message!.RejectAsync(requeue: false, CancellationToken.None))
+                    await RejectUndecodedAsync(message, consumer, e, cancellationToken)
                         .ConfigureAwait(false);
                     continue;
                 }
@@ -389,6 +440,7 @@ public sealed class Subscription : IAsyncDisposable
                         yield break;
                     break;
                 }
+                Volatile.Write(ref _decodeFailures, 0);
                 yield return message;
             }
         }

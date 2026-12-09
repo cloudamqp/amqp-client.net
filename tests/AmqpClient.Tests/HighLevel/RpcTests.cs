@@ -12,6 +12,17 @@ public class RpcTests
 
     private sealed record Response(int Doubled, string Echo);
 
+    /// <summary>Gets a request before its <see cref="Properties.Expiration"/> ends.</summary>
+    private static async Task<Message> GetRequestAsync(AmqpQueue queue)
+    {
+        Message? request = null;
+        await Wait.UntilAsync(
+            async () => (request = await queue.GetAsync(noAck: true, Wait.Ct)) is not null,
+            "the request"
+        );
+        return request!;
+    }
+
     [Fact]
     public async Task RpcCallAsync_gets_the_typed_response_from_RpcServerAsync()
     {
@@ -244,21 +255,79 @@ public class RpcTests
         await using var client = await Clients.StartAsync();
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
-        await Assert.ThrowsAsync<TimeoutException>(() =>
-            client.RpcCallAsync(
-                queue.Name,
-                new Request(1),
-                TimeSpan.FromMilliseconds(200),
-                cancellationToken: Wait.Ct
-            )
+        Task<Message> call = client.RpcCallAsync(
+            queue.Name,
+            new Request(1),
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Wait.Ct
         );
+        Message request = await GetRequestAsync(queue);
+        await Assert.ThrowsAsync<TimeoutException>(() => call);
 
-        var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
         Assert.Equal((byte)1, request.Properties.DeliveryMode);
         Assert.Matches("^[0-9a-f]{32}$", request.Properties.CorrelationId);
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
         // The broker rewrites it, so the encryption can't authenticate the reply-to
         Assert.NotEqual("amq.rabbitmq.reply-to", request.Properties.ReplyTo);
+    }
+
+    [Theory]
+    [InlineData(null, null, "30000")]
+    [InlineData(5000.0, null, "5000")]
+    [InlineData(5000.0, "2000", "2000")]
+    [InlineData(5000.0, "8000", "5000")]
+    [InlineData(-1.0, null, null)]
+    [InlineData(-1.0, "8000", "8000")]
+    public async Task RpcCallAsync_sets_the_request_expiration_to_its_timeout(
+        double? timeoutMs,
+        string? expiration,
+        string? expected
+    )
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+
+        Task<Message> pending = client.RpcCallAsync(
+            queue.Name,
+            "hi",
+            timeoutMs is null ? null : TimeSpan.FromMilliseconds(timeoutMs.Value),
+            new Properties { Expiration = expiration },
+            call.Token
+        );
+        await Wait.UntilAsync(
+            async () => (await client.PassiveDeclareAsync(queue.Name)).MessageCount == 1,
+            "the request"
+        );
+        await call.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+
+        var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+        Assert.Equal(expected, request.Properties.Expiration);
+    }
+
+    [Theory]
+    [InlineData(-2.0)]
+    [InlineData(-0.0001)]
+    [InlineData(50.0 * 24 * 60 * 60 * 1000)]
+    public async Task RpcCallAsync_refuses_a_timeout_out_of_range_before_it_publishes(
+        double timeoutMs
+    )
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            client.RpcCallAsync(
+                queue.Name,
+                "hi",
+                TimeSpan.FromMilliseconds(timeoutMs),
+                cancellationToken: Wait.Ct
+            )
+        );
+
+        await Task.Delay(200, Wait.Ct);
+        Assert.Equal(0u, (await client.PassiveDeclareAsync(queue.Name)).MessageCount);
     }
 
     [Theory]
@@ -346,15 +415,14 @@ public class RpcTests
 
         for (int i = 0; i < 2; i++)
         {
-            await Assert.ThrowsAsync<TimeoutException>(() =>
-                client.RpcCallAsync(
-                    queue.Name,
-                    new Request(i),
-                    TimeSpan.FromMilliseconds(100),
-                    cancellationToken: Wait.Ct
-                )
+            Task<Message> call = client.RpcCallAsync(
+                queue.Name,
+                new Request(i),
+                TimeSpan.FromSeconds(1),
+                cancellationToken: Wait.Ct
             );
-            var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+            Message request = await GetRequestAsync(queue);
+            await Assert.ThrowsAsync<TimeoutException>(() => call);
             ids.Add(
                 BigInteger.Parse(
                     "0" + request.Properties.CorrelationId,
@@ -434,7 +502,7 @@ public class RpcTests
     }
 
     [Fact]
-    public async Task A_transform_does_not_change_the_reply_to_or_delivery_mode_of_a_request()
+    public async Task A_transform_does_not_change_the_reply_to_delivery_mode_or_expiration_of_a_request()
     {
         await using var client = await Clients.StartAsync(
             options: new ClientOptions
@@ -444,24 +512,25 @@ public class RpcTests
                     {
                         p.ReplyTo = "elsewhere";
                         p.DeliveryMode = 2;
+                        p.Expiration = null;
                     })
                 ),
             }
         );
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
-        await Assert.ThrowsAsync<TimeoutException>(() =>
-            client.RpcCallAsync(
-                queue.Name,
-                "hi",
-                TimeSpan.FromMilliseconds(200),
-                cancellationToken: Wait.Ct
-            )
+        Task<Message> call = client.RpcCallAsync(
+            queue.Name,
+            "hi",
+            TimeSpan.FromSeconds(1),
+            cancellationToken: Wait.Ct
         );
+        Message request = await GetRequestAsync(queue);
+        await Assert.ThrowsAsync<TimeoutException>(() => call);
 
-        var request = (await queue.GetAsync(noAck: true, Wait.Ct))!;
         Assert.Equal((byte)1, request.Properties.DeliveryMode);
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
+        Assert.Equal("1000", request.Properties.Expiration);
     }
 
     [Fact]

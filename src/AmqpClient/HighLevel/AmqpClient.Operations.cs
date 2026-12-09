@@ -356,8 +356,9 @@ public sealed partial class AmqpClient
     /// decrypted and decompressed before the handler runs. A message is acked when the handler
     /// returns, and rejected when it throws: requeued on a first delivery, dead-lettered or dropped
     /// if <see cref="Message.Redelivered"/> is set (see
-    /// <see cref="SubscribeOptions.RequeueOnReject"/>). Messages that can't be decoded are rejected
-    /// without requeue.
+    /// <see cref="SubscribeOptions.RequeueOnReject"/>). Messages that can never be decoded are
+    /// rejected without requeue. After another decode failure, for example of a key service, the
+    /// message is requeued after a growing wait (see <see cref="IMessageTransform.DecodeAsync"/>).
     /// </summary>
     public Task<Subscription> SubscribeAsync(
         string queue,
@@ -414,7 +415,15 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Fetches one message from <paramref name="queue"/>, or null if it is empty.
     /// </summary>
-    /// <remarks>Ack the message before the connection closes, or the broker requeues it.</remarks>
+    /// <remarks>
+    /// Ack the message before the connection closes, or the broker requeues it. A message that can
+    /// never be decoded is rejected without requeue, and <see cref="MessageDecodeException"/> is
+    /// thrown. If the decode fails in another way, for example because a key service does not
+    /// answer, the message goes back to the queue, unless it is redelivered, and the exception is
+    /// thrown. A get that is cancelled during the decode always puts the message back. With
+    /// <paramref name="noAck"/>, the broker has already removed the message. After the get,
+    /// <see cref="Message.Parse{T}"/> runs in your code: settle the message when it throws.
+    /// </remarks>
     public async Task<Message?> GetAsync(
         string queue,
         bool noAck = false,
@@ -437,12 +446,15 @@ public sealed partial class AmqpClient
                 .DecodeAsync(message, RpcRole.None, null, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception e) when (e is MessageDecodeException or OperationCanceledException)
+        catch (Exception e)
         {
-            // Retrying a decode won't help, so drop or dead-letter it, like a subscription does.
-            // A cancelled get puts the message back.
             await message
-                .RejectAsync(requeue: e is OperationCanceledException, CancellationToken.None)
+                .RejectAsync(
+                    requeue: (
+                        e is OperationCanceledException && cancellationToken.IsCancellationRequested
+                    ) || (e is not MessageDecodeException && !message.Redelivered),
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
             throw;
         }

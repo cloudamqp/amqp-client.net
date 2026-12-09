@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -100,11 +101,15 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Sends <paramref name="request"/> to the queue <paramref name="queue"/> and waits for the
-    /// reply. Read the reply with <see cref="Message.Parse{T}"/>.
+    /// reply. Read the reply with <see cref="Message.Parse{T}"/>. The request's
+    /// <see cref="Properties.Expiration"/> is set to <paramref name="timeout"/>, unless it is
+    /// infinite or <paramref name="properties"/> sets a shorter one, so the broker drops or
+    /// dead-letters a request whose caller has given up.
     /// </summary>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
     /// seconds).</exception>
-    /// <exception cref="MessageDecodeException">The reply could not be decoded.</exception>
+    /// <exception cref="MessageDecodeException">The reply can never be decoded. Other exceptions
+    /// of a transform or key provider are thrown as they are.</exception>
     public async Task<Message> RpcCallAsync<T>(
         string queue,
         T request,
@@ -114,11 +119,32 @@ public sealed partial class AmqpClient
     )
     {
         ArgumentNullException.ThrowIfNull(queue);
+        TimeSpan wait = timeout ?? TimeSpan.FromSeconds(30);
+        long ms = (long)Math.Ceiling(wait.TotalMilliseconds);
+        if (wait != Timeout.InfiniteTimeSpan && (wait < TimeSpan.Zero || ms > uint.MaxValue - 1))
+            throw new ArgumentOutOfRangeException(
+                nameof(timeout),
+                timeout,
+                "Must not be negative or longer than about 49.7 days"
+            );
         Properties callProperties = (properties ?? new Properties()) with
         {
             CorrelationId = RandomNumberGenerator.GetHexString(32, lowercase: true),
             ReplyTo = RpcClient.ReplyTo,
             DeliveryMode = properties?.DeliveryMode ?? 1,
+            Expiration =
+                wait == Timeout.InfiniteTimeSpan
+                || (
+                    long.TryParse(
+                        properties?.Expiration,
+                        NumberStyles.None,
+                        CultureInfo.InvariantCulture,
+                        out long set
+                    )
+                    && set <= ms
+                )
+                    ? properties?.Expiration
+                    : ms.ToString(CultureInfo.InvariantCulture),
         };
         (ReadOnlyMemory<byte> body, Properties props) = await EncodeAsync(
                 request,
@@ -132,14 +158,9 @@ public sealed partial class AmqpClient
             .ConfigureAwait(false);
         props.ReplyTo = callProperties.ReplyTo;
         props.DeliveryMode = callProperties.DeliveryMode;
+        props.Expiration = callProperties.Expiration;
         RpcClient rpc = await RpcClientAsync(cancellationToken).ConfigureAwait(false);
-        Message reply = await rpc.CallAsync(
-                queue,
-                body,
-                props,
-                timeout ?? TimeSpan.FromSeconds(30),
-                cancellationToken
-            )
+        Message reply = await rpc.CallAsync(queue, body, props, wait, cancellationToken)
             .ConfigureAwait(false);
         await Codecs
             .DecodeAsync(reply, RpcRole.Reply, queue, cancellationToken)
@@ -150,8 +171,10 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Serves RPC requests on <paramref name="queue"/>, which is declared first. The handler's
     /// return value is sent to the caller. Its content type is chosen as for a published message,
-    /// not copied from the request. If the handler throws, the request is rejected without requeue
-    /// and the caller times out: <see cref="SubscribeOptions.RequeueOnReject"/> is not used.
+    /// not copied from the request. If the handler throws or the request can never be decoded,
+    /// the request is rejected without requeue and the caller times out:
+    /// <see cref="SubscribeOptions.RequeueOnReject"/> is not used. A request whose decode fails for
+    /// a transient reason is requeued after a wait, as in a subscription.
     /// </summary>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,

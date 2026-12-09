@@ -95,7 +95,7 @@ When a subscription handler throws, the client logs the error, calls `SubscribeO
 
 `Redelivered` does not mean that the handler failed before. The broker sets it on every message that it delivers again, for any reason. Messages that the broker delivers again after a connection loss, a subscription stop or an app restart (including prefetched messages that the handler never saw) get no second try. The same applies to a message that goes back to the queue from `GetAsync` or `ConsumeAsync`. Thus each stop, restart or deploy of a consumer leaves up to `Prefetch` messages without a second try. If the handler throws 1 time for such a message, a queue without a dead-letter exchange loses it. To keep these messages, declare the queue with the `x-dead-letter-exchange` argument.
 
-If `msg.Parse<T>()` cannot deserialize the body, the client rejects the message without requeue on the first delivery too. With `RequeueOnReject = false`, the client never requeues. To retry in another way, catch the exception in the handler and settle the message there, for example with `msg.RejectAsync(requeue: true)` after a delay.
+If `msg.Parse<T>()` cannot deserialize the body, it throws `MessageDecodeException`. When the handler lets that exception through, the client rejects the message without requeue on the first delivery too. With `RequeueOnReject = false`, the client never requeues. To retry in another way, catch the exception in the handler and settle the message there, for example with `msg.RejectAsync(requeue: true)` after a delay.
 
 ### Stop
 
@@ -114,7 +114,7 @@ Message reply = await client.RpcCallAsync("sum", new[] { 1, 2, 3 });
 int sum = reply.Parse<int>(); // 6
 ```
 
-RPC uses direct reply-to (`amq.rabbitmq.reply-to`).
+RPC uses direct reply-to (`amq.rabbitmq.reply-to`). `RpcCallAsync` sets the request's `Expiration` to its timeout (default 30 seconds), unless the timeout is infinite or you set a shorter `Expiration`. The broker then drops or dead-letters a request whose caller has given up, so the server does not serve it late. Callers on other clients must set `Expiration` themselves.
 
 ### Reconnects
 
@@ -184,7 +184,11 @@ keys.CurrentKeyId = "key-2027-01"; // new messages use the new key; old messages
 
 A key must be 32 bytes. If a provider returns another length, the publish fails with `InvalidOperationException`, and a consumer handles the message like one with an unknown key ID. Each message gets a random 96-bit nonce, so rotate a key before it has encrypted 2^32 messages (NIST SP 800-38D), counted over all publishers that share it: that is 50 days at 1000 messages per second. `GetKeyAsync` runs for every message, so your own provider can count them.
 
-Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If the client cannot decrypt, decompress or deserialize a message, it rejects the message without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
+Consumers reject messages that are not encrypted. To accept them, set `RequireEncryption = false`. If a message can never be decrypted, decompressed or deserialized, the client rejects it without requeue, and calls `SubscribeOptions.OnError`. The broker then dead-letters or discards the message. Thus a bad message cannot loop forever.
+
+A transform or a key provider marks such a message by throwing `MessageDecodeException`, as `StaticKeyRing` does for an unknown key ID. From a transform or key provider, `CryptographicException` and `InvalidDataException` count the same; from a serializer, `JsonException` and `NotSupportedException` do. Any other exception of a transform or key provider counts as a transient failure, for example when a key provider cannot reach its key management service, or gets an error page that does not parse as JSON. A subscription, `ConsumeAsync` and `RpcServerAsync` then wait and requeue the message, for as long as the failure lasts, also with `RequeueOnReject = false`. A subscription and `RpcServerAsync` call `OnError` for each failure; `ConsumeAsync` logs it. A requeued RPC request is not served after its caller has timed out, because `RpcCallAsync` sets its `Expiration`. The wait is 1 second after the first failure in a row and doubles up to 30 seconds; a successful decode resets it. A worker handles one message at a time, so the wait also slows the subscription down while the failure lasts. `StopAsync` and a cancel end the wait at once and requeue the message, and a connection loss ends it too. `GetAsync` puts the message back, unless it is redelivered, and throws the exception. With `NoAck` or `GetAsync(noAck: true)`, the broker has already removed the message, so it is lost.
+
+`GetAsync` and `ConsumeAsync` decrypt and decompress the message before they return it, but `msg.Parse<T>()` runs in your code. If it throws, settle the message yourself.
 
 ## Native AOT and trimming
 

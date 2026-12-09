@@ -106,17 +106,21 @@ public sealed record SubscribeOptions
     public int Workers { get; init; } = 1;
 
     /// <summary>
-    /// Acknowledge on delivery. Messages are lost if the handler fails. Default false.
+    /// Acknowledge on delivery. Messages are lost if the handler or the decode fails. Default
+    /// false.
     /// </summary>
     public bool NoAck { get; init; }
 
     /// <summary>
     /// Requeue a message when its handler throws, unless <see cref="Message.Redelivered"/> is set
-    /// or <see cref="Message.Parse{T}"/> can't deserialize it. Then it is rejected without requeue:
-    /// the broker dead-letters or drops it. The broker sets <see cref="Message.Redelivered"/> on
-    /// every message it delivers again, also after a connection loss or a stopped consumer whose
-    /// prefetched messages the handler never saw, so those messages get no second try. False never
-    /// requeues. Default true.
+    /// or the exception is a <see cref="MessageDecodeException"/>, for example from
+    /// <see cref="Message.Parse{T}"/> for a body that can't be deserialized. Then it is rejected
+    /// without requeue: the broker dead-letters or drops it. The broker sets
+    /// <see cref="Message.Redelivered"/> on every message it delivers again, also after a
+    /// connection loss or a stopped consumer whose prefetched messages the handler never saw, so
+    /// those messages get no second try. False never requeues a message whose handler throws. A
+    /// message whose decode fails for a transient reason is requeued after a wait either way (see
+    /// <see cref="IMessageTransform.DecodeAsync"/>). Default true.
     /// </summary>
     public bool RequeueOnReject { get; init; } = true;
 
@@ -132,7 +136,8 @@ public sealed record SubscribeOptions
     public IReadOnlyDictionary<string, object?>? Arguments { get; init; }
 
     /// <summary>
-    /// Called when a handler throws or a message can't be decoded. Exceptions are also logged.
+    /// Called when a handler throws or a message can't be decoded, also for each attempt of a
+    /// message that is requeued after a transient decode failure. Exceptions are also logged.
     /// </summary>
     public Action<Message, Exception>? OnError { get; init; }
 
