@@ -49,6 +49,8 @@ public sealed record ClientOptions
     /// First reconnect delay. Doubles per failed attempt, with jitter, up to
     /// <see cref="MaxReconnectDelay"/>. A subscription waits the same delays between its attempts
     /// to start again after its channel closed, or after the broker refused it on a reconnect.
+    /// After LavinMQ refused a publish or an RPC request because it is low on disk space, the
+    /// client opens a new channel for publishes or RPC calls only this long after the close.
     /// </summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 

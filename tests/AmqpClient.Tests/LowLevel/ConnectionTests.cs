@@ -715,6 +715,34 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task WaitWhileBlockedAsync_waits_until_the_broker_unblocks_or_the_connection_closes()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        Assert.True(conn.WaitWhileBlockedAsync(Ct).IsCompletedSuccessfully);
+
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        Assert.True(SpinWait.SpinUntil(() => conn.IsBlocked, Timeout));
+        Task unblocked = conn.WaitWhileBlockedAsync(Ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task cancelled = conn.WaitWhileBlockedAsync(cancel.Token);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(cancelled));
+        Assert.False(unblocked.IsCompleted);
+        await broker.SendAsync(0, Method.ConnectionUnblocked, [], Ct);
+        await Within(unblocked);
+        Assert.False(conn.IsBlocked);
+
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        Assert.True(SpinWait.SpinUntil(() => conn.IsBlocked, Timeout));
+        Task closed = conn.WaitWhileBlockedAsync(Ct);
+        Assert.False(closed.IsCompleted);
+        await broker.SendCloseAsync(Ct);
+        await Within(closed);
+        Assert.True(conn.IsClosed);
+    }
+
+    [Fact]
     public async Task A_handler_that_throws_does_not_stop_later_events()
     {
         await using var broker = new FakeBroker();

@@ -77,6 +77,14 @@ The broker closes the channel when a publish fails, for example with 404 (NOT_FO
 
 `PublishAndForgetAsync` uses the same channel, and also sends on a new channel when it finds the channel closed. For its messages that the broker did not confirm before the close, `WaitForConfirmsAsync` throws `PublishOutcomeUnknownException` 1 time. Here too the close can come from another publish, and `InnerException` has it.
 
+### When the broker is low on memory or disk
+
+RabbitMQ blocks a connection that publishes when it is low on memory or disk (connection.blocked), and stops reading from it. `PublishAsync` and `PublishAndForgetAsync` then wait before they send the message, until the broker unblocks the connection. A cancel ends the wait, and the message is not sent. If the connection closes during the wait, the call fails with `ConnectionClosedException`, like any publish that is in progress when the connection goes down. For the low-level API, `AmqpConnection.WaitWhileBlockedAsync` is the same wait. `BasicPublishAsync` does not wait: it buffers the message, and waits for the socket only when more than 4 MiB are not sent.
+
+LavinMQ does not block the connection. When it is low on disk space, it refuses each publish with 406 (PRECONDITION_FAILED) `Server low on disk space` and closes the channel. The publish fails with `ChannelClosedException` with that reply code and text, or with `PublishOutcomeUnknownException` that has it as `InnerException`, as described above. The next publish opens a new channel only when `ClientOptions.ReconnectDelay` (1 second by default) has passed since the close. Thus a publisher tries about once per delay until LavinMQ has disk space again, instead of opening and closing a channel for each message. A publish that comes later than that does not wait.
+
+`RpcCallAsync` does the same. While the broker blocks the connection, it waits before it sends the request. The call's timeout covers that wait, so a call that times out while the connection is blocked sends nothing and throws `TimeoutException`. LavinMQ refuses a request with the same 406 when it is low on disk space, and the call fails with `ChannelClosedException`. The next call opens a new channel for RPC only when `ReconnectDelay` has passed since the close.
+
 ### Consume as a stream
 
 ```csharp

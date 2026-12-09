@@ -206,6 +206,7 @@ public sealed partial class AmqpChannel
         string text = r.ReadShortString();
         ushort classId = r.ReadUInt16();
         ushort methodId = r.ReadUInt16();
+        Volatile.Write(ref _brokerCloseTicks, Environment.TickCount64);
         OnClosed(new ChannelClosedException(Id, code, text, classId, methodId));
         Volatile.Write(ref _closedByBroker, true);
         _ = SendCloseOkAndReleaseAsync();
