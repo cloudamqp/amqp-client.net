@@ -25,6 +25,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private readonly ConnectionOptions _connectionOptions;
     private readonly ClientOptions _options;
     private readonly ILogger _logger;
+    private readonly object _serverPort;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _channelLock = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
@@ -48,6 +49,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(connectionOptions);
         connectionOptions.Validate();
         _connectionOptions = connectionOptions;
+        _serverPort = connectionOptions.Port;
         _options = options ?? new ClientOptions();
         _options.Validate();
         _logger = _options.Logger ?? NullLogger.Instance;
@@ -299,7 +301,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
             try
             {
                 await Task.Delay(delay, _stopping.Token).ConfigureAwait(false);
-                return await ConnectAsync(_stopping.Token).ConfigureAwait(false);
+                Session session = await ConnectAsync(_stopping.Token).ConfigureAwait(false);
+                if (Telemetry.Reconnects.Enabled)
+                    Telemetry.Reconnects.Add(1, MetricTags(null));
+                return session;
             }
             catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
             {

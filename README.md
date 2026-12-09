@@ -192,6 +192,45 @@ A transform or a key provider marks such a message by throwing `MessageDecodeExc
 
 `GetAsync` and `ConsumeAsync` decrypt and decompress the message before they return it, but `msg.Parse<T>()` runs in your code. If it throws, settle the message yourself.
 
+## Tracing and metrics
+
+The high-level client writes spans to an `ActivitySource` and metrics to a `Meter`, both named `CloudAMQP.AmqpClient`. They follow the OpenTelemetry semantic conventions for messaging and RabbitMQ, version 1.45.0. To export them with the OpenTelemetry SDK:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddSource("CloudAMQP.AmqpClient"))
+    .WithMetrics(metrics => metrics.AddMeter("CloudAMQP.AmqpClient"));
+```
+
+| Span | Kind | Covers |
+|---|---|---|
+| `publish <exchange>` | Producer | `PublishAsync` until the confirm, `PublishAndForgetAsync` until the message is buffered. To the default exchange, the name has the routing key. |
+| `process <queue>` | Consumer | A subscription handler, and the ack or reject after it |
+| `process <queue>` | Server | The handler of `RpcServerAsync`, and the reply |
+| `receive <queue>` | Client | `GetAsync` |
+| `call <queue>` | Client | `RpcCallAsync`, until the reply |
+
+The spans have the attributes `messaging.system.name` (`rabbitmq`), `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (exchange, routing key and, on consume, queue, joined with `:`), `rabbitmq.destination.routing_key`, `messaging.message.id`, `messaging.message.conversation_id` (the correlation ID), `server.address` and `server.port`. The spans of a received message also have `rabbitmq.message.delivery_tag` and `messaging.message.body.size`, and a `process` span has `amqp.client.settle.outcome`: `ack`, `reject` or `requeue`. A span that fails has the status Error and `error.type`, the name of the exception type.
+
+A publish and an RPC call add the trace context to the message headers, with `DistributedContextPropagator.Current`: by default `traceparent`, `tracestate` and `baggage`. A header that the message already has is kept. The `process` span is a child of the context in the headers, so a trace goes from the publisher to the handler. The `receive` span of `GetAsync` is a child of the current span of the caller, with a link to the publisher. Messages from `ConsumeAsync` get no span. A message without trace headers starts a new trace, also when you subscribed inside a span.
+
+`AesGcmEncryption` does not encrypt or authenticate these headers. Anyone who can read the message can read the trace context, and it can be changed in transit without the decryption failing.
+
+| Metric | Type | Unit | Records |
+|---|---|---|---|
+| `messaging.client.sent.messages` | Counter | `{message}` | Publishes and RPC calls, with `error.type` when they failed |
+| `messaging.client.operation.duration` | Histogram | `s` | Duration of a publish (until the confirm for `PublishAsync`), `GetAsync` and an RPC call |
+| `messaging.client.consumed.messages` | Counter | `{message}` | Messages given to a handler, `GetAsync` or `ConsumeAsync` |
+| `messaging.process.duration` | Histogram | `s` | Duration of a subscription or RPC server handler, with the ack or reject |
+| `amqp.client.publish.confirms` | Counter | `{confirm}` | Confirms of `PublishAsync`, with `amqp.client.confirm.outcome`: `ack` or `nack` |
+| `amqp.client.settled.messages` | Counter | `{message}` | Acks and rejects that the client sends itself, with `amqp.client.settle.outcome`: `ack`, `reject` or `requeue` |
+| `amqp.client.decode.errors` | Counter | `{error}` | Messages that the client could not decrypt, decompress or read, with `error.type` |
+| `amqp.client.reconnects` | Counter | `{reconnect}` | Reconnects after a connection loss |
+
+The metrics have the attributes `messaging.system.name`, `server.address`, `server.port` and, where it applies, `messaging.operation.name`. They do not have the destination, because its routing key can take many values.
+
+When nothing listens to the source and the meter, the client does not create spans, does not add headers and does not allocate more memory. The low-level `AmqpConnection` and `AmqpChannel` write no spans or metrics.
+
 ## Native AOT and trimming
 
 The library is compatible with trimming and Native AOT. Strings and bytes need no setup.

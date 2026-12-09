@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Threading;
@@ -110,12 +111,60 @@ public sealed partial class AmqpClient
     /// seconds).</exception>
     /// <exception cref="MessageDecodeException">The reply can never be decoded. Other exceptions
     /// of a transform or key provider are thrown as they are.</exception>
-    public async Task<Message> RpcCallAsync<T>(
+    public Task<Message> RpcCallAsync<T>(
         string queue,
         T request,
         TimeSpan? timeout = null,
         Properties? properties = null,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Publishing
+            ? RpcCallTracedAsync(queue, request, timeout, properties, cancellationToken)
+            : RpcCallCoreAsync(queue, request, timeout, properties, cancellationToken);
+
+    private async Task<Message> RpcCallTracedAsync<T>(
+        string queue,
+        T request,
+        TimeSpan? timeout,
+        Properties? properties,
+        CancellationToken cancellationToken
+    )
+    {
+        Activity? activity = StartActivity(ActivityKind.Client, "call", "send", "", queue, null);
+        if (activity is not null)
+            properties = Telemetry.Inject(activity, properties);
+        long started = Stopwatch.GetTimestamp();
+        Exception? error = null;
+        try
+        {
+            Message reply = await RpcCallCoreAsync(
+                    queue,
+                    request,
+                    timeout,
+                    properties,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            activity?.SetTag("messaging.message.conversation_id", reply.Properties.CorrelationId);
+            return reply;
+        }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
+        finally
+        {
+            Published(activity, "call", started, error, false);
+        }
+    }
+
+    private async Task<Message> RpcCallCoreAsync<T>(
+        string queue,
+        T request,
+        TimeSpan? timeout,
+        Properties? properties,
+        CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(queue);
