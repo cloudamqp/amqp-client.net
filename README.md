@@ -77,6 +77,14 @@ The broker closes the channel when a publish fails, for example with 404 (NOT_FO
 
 `PublishAndForgetAsync` uses the same channel, and also sends on a new channel when it finds the channel closed. For its messages that the broker did not confirm before the close, `WaitForConfirmsAsync` throws `PublishOutcomeUnknownException` 1 time. Here too the close can come from another publish, and `InnerException` has it.
 
+### When the broker is low on memory or disk
+
+RabbitMQ blocks a connection that publishes when it is low on memory or disk (connection.blocked), and stops reading from it. `PublishAsync` and `PublishAndForgetAsync` then wait before they send the message, until the broker unblocks the connection. A cancel ends the wait, and the message is not sent. If the connection closes during the wait, the call fails with `ConnectionClosedException`, like any publish that is in progress when the connection goes down. For the low-level API, `AmqpConnection.WaitWhileBlockedAsync` is the same wait. `BasicPublishAsync` does not wait: it buffers the message, and waits for the socket only when more than 4 MiB are not sent.
+
+LavinMQ does not block the connection. When it is low on disk space, it refuses each publish with 406 (PRECONDITION_FAILED) `Server low on disk space` and closes the channel. The publish fails with `ChannelClosedException` with that reply code and text, or with `PublishOutcomeUnknownException` that has it as `InnerException`, as described above. The next publish opens a new channel only when `ClientOptions.ReconnectDelay` (1 second by default) has passed since the close. Thus a publisher tries about once per delay until LavinMQ has disk space again, instead of opening and closing a channel for each message. A publish that comes later than that does not wait.
+
+`RpcCallAsync` does the same. While the broker blocks the connection, it waits before it sends the request. The call's timeout covers that wait, so a call that times out while the connection is blocked sends nothing and throws `TimeoutException`. LavinMQ refuses a request with the same 406 when it is low on disk space, and the call fails with `ChannelClosedException`. The next call opens a new channel for RPC only when `ReconnectDelay` has passed since the close.
+
 ### Consume as a stream
 
 ```csharp
@@ -264,6 +272,45 @@ Consumers reject messages that are not encrypted. To accept them, set `RequireEn
 A transform or a key provider marks such a message by throwing `MessageDecodeException`, as `StaticKeyRing` does for an unknown key ID. From a transform or key provider, `CryptographicException` and `InvalidDataException` count the same; from a serializer, `JsonException` and `NotSupportedException` do. Any other exception of a transform or key provider counts as a transient failure, for example when a key provider cannot reach its key management service, or gets an error page that does not parse as JSON. A subscription, `ConsumeAsync` and `RpcServerAsync` then wait and requeue the message, for as long as the failure lasts, also with `RequeueOnReject = false`. A subscription and `RpcServerAsync` call `OnError` for each failure; `ConsumeAsync` logs it. A requeued RPC request is not served after its caller has timed out, because `RpcCallAsync` sets its `Expiration`. The wait is 1 second after the first failure in a row and doubles up to 30 seconds; a successful decode resets it. A worker handles one message at a time, so the wait also slows the subscription down while the failure lasts. `StopAsync` and a cancel end the wait at once and requeue the message, and a connection loss ends it too. `GetAsync` puts the message back, unless it is redelivered, and throws the exception. With `NoAck` or `GetAsync(noAck: true)`, the broker has already removed the message, so it is lost.
 
 `GetAsync` and `ConsumeAsync` decrypt and decompress the message before they return it, but `msg.Parse<T>()` runs in your code. If it throws, settle the message yourself.
+
+## Tracing and metrics
+
+The high-level client writes spans to an `ActivitySource` and metrics to a `Meter`, both named `CloudAMQP.AmqpClient`. They follow the OpenTelemetry semantic conventions for messaging and RabbitMQ, version 1.45.0. To export them with the OpenTelemetry SDK:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddSource("CloudAMQP.AmqpClient"))
+    .WithMetrics(metrics => metrics.AddMeter("CloudAMQP.AmqpClient"));
+```
+
+| Span | Kind | Covers |
+|---|---|---|
+| `publish <exchange>` | Producer | `PublishAsync` until the confirm, `PublishAndForgetAsync` until the message is buffered. To the default exchange, the name has the routing key. |
+| `process <queue>` | Consumer | A subscription handler, and the ack or reject after it |
+| `process <queue>` | Server | The handler of `RpcServerAsync`, and the reply |
+| `receive <queue>` | Client | `GetAsync` |
+| `call <queue>` | Client | `RpcCallAsync`, until the reply |
+
+The spans have the attributes `messaging.system.name` (`rabbitmq`), `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (exchange, routing key and, on consume, queue, joined with `:`), `rabbitmq.destination.routing_key`, `messaging.message.id`, `messaging.message.conversation_id` (the correlation ID), `server.address` and `server.port`. The spans of a received message also have `rabbitmq.message.delivery_tag` and `messaging.message.body.size`, and a `process` span has `amqp.client.settle.outcome`: `ack`, `reject` or `requeue`, unless the handler settled the message itself. A span that fails has the status Error and `error.type`, the name of the exception type.
+
+A publish and an RPC call add the trace context to the message headers, with `DistributedContextPropagator.Current`: by default `traceparent`, `tracestate` and `baggage`. A header that the message already has is kept. The `process` span is a child of the context in the headers, so a trace goes from the publisher to the handler. The `receive` span of `GetAsync` is a child of the current span of the caller, with a link to the publisher. A `GetAsync` that finds the queue empty makes no span and no measurement. Messages from `ConsumeAsync` get no span. A message without trace headers starts a new trace, also when you subscribed inside a span.
+
+`AesGcmEncryption` does not encrypt or authenticate these headers. Anyone who can read the message can read the trace context, and it can be changed in transit without the decryption failing.
+
+| Metric | Type | Unit | Records |
+|---|---|---|---|
+| `messaging.client.sent.messages` | Counter | `{message}` | Publishes and RPC calls, with `error.type` when they failed |
+| `messaging.client.operation.duration` | Histogram | `s` | Duration of a publish (until the confirm for `PublishAsync`), `GetAsync` and an RPC call |
+| `messaging.client.consumed.messages` | Counter | `{message}` | Messages given to a handler, `GetAsync` or `ConsumeAsync` |
+| `messaging.process.duration` | Histogram | `s` | Duration of a subscription or RPC server handler, with the ack or reject |
+| `amqp.client.publish.confirms` | Counter | `{confirm}` | Confirms of `PublishAsync`, with `amqp.client.confirm.outcome`: `ack` or `nack` |
+| `amqp.client.settled.messages` | Counter | `{message}` | Acks and rejects that the client sends itself, not those of your handler, with `amqp.client.settle.outcome`: `ack`, `reject` or `requeue` |
+| `amqp.client.decode.errors` | Counter | `{error}` | Messages that the client could not decrypt, decompress or read, with `error.type` |
+| `amqp.client.reconnects` | Counter | `{reconnect}` | Reconnects after a connection loss |
+
+The metrics have the attributes `messaging.system.name`, `server.address`, `server.port` and, where it applies, `messaging.operation.name`. They do not have the destination, because its routing key can take many values.
+
+When nothing listens to the source and the meter, the client does not create spans, does not add headers and does not allocate more memory. The low-level `AmqpConnection` and `AmqpChannel` write no spans or metrics.
 
 ## Native AOT and trimming
 

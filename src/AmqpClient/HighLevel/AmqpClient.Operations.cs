@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -102,9 +103,18 @@ public sealed partial class AmqpClient
     /// calls are fine and are much faster than one at a time.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// All calls share 1 channel, and the broker closes it when a publish fails, for example one
     /// to a missing exchange. A call that finds the channel closed before it has sent the message
     /// sends it on a new channel.
+    /// </para>
+    /// <para>
+    /// While the broker blocks the connection (<see cref="AmqpConnection.IsBlocked"/>), the call
+    /// waits before it sends the message, until the broker unblocks the connection, the
+    /// connection closes or <paramref name="cancellationToken"/> is cancelled. When LavinMQ is low
+    /// on disk space, it refuses each publish and closes the channel. Then the next call opens a
+    /// new channel only when <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
+    /// </para>
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>
     /// <exception cref="PublishOutcomeUnknownException">
@@ -114,19 +124,77 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ChannelClosedException">
     /// The broker closed the channel because of this publish, for example with 404 (NOT_FOUND) for
-    /// a missing exchange. The client knows that only when this was the only unconfirmed publish
+    /// a missing exchange, or with 406 (PRECONDITION_FAILED) and the reply text "Server low on disk
+    /// space" from LavinMQ. The client knows that only when this was the only unconfirmed publish
     /// on the channel, <see cref="PublishAndForgetAsync"/> messages included. When others were
     /// unconfirmed, this call throws <see cref="PublishOutcomeUnknownException"/> like the calls
     /// that wait for them. Also thrown, without a reply
     /// code, when the message was not sent because the channel closed 3 times before the client
     /// could send it.
     /// </exception>
-    public async Task PublishAsync<T>(
+    public Task PublishAsync<T>(
         T body,
         string exchange,
         string routingKey = "",
         Properties? properties = null,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Publishing
+            ? PublishTracedAsync(body, exchange, routingKey, properties, true, cancellationToken)
+            : PublishCoreAsync(body, exchange, routingKey, properties, cancellationToken);
+
+    private async Task PublishTracedAsync<T>(
+        T body,
+        string exchange,
+        string routingKey,
+        Properties? properties,
+        bool confirm,
+        CancellationToken cancellationToken
+    )
+    {
+        Activity? activity = StartActivity(
+            ActivityKind.Producer,
+            "publish",
+            "send",
+            exchange,
+            routingKey,
+            null
+        );
+        if (activity is not null)
+            properties = Telemetry.Inject(activity, properties);
+        long started = Stopwatch.GetTimestamp();
+        Exception? error = null;
+        try
+        {
+            await (
+                confirm
+                    ? PublishCoreAsync(body, exchange, routingKey, properties, cancellationToken)
+                    : PublishAndForgetCoreAsync(
+                        body,
+                        exchange,
+                        routingKey,
+                        properties,
+                        cancellationToken
+                    )
+            ).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
+        finally
+        {
+            Published(activity, "publish", started, error, confirm);
+        }
+    }
+
+    private async Task PublishCoreAsync<T>(
+        T body,
+        string exchange,
+        string routingKey,
+        Properties? properties,
+        CancellationToken cancellationToken
     )
     {
         (ReadOnlyMemory<byte> bytes, Properties props) = await EncodeAsync(
@@ -143,6 +211,7 @@ public sealed partial class AmqpClient
         {
             AmqpChannel channel = await PublishChannelAsync(cancellationToken)
                 .ConfigureAwait(false);
+            await channel.Connection.WaitWhileBlockedAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 await channel
@@ -192,18 +261,30 @@ public sealed partial class AmqpClient
     /// </summary>
     /// <remarks>
     /// The channel is the one that <see cref="PublishAsync"/> uses. A call that finds it closed
-    /// sends the message on a new channel.
+    /// sends the message on a new channel. Like <see cref="PublishAsync"/>, the call waits while
+    /// the broker blocks the connection, and after LavinMQ refused a publish for low disk space.
     /// </remarks>
     /// <exception cref="ChannelClosedException">
     /// The message was not sent, because the channel closed 3 times before the client could send
     /// it.
     /// </exception>
-    public async Task PublishAndForgetAsync<T>(
+    public Task PublishAndForgetAsync<T>(
         T body,
         string exchange,
         string routingKey = "",
         Properties? properties = null,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Publishing
+            ? PublishTracedAsync(body, exchange, routingKey, properties, false, cancellationToken)
+            : PublishAndForgetCoreAsync(body, exchange, routingKey, properties, cancellationToken);
+
+    private async Task PublishAndForgetCoreAsync<T>(
+        T body,
+        string exchange,
+        string routingKey,
+        Properties? properties,
+        CancellationToken cancellationToken
     )
     {
         (ReadOnlyMemory<byte> bytes, Properties props) = await EncodeAsync(
@@ -232,6 +313,7 @@ public sealed partial class AmqpClient
         {
             AmqpChannel channel = await PublishChannelAsync(cancellationToken)
                 .ConfigureAwait(false);
+            await channel.Connection.WaitWhileBlockedAsync(cancellationToken).ConfigureAwait(false);
             AmqpChannel? previous = Interlocked.Exchange(ref _forgetChannel, channel);
             if (previous != channel)
                 KeepLostError(previous);
@@ -424,10 +506,66 @@ public sealed partial class AmqpClient
     /// <paramref name="noAck"/>, the broker has already removed the message. After the get,
     /// <see cref="Message.Parse{T}"/> runs in your code: settle the message when it throws.
     /// </remarks>
-    public async Task<Message?> GetAsync(
+    public Task<Message?> GetAsync(
         string queue,
         bool noAck = false,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Receiving
+            ? GetTracedAsync(queue, noAck, cancellationToken)
+            : GetCoreAsync(queue, noAck, cancellationToken);
+
+    private async Task<Message?> GetTracedAsync(
+        string queue,
+        bool noAck,
+        CancellationToken cancellationToken
+    )
+    {
+        DateTimeOffset startTime = DateTimeOffset.UtcNow;
+        long started = Stopwatch.GetTimestamp();
+        Message? message = null;
+        Exception? error = null;
+        try
+        {
+            message = await GetCoreAsync(queue, noAck, cancellationToken).ConfigureAwait(false);
+            return message;
+        }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
+        finally
+        {
+            if (message is not null || error is not null)
+            {
+                ActivityContext producer =
+                    message is not null && Telemetry.Source.HasListeners()
+                        ? Telemetry.Extract(message.Properties)
+                        : default;
+                using Activity? activity = StartActivity(
+                    ActivityKind.Client,
+                    "receive",
+                    "receive",
+                    message?.Exchange ?? "",
+                    message?.RoutingKey ?? "",
+                    queue,
+                    links: producer == default ? null : [new ActivityLink(producer)],
+                    startTime: startTime
+                );
+                if (activity is not null && message is not null)
+                    Telemetry.SetMessage(activity, message);
+                if (error is not null)
+                    Telemetry.Fail(activity, error);
+                RecordDuration(Telemetry.OperationDuration, "receive", "receive", started, error);
+            }
+        }
+    }
+
+    private async Task<Message?> GetCoreAsync(
+        string queue,
+        bool noAck,
+        CancellationToken cancellationToken
     )
     {
         Message? message = null;
@@ -448,16 +586,16 @@ public sealed partial class AmqpClient
         }
         catch (Exception e)
         {
-            await message
-                .RejectAsync(
-                    requeue: (
-                        e is OperationCanceledException && cancellationToken.IsCancellationRequested
-                    ) || (e is not MessageDecodeException && !message.Redelivered),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
+            bool cancelled =
+                e is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            if (!cancelled)
+                CountDecodeError("receive", e);
+            bool requeue = cancelled || (e is not MessageDecodeException && !message.Redelivered);
+            await message.RejectAsync(requeue, CancellationToken.None).ConfigureAwait(false);
+            CountSettled(message, requeue ? "requeue" : "reject");
             throw;
         }
+        CountConsumed("receive");
         return message;
     }
 

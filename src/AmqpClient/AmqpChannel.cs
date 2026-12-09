@@ -30,6 +30,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     private int _queuedEvents;
     private ChannelClosedException? _closing;
     private bool _closedByBroker;
+    private long _brokerCloseTicks;
 
     internal AmqpChannel(AmqpConnection connection, ushort id)
     {
@@ -58,6 +59,12 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     public int UnconfirmedCount => _confirms?.Outstanding ?? 0;
 
     internal Exception? LostConfirmsError => _confirms?.LostError;
+
+    /// <summary>
+    /// <see cref="Environment.TickCount64"/> when the broker closed the channel. Set before
+    /// <see cref="CloseReason"/>.
+    /// </summary>
+    internal long BrokerCloseTicks => Volatile.Read(ref _brokerCloseTicks);
 
     /// <summary>How long <see cref="CloseAsync"/> waits for close-ok. Tests shorten it.</summary>
     internal TimeSpan CloseTimeout { get; set; } = TimeSpan.FromSeconds(30);

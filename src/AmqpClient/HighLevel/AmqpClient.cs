@@ -25,6 +25,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private readonly ConnectionOptions _connectionOptions;
     private readonly ClientOptions _options;
     private readonly ILogger _logger;
+    private readonly object _serverPort;
     private readonly object _lock = new();
     private readonly SemaphoreSlim _channelLock = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
@@ -48,6 +49,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(connectionOptions);
         connectionOptions.Validate();
         _connectionOptions = connectionOptions;
+        _serverPort = connectionOptions.Port;
         _options = options ?? new ClientOptions();
         _options.Validate();
         _logger = _options.Logger ?? NullLogger.Instance;
@@ -299,7 +301,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
             try
             {
                 await Task.Delay(delay, _stopping.Token).ConfigureAwait(false);
-                return await ConnectAsync(_stopping.Token).ConfigureAwait(false);
+                Session session = await ConnectAsync(_stopping.Token).ConfigureAwait(false);
+                if (Telemetry.Reconnects.Enabled)
+                    Telemetry.Reconnects.Add(1, MetricTags(null));
+                return session;
             }
             catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
             {
@@ -462,6 +467,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
     )
     {
         Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
+        if (confirm)
+            await LowDiskDelayAsync(get(session), cancellationToken).ConfigureAwait(false);
         await _channelLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -479,6 +486,23 @@ public sealed partial class AmqpClient : IAsyncDisposable
         {
             _channelLock.Release();
         }
+    }
+
+    /// <summary>
+    /// If LavinMQ closed <paramref name="channel"/> because it is low on disk space, waits until
+    /// <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
+    /// </summary>
+    private Task LowDiskDelayAsync(AmqpChannel? channel, CancellationToken cancellationToken)
+    {
+        if (
+            channel?.CloseReason is not ChannelClosedException { ReplyCode: 406 } closed
+            || !closed.ReplyText.Contains("low on disk space", StringComparison.Ordinal)
+        )
+            return Task.CompletedTask;
+        TimeSpan left =
+            _options.ReconnectDelay
+            - TimeSpan.FromMilliseconds(Environment.TickCount64 - channel.BrokerCloseTicks);
+        return left > TimeSpan.Zero ? Task.Delay(left, cancellationToken) : Task.CompletedTask;
     }
 
     internal ILogger Logger => _logger;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Threading;
@@ -66,6 +67,7 @@ internal sealed class RpcClient
     /// <summary>
     /// Sends a request whose <see cref="Properties.CorrelationId"/> and
     /// <see cref="Properties.ReplyTo"/> are set, and waits for the reply with that correlation ID.
+    /// The timeout also covers a wait while the broker blocks the connection, before the send.
     /// </summary>
     public async Task<Message> CallAsync(
         string queue,
@@ -75,6 +77,11 @@ internal sealed class RpcClient
         CancellationToken cancellationToken
     )
     {
+        long start = Stopwatch.GetTimestamp();
+        await Channel
+            .Connection.WaitWhileBlockedAsync(cancellationToken)
+            .WaitAsync(timeout, cancellationToken)
+            .ConfigureAwait(false);
         string id = properties.CorrelationId!;
         var call = new TaskCompletionSource<Message>(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -85,6 +92,10 @@ internal sealed class RpcClient
             await Channel
                 .BasicPublishAsync(body, "", queue, properties, false, cancellationToken)
                 .ConfigureAwait(false);
+            if (timeout != Timeout.InfiniteTimeSpan)
+                timeout = TimeSpan.FromTicks(
+                    Math.Max(0, (timeout - Stopwatch.GetElapsedTime(start)).Ticks)
+                );
             return await call.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -106,16 +117,93 @@ public sealed partial class AmqpClient
     /// infinite or <paramref name="properties"/> sets a shorter one, so the broker drops or
     /// dead-letters a request whose caller has given up.
     /// </summary>
+    /// <remarks>
+    /// While the broker blocks the connection (<see cref="AmqpConnection.IsBlocked"/>), the call
+    /// waits before it sends the request, like <see cref="PublishAsync"/>. The
+    /// <paramref name="timeout"/> covers that wait and the wait for the reply, so a call that times
+    /// out while the connection is blocked sends nothing. When LavinMQ is low on disk space, it
+    /// refuses the request and closes the channel of the RPC calls. Then the next call opens a new
+    /// channel only when <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
+    /// </remarks>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
-    /// seconds).</exception>
+    /// seconds), counted from when the client is ready to send the request.</exception>
     /// <exception cref="MessageDecodeException">The reply can never be decoded. Other exceptions
     /// of a transform or key provider are thrown as they are.</exception>
-    public async Task<Message> RpcCallAsync<T>(
+    public Task<Message> RpcCallAsync<T>(
         string queue,
         T request,
         TimeSpan? timeout = null,
         Properties? properties = null,
         CancellationToken cancellationToken = default
+    )
+    {
+        string correlationId = RandomNumberGenerator.GetHexString(32, lowercase: true);
+        return Telemetry.Publishing
+            ? RpcCallTracedAsync(
+                queue,
+                request,
+                timeout,
+                properties,
+                correlationId,
+                cancellationToken
+            )
+            : RpcCallCoreAsync(
+                queue,
+                request,
+                timeout,
+                properties,
+                correlationId,
+                cancellationToken
+            );
+    }
+
+    private async Task<Message> RpcCallTracedAsync<T>(
+        string queue,
+        T request,
+        TimeSpan? timeout,
+        Properties? properties,
+        string correlationId,
+        CancellationToken cancellationToken
+    )
+    {
+        Activity? activity = StartActivity(ActivityKind.Client, "call", "send", "", queue, null);
+        if (activity is not null)
+        {
+            properties = Telemetry.Inject(activity, properties);
+            activity.SetTag("messaging.message.conversation_id", correlationId);
+        }
+        long started = Stopwatch.GetTimestamp();
+        Exception? error = null;
+        try
+        {
+            return await RpcCallCoreAsync(
+                    queue,
+                    request,
+                    timeout,
+                    properties,
+                    correlationId,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
+        finally
+        {
+            Published(activity, "call", started, error, false);
+        }
+    }
+
+    private async Task<Message> RpcCallCoreAsync<T>(
+        string queue,
+        T request,
+        TimeSpan? timeout,
+        Properties? properties,
+        string correlationId,
+        CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(queue);
@@ -129,7 +217,7 @@ public sealed partial class AmqpClient
             );
         Properties callProperties = (properties ?? new Properties()) with
         {
-            CorrelationId = RandomNumberGenerator.GetHexString(32, lowercase: true),
+            CorrelationId = correlationId,
             ReplyTo = RpcClient.ReplyTo,
             DeliveryMode = properties?.DeliveryMode ?? 1,
             Expiration =
@@ -162,9 +250,18 @@ public sealed partial class AmqpClient
         RpcClient rpc = await RpcClientAsync(cancellationToken).ConfigureAwait(false);
         Message reply = await rpc.CallAsync(queue, body, props, wait, cancellationToken)
             .ConfigureAwait(false);
-        await Codecs
-            .DecodeAsync(reply, RpcRole.Reply, queue, cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await Codecs
+                .DecodeAsync(reply, RpcRole.Reply, queue, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+            when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            CountDecodeError("call", e);
+            throw;
+        }
         return reply;
     }
 
@@ -234,6 +331,7 @@ public sealed partial class AmqpClient
         Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
         if (session.Rpc is { Channel.IsClosed: false } rpc)
             return rpc;
+        await LowDiskDelayAsync(session.Rpc?.Channel, cancellationToken).ConfigureAwait(false);
         await _rpcLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {

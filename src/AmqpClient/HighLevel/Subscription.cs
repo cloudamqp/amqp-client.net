@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -272,6 +273,7 @@ public sealed class Subscription : IAsyncDisposable
     private async Task WorkerAsync()
     {
         _client.Worker.Value = this;
+        Activity.Current = null;
         AmqpConsumer? consumer = null;
         while ((consumer = await NextConsumerAsync(consumer).ConfigureAwait(false)) is not null)
         {
@@ -367,20 +369,76 @@ public sealed class Subscription : IAsyncDisposable
             return;
         }
         Volatile.Write(ref _decodeFailures, 0);
+        _client.CountConsumed("process");
+        if (Telemetry.Processing)
+        {
+            await HandleTracedAsync(message).ConfigureAwait(false);
+            return;
+        }
         try
         {
             await _handler!(message).ConfigureAwait(false);
-            await SettleAsync(message.AckAsync()).ConfigureAwait(false);
+            if (!message.IsSettled)
+                await SettleAsync(message, message.AckAsync(), "ack", null).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A failing handler must not stop the subscription
         catch (Exception e)
 #pragma warning restore CA1031
         {
-            Report(message, e);
-            bool requeue =
-                _options.RequeueOnReject && !message.Redelivered && e is not MessageDecodeException;
-            await SettleAsync(message.RejectAsync(requeue)).ConfigureAwait(false);
+            await RejectFailedAsync(message, e, null).ConfigureAwait(false);
         }
+    }
+
+    private async Task HandleTracedAsync(Message message)
+    {
+        Activity? activity = _client.StartActivity(
+            _options.RpcRole == RpcRole.Request ? ActivityKind.Server : ActivityKind.Consumer,
+            "process",
+            "process",
+            message.Exchange,
+            message.RoutingKey,
+            Queue.Name,
+            message.Properties
+        );
+        if (activity is not null)
+            Telemetry.SetMessage(activity, message);
+        long started = Stopwatch.GetTimestamp();
+        Exception? error = null;
+        try
+        {
+            await _handler!(message).ConfigureAwait(false);
+            if (!message.IsSettled)
+                await SettleAsync(message, message.AckAsync(), "ack", activity)
+                    .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A failing handler must not stop the subscription
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            error = e;
+            Telemetry.Fail(activity, e);
+            await RejectFailedAsync(message, e, activity).ConfigureAwait(false);
+        }
+        finally
+        {
+            activity?.Dispose();
+            _client.RecordDuration(Telemetry.ProcessDuration, "process", "process", started, error);
+        }
+    }
+
+    private Task RejectFailedAsync(Message message, Exception error, Activity? activity)
+    {
+        Report(message, error);
+        if (message.IsSettled)
+            return Task.CompletedTask;
+        bool requeue =
+            _options.RequeueOnReject && !message.Redelivered && error is not MessageDecodeException;
+        return SettleAsync(
+            message,
+            message.RejectAsync(requeue),
+            requeue ? "requeue" : "reject",
+            activity
+        );
     }
 
     /// <summary>
@@ -399,6 +457,7 @@ public sealed class Subscription : IAsyncDisposable
     )
     {
         Report(message, error);
+        _client.CountDecodeError(_handler is null ? "receive" : "process", error);
         bool transient = error is not MessageDecodeException;
         if (transient)
         {
@@ -419,6 +478,7 @@ public sealed class Subscription : IAsyncDisposable
         try
         {
             await message.RejectAsync(transient, CancellationToken.None).ConfigureAwait(false);
+            _client.CountSettled(message, transient ? "requeue" : "reject");
         }
         catch (AmqpException e)
         {
@@ -441,7 +501,12 @@ public sealed class Subscription : IAsyncDisposable
         }
     }
 
-    private async Task SettleAsync(ValueTask settle)
+    private async Task SettleAsync(
+        Message message,
+        ValueTask settle,
+        string outcome,
+        Activity? activity
+    )
     {
         try
         {
@@ -451,7 +516,12 @@ public sealed class Subscription : IAsyncDisposable
         {
             // The channel closed; the broker requeues the message and redelivers it.
             Log.SettleFailed(_client.Logger, Queue.Name, e.Message);
+            return;
         }
+        if (message.NoAck)
+            return;
+        activity?.SetTag(Telemetry.SettleOutcome, outcome);
+        _client.CountSettled(message, outcome);
     }
 
     /// <summary>
@@ -518,6 +588,7 @@ public sealed class Subscription : IAsyncDisposable
                     break;
                 }
                 Volatile.Write(ref _decodeFailures, 0);
+                _client.CountConsumed("receive");
                 yield return message;
             }
         }
