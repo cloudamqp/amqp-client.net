@@ -35,6 +35,21 @@ internal sealed class RpcClient
             .BasicConsumeAsync(ReplyTo, noAck: true, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         var client = new RpcClient(channel);
+        channel.MessageReturned += returned =>
+        {
+            if (
+                returned.Properties.CorrelationId is { } id
+                && client._pending.TryRemove(id, out var call)
+            )
+                call.TrySetException(
+                    new PublishReturnedException(
+                        returned.ReplyCode,
+                        returned.ReplyText,
+                        returned.Exchange,
+                        returned.RoutingKey
+                    )
+                );
+        };
         _ = client.ReceiveAsync(consumer);
         return client;
     }
@@ -90,7 +105,7 @@ internal sealed class RpcClient
         try
         {
             await Channel
-                .BasicPublishAsync(body, "", queue, properties, false, cancellationToken)
+                .BasicPublishAsync(body, "", queue, properties, true, cancellationToken)
                 .ConfigureAwait(false);
             if (timeout != Timeout.InfiniteTimeSpan)
                 timeout = TimeSpan.FromTicks(
@@ -127,6 +142,9 @@ public sealed partial class AmqpClient
     /// </remarks>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
     /// seconds), counted from when the client is ready to send the request.</exception>
+    /// <exception cref="PublishReturnedException">No queue <paramref name="queue"/> exists, so the
+    /// broker returned the request with 312 (NO_ROUTE). The call fails then, without waiting for
+    /// the timeout.</exception>
     /// <exception cref="MessageDecodeException">The reply can never be decoded. Other exceptions
     /// of a transform or key provider are thrown as they are.</exception>
     public Task<Message> RpcCallAsync<T>(
@@ -317,7 +335,7 @@ public sealed partial class AmqpClient
                             publish.Token
                         )
                         .ConfigureAwait(false);
-                    await SendAndForgetAsync(body, "", replyTo, replyProps, publish.Token)
+                    await SendAndForgetAsync(body, "", replyTo, replyProps, false, publish.Token)
                         .ConfigureAwait(false);
                 },
                 options,

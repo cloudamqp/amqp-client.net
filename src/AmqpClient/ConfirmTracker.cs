@@ -95,8 +95,9 @@ internal sealed class ConfirmTracker
     /// exchange and routing key of that publish, so it belongs to an unconfirmed mandatory publish
     /// with both. If exactly 1 such publish is not matched to an earlier return yet, its waiter
     /// gets a <see cref="PublishReturnedException"/> on the ack. Else the publish is not known.
+    /// True if the return went to a publish with a waiter.
     /// </summary>
-    public void Return(ushort replyCode, string replyText, string exchange, string routingKey)
+    public bool Return(ushort replyCode, string replyText, string exchange, string routingKey)
     {
         lock (_lock)
         {
@@ -107,7 +108,7 @@ internal sealed class ConfirmTracker
                 )
                 || unmatched.Count != 1
             )
-                return;
+                return false;
             ulong match = unmatched.Xor;
             _unmatched.Remove((exchange, routingKey));
             _mandatory.Remove(match);
@@ -117,6 +118,7 @@ internal sealed class ConfirmTracker
                 exchange,
                 routingKey
             );
+            return _pending[match] is not null;
         }
     }
 

@@ -76,7 +76,7 @@ static async Task<Message> RoundTripAsync<T>(
 )
 {
     AmqpQueue queue = await client.QueueAsync(cancellationToken: ct);
-    await queue.PublishAsync(body, properties, ct);
+    await queue.PublishAsync(body, properties, cancellationToken: ct);
     await foreach (Message message in queue.ConsumeAsync(cancellationToken: ct))
     {
         await message.AckAsync(ct);

@@ -129,7 +129,7 @@ public class SubscribeTests
         await queue.PublishAsync(
             "{not json"u8.ToArray(),
             new Properties { ContentType = "application/json" },
-            Wait.Ct
+            cancellationToken: Wait.Ct
         );
 
         Assert.Equal("{not json", (await GetEventuallyAsync(dlq)).BodyString);

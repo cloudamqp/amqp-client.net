@@ -47,21 +47,37 @@ public sealed class AmqpExchange
                 cancellationToken: cancellationToken
             );
 
-    /// <summary>Publishes to this exchange and waits for the broker's confirm.</summary>
+    /// <summary>
+    /// Publishes to this exchange and waits for the broker's confirm. With <c>mandatory</c>, see
+    /// <see cref="AmqpClient.PublishAsync"/>.
+    /// </summary>
     public Task PublishAsync<T>(
         T body,
         string routingKey = "",
         Properties? properties = null,
+        bool mandatory = false,
         CancellationToken cancellationToken = default
-    ) => Client.PublishAsync(body, Name, routingKey, properties, cancellationToken);
+    ) => Client.PublishAsync(body, Name, routingKey, properties, mandatory, cancellationToken);
 
-    /// <summary>Publishes to this exchange without waiting for a confirm.</summary>
+    /// <summary>
+    /// Publishes to this exchange without waiting for a confirm. With <c>mandatory</c>, see
+    /// <see cref="AmqpClient.PublishAndForgetAsync"/>.
+    /// </summary>
     public Task PublishAndForgetAsync<T>(
         T body,
         string routingKey = "",
         Properties? properties = null,
+        bool mandatory = false,
         CancellationToken cancellationToken = default
-    ) => Client.PublishAndForgetAsync(body, Name, routingKey, properties, cancellationToken);
+    ) =>
+        Client.PublishAndForgetAsync(
+            body,
+            Name,
+            routingKey,
+            properties,
+            mandatory,
+            cancellationToken
+        );
 
     /// <summary>Binds this exchange (the destination) to <paramref name="source"/>.</summary>
     public async Task<AmqpExchange> BindAsync(

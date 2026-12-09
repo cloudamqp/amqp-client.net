@@ -436,12 +436,12 @@ public sealed partial class AmqpChannel
 
     private void RaiseReturned(Properties properties, byte[] body)
     {
-        _confirms?.Return(
+        bool reported = _confirms?.Return(
             _contentReplyCode,
             _contentReplyText,
             _contentExchange,
             _contentRoutingKey
-        );
+        ) ?? false;
         Action<ReturnedMessage>? handler = MessageReturned;
         if (handler is null)
             return;
@@ -455,6 +455,7 @@ public sealed partial class AmqpChannel
         )
         {
             PropertiesError = _contentPropertiesError,
+            Reported = reported,
         };
         QueueEvent(static s => s.handler(s.returned), (handler, returned));
     }

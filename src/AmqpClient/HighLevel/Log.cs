@@ -124,4 +124,17 @@ internal static partial class Log
         string queue,
         ushort prefetch
     );
+
+    [LoggerMessage(
+        22,
+        LogLevel.Warning,
+        "The broker returned a message to exchange '{Exchange}', routing key '{RoutingKey}': ({ReplyCode}) {ReplyText}"
+    )]
+    public static partial void MessageReturned(
+        ILogger logger,
+        string exchange,
+        string routingKey,
+        ushort replyCode,
+        string replyText
+    );
 }

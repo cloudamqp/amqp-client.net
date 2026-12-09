@@ -74,6 +74,12 @@ internal static class Telemetry
         "Number of publishes that the broker confirmed, by outcome: ack or nack."
     );
 
+    public static readonly Counter<long> Returns = Meter.CreateCounter<long>(
+        "amqp.client.publish.returns",
+        "{return}",
+        "Number of mandatory publishes that the broker returned because it could not route them."
+    );
+
     public static readonly Counter<long> SettledMessages = Meter.CreateCounter<long>(
         "amqp.client.settled.messages",
         "{message}",
@@ -314,10 +320,14 @@ public sealed partial class AmqpClient
         if (Telemetry.SentMessages.Enabled)
             Telemetry.SentMessages.Add(1, MetricTags(operation, error));
         RecordDuration(Telemetry.OperationDuration, operation, "send", started, error);
-        if (confirm && error is null or PublishNackedException && Telemetry.Confirms.Enabled)
+        if (
+            confirm
+            && error is null or PublishNackedException or PublishReturnedException
+            && Telemetry.Confirms.Enabled
+        )
         {
             TagList tags = MetricTags(null);
-            tags.Add(Telemetry.ConfirmOutcome, error is null ? "ack" : "nack");
+            tags.Add(Telemetry.ConfirmOutcome, error is PublishNackedException ? "nack" : "ack");
             Telemetry.Confirms.Add(1, tags);
         }
     }

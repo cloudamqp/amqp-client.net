@@ -478,7 +478,22 @@ public sealed partial class AmqpClient : IAsyncDisposable
                 .Connection.OpenChannelAsync(cancellationToken)
                 .ConfigureAwait(false);
             if (confirm)
+            {
                 await channel.ConfirmSelectAsync(cancellationToken).ConfigureAwait(false);
+                channel.MessageReturned += returned =>
+                {
+                    if (Telemetry.Returns.Enabled)
+                        Telemetry.Returns.Add(1, MetricTags(null));
+                    if (!returned.Reported)
+                        Log.MessageReturned(
+                            _logger,
+                            returned.Exchange,
+                            returned.RoutingKey,
+                            returned.ReplyCode,
+                            returned.ReplyText
+                        );
+                };
+            }
             set(session, channel);
             return channel;
         }

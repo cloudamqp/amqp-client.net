@@ -53,6 +53,25 @@ await events.PublishAsync("order created", "order.created",
     new Properties { Headers = new Dictionary<string, object?> { ["tenant"] = "acme" } });
 ```
 
+### Unroutable messages
+
+The broker drops a message that it cannot route to a queue, for example because no queue is bound for its routing key, and still confirms it. Thus a typo in a routing key or a missing binding loses messages without an error. With `mandatory: true`, the broker returns such a message (basic.return) instead:
+
+```csharp
+try
+{
+    await client.PublishAsync(new Order(42, "book"), "orders", "order.created", mandatory: true);
+}
+catch (PublishReturnedException e)
+{
+    Console.WriteLine($"No queue got it: {e.ReplyCode} {e.ReplyText}"); // 312 NO_ROUTE
+}
+```
+
+`mandatory` is off by default, because a message that no queue gets is normal for publish/subscribe, for example an event to a fanout or topic exchange that nobody subscribes to yet. Turn it on where every message must reach a queue, for example for commands and work queues.
+
+A basic.return does not say which publish it belongs to. `PublishAsync` throws `PublishReturnedException` when no other unconfirmed mandatory publish had the same exchange and routing key, for example when you publish 1 message at a time. With concurrent publishes to the same exchange and routing key, the client cannot tell, and the calls complete normally. The client logs each return that no call throws for as a warning, with the exchange, the routing key and the reply code and text. It counts every return in the metric `amqp.client.publish.returns` (see "Tracing and metrics"). `PublishAndForgetAsync` with `mandatory: true` has no caller to throw to, so its returns are only logged and counted. `WaitForConfirmsAsync` returns true for them, because the broker acks them.
+
 ### Publish fast
 
 `PublishAsync` waits for the confirm of 1 message. Concurrent calls share 1 channel, and the broker confirms them independently. Thus many concurrent calls give much higher throughput than 1 call at a time.
@@ -123,6 +142,8 @@ int sum = reply.Parse<int>(); // 6
 ```
 
 RPC uses direct reply-to (`amq.rabbitmq.reply-to`). `RpcCallAsync` sets the request's `Expiration` to its timeout (default 30 seconds), unless the timeout is infinite or you set a shorter `Expiration`. The broker then drops or dead-letters a request whose caller has given up, so the server does not serve it late. Callers on other clients must set `Expiration` themselves.
+
+`RpcCallAsync` publishes the request with `mandatory`. When no queue has the name, the broker returns the request, and the call fails at once with `PublishReturnedException` instead of waiting for its timeout.
 
 ### Reconnects
 
@@ -303,7 +324,8 @@ A publish and an RPC call add the trace context to the message headers, with `Di
 | `messaging.client.operation.duration` | Histogram | `s` | Duration of a publish (until the confirm for `PublishAsync`), `GetAsync` and an RPC call |
 | `messaging.client.consumed.messages` | Counter | `{message}` | Messages given to a handler, `GetAsync` or `ConsumeAsync` |
 | `messaging.process.duration` | Histogram | `s` | Duration of a subscription or RPC server handler, with the ack or reject |
-| `amqp.client.publish.confirms` | Counter | `{confirm}` | Confirms of `PublishAsync`, with `amqp.client.confirm.outcome`: `ack` or `nack` |
+| `amqp.client.publish.confirms` | Counter | `{confirm}` | Confirms of `PublishAsync`, with `amqp.client.confirm.outcome`: `ack` or `nack`. The broker acks a returned message. |
+| `amqp.client.publish.returns` | Counter | `{return}` | Messages of `PublishAsync` and `PublishAndForgetAsync` with `mandatory` that the broker returned |
 | `amqp.client.settled.messages` | Counter | `{message}` | Acks and rejects that the client sends itself, not those of your handler, with `amqp.client.settle.outcome`: `ack`, `reject` or `requeue` |
 | `amqp.client.decode.errors` | Counter | `{error}` | Messages that the client could not decrypt, decompress or read, with `error.type` |
 | `amqp.client.reconnects` | Counter | `{reconnect}` | Reconnects after a connection loss |
@@ -374,7 +396,7 @@ catch (PublishReturnedException e)
 }
 ```
 
-A basic.return does not say which publish it belongs to. It has the exchange and the routing key of the publish, and the broker sends it before the confirm of that publish. Thus the client knows the publish when exactly 1 unconfirmed mandatory publish on the channel has the exchange and the routing key of the return. Then `BasicPublishConfirmAsync` throws `PublishReturnedException` with the reply code and text, the exchange and the routing key. If more than 1 had them when the return arrived, the returned publish completes normally, and only the `MessageReturned` handler tells about the return. Thus concurrent mandatory publishes with the same exchange and routing key need a `MessageReturned` handler. `WaitForConfirmsAsync` does not count returned messages. The high-level `AmqpClient` does not publish with `mandatory`.
+A basic.return does not say which publish it belongs to. It has the exchange and the routing key of the publish, and the broker sends it before the confirm of that publish. Thus the client knows the publish when exactly 1 unconfirmed mandatory publish on the channel has the exchange and the routing key of the return. Then `BasicPublishConfirmAsync` throws `PublishReturnedException` with the reply code and text, the exchange and the routing key. If more than 1 had them when the return arrived, the returned publish completes normally, and only the `MessageReturned` handler tells about the return. Thus concurrent mandatory publishes with the same exchange and routing key need a `MessageReturned` handler. `WaitForConfirmsAsync` does not count returned messages. The high-level `AmqpClient` publishes with `mandatory` only when you ask for it (see "Unroutable messages").
 
 ### Events
 

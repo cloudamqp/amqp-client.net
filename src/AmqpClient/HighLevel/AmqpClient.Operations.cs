@@ -115,8 +115,22 @@ public sealed partial class AmqpClient
     /// on disk space, it refuses each publish and closes the channel. Then the next call opens a
     /// new channel only when <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
     /// </para>
+    /// <para>
+    /// Without <paramref name="mandatory"/>, the broker drops a message that it cannot route to a
+    /// queue, for example because no queue is bound for the routing key, and still confirms it.
+    /// With <paramref name="mandatory"/>, it returns the message (basic.return) and then confirms
+    /// it. Leave it off where no queue can be normal, for example for events to a fanout or topic
+    /// exchange that nobody subscribes to yet. The client logs a return that no call throws for as
+    /// a warning, and counts every return in the metric <c>amqp.client.publish.returns</c>.
+    /// </para>
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>
+    /// <exception cref="PublishReturnedException">
+    /// With <paramref name="mandatory"/>, the broker returned the message, for example with 312
+    /// (NO_ROUTE). A return does not say which publish it belongs to, so the call throws only when
+    /// no other unconfirmed mandatory publish on the channel had the same exchange and routing key.
+    /// Else the call completes and the client logs the return.
+    /// </exception>
     /// <exception cref="PublishOutcomeUnknownException">
     /// The channel closed after the message was sent and before the broker confirmed it, so the
     /// broker may or may not have the message. The close can come from another publish. Publish
@@ -137,17 +151,34 @@ public sealed partial class AmqpClient
         string exchange,
         string routingKey = "",
         Properties? properties = null,
+        bool mandatory = false,
         CancellationToken cancellationToken = default
     ) =>
         Telemetry.Publishing
-            ? PublishTracedAsync(body, exchange, routingKey, properties, true, cancellationToken)
-            : PublishCoreAsync(body, exchange, routingKey, properties, cancellationToken);
+            ? PublishTracedAsync(
+                body,
+                exchange,
+                routingKey,
+                properties,
+                mandatory,
+                true,
+                cancellationToken
+            )
+            : PublishCoreAsync(
+                body,
+                exchange,
+                routingKey,
+                properties,
+                mandatory,
+                cancellationToken
+            );
 
     private async Task PublishTracedAsync<T>(
         T body,
         string exchange,
         string routingKey,
         Properties? properties,
+        bool mandatory,
         bool confirm,
         CancellationToken cancellationToken
     )
@@ -168,12 +199,20 @@ public sealed partial class AmqpClient
         {
             await (
                 confirm
-                    ? PublishCoreAsync(body, exchange, routingKey, properties, cancellationToken)
+                    ? PublishCoreAsync(
+                        body,
+                        exchange,
+                        routingKey,
+                        properties,
+                        mandatory,
+                        cancellationToken
+                    )
                     : PublishAndForgetCoreAsync(
                         body,
                         exchange,
                         routingKey,
                         properties,
+                        mandatory,
                         cancellationToken
                     )
             ).ConfigureAwait(false);
@@ -194,6 +233,7 @@ public sealed partial class AmqpClient
         string exchange,
         string routingKey,
         Properties? properties,
+        bool mandatory,
         CancellationToken cancellationToken
     )
     {
@@ -220,7 +260,7 @@ public sealed partial class AmqpClient
                         exchange,
                         routingKey,
                         props,
-                        false,
+                        mandatory,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -263,6 +303,9 @@ public sealed partial class AmqpClient
     /// The channel is the one that <see cref="PublishAsync"/> uses. A call that finds it closed
     /// sends the message on a new channel. Like <see cref="PublishAsync"/>, the call waits while
     /// the broker blocks the connection, and after LavinMQ refused a publish for low disk space.
+    /// With <paramref name="mandatory"/>, the broker returns a message that it cannot route to a
+    /// queue, and the client logs the return as a warning. <see cref="WaitForConfirmsAsync"/>
+    /// returns true for a returned message, because the broker acks it.
     /// </remarks>
     /// <exception cref="ChannelClosedException">
     /// The message was not sent, because the channel closed 3 times before the client could send
@@ -273,17 +316,34 @@ public sealed partial class AmqpClient
         string exchange,
         string routingKey = "",
         Properties? properties = null,
+        bool mandatory = false,
         CancellationToken cancellationToken = default
     ) =>
         Telemetry.Publishing
-            ? PublishTracedAsync(body, exchange, routingKey, properties, false, cancellationToken)
-            : PublishAndForgetCoreAsync(body, exchange, routingKey, properties, cancellationToken);
+            ? PublishTracedAsync(
+                body,
+                exchange,
+                routingKey,
+                properties,
+                mandatory,
+                false,
+                cancellationToken
+            )
+            : PublishAndForgetCoreAsync(
+                body,
+                exchange,
+                routingKey,
+                properties,
+                mandatory,
+                cancellationToken
+            );
 
     private async Task PublishAndForgetCoreAsync<T>(
         T body,
         string exchange,
         string routingKey,
         Properties? properties,
+        bool mandatory,
         CancellationToken cancellationToken
     )
     {
@@ -297,7 +357,7 @@ public sealed partial class AmqpClient
                 cancellationToken
             )
             .ConfigureAwait(false);
-        await SendAndForgetAsync(bytes, exchange, routingKey, props, cancellationToken)
+        await SendAndForgetAsync(bytes, exchange, routingKey, props, mandatory, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -306,6 +366,7 @@ public sealed partial class AmqpClient
         string exchange,
         string routingKey,
         Properties props,
+        bool mandatory,
         CancellationToken cancellationToken
     )
     {
@@ -320,7 +381,14 @@ public sealed partial class AmqpClient
             try
             {
                 await channel
-                    .BasicPublishAsync(bytes, exchange, routingKey, props, false, cancellationToken)
+                    .BasicPublishAsync(
+                        bytes,
+                        exchange,
+                        routingKey,
+                        props,
+                        mandatory,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
                 return;
             }

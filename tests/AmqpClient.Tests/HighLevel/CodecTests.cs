@@ -678,7 +678,13 @@ public class CodecTests
                 byte[] body = raw.Body.ToArray();
                 body[^1] ^= 1;
                 await using (var plain = await Clients.StartAsync())
-                    await plain.PublishAsync(body, "", queue.Name, raw.Properties, Wait.Ct);
+                    await plain.PublishAsync(
+                        body,
+                        "",
+                        queue.Name,
+                        raw.Properties,
+                        cancellationToken: Wait.Ct
+                    );
                 break;
             case "invalid json":
                 await publisher.PublishAsync(
@@ -686,7 +692,7 @@ public class CodecTests
                     "",
                     queue.Name,
                     new Properties { ContentType = "application/json" },
-                    Wait.Ct
+                    cancellationToken: Wait.Ct
                 );
                 break;
             default:
@@ -695,7 +701,7 @@ public class CodecTests
                     "",
                     queue.Name,
                     new Properties { ContentType = "application/json", ContentEncoding = "gzip" },
-                    Wait.Ct
+                    cancellationToken: Wait.Ct
                 );
                 break;
         }

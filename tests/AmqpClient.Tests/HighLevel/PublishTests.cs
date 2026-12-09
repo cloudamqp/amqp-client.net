@@ -17,7 +17,11 @@ public class PublishTests
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
         await queue.PublishAsync("default", cancellationToken: Wait.Ct);
-        await queue.PublishAsync("transient", new Properties { DeliveryMode = 1 }, Wait.Ct);
+        await queue.PublishAsync(
+            "transient",
+            new Properties { DeliveryMode = 1 },
+            cancellationToken: Wait.Ct
+        );
         await queue.PublishAndForgetAsync("forget", cancellationToken: Wait.Ct);
         Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
 
@@ -45,7 +49,7 @@ public class PublishTests
         var headers = new Dictionary<string, object?> { ["app"] = "test" };
         var props = new Properties { MessageId = "m1", Headers = headers };
 
-        await queue.PublishAsync(new Order(1, "Ada"), props, Wait.Ct);
+        await queue.PublishAsync(new Order(1, "Ada"), props, cancellationToken: Wait.Ct);
 
         Assert.Null(props.ContentType);
         Assert.Null(props.DeliveryMode);
@@ -69,7 +73,7 @@ public class PublishTests
         await queue.PublishAsync(
             "<x/>",
             new Properties { ContentType = "application/xml" },
-            Wait.Ct
+            cancellationToken: Wait.Ct
         );
 
         var text = (await queue.GetAsync(noAck: true, Wait.Ct))!;
@@ -98,7 +102,7 @@ public class PublishTests
             queue.PublishAsync(
                 new Order(1, "x"),
                 new Properties { ContentType = "application/x-unknown" },
-                Wait.Ct
+                cancellationToken: Wait.Ct
             )
         );
     }
@@ -167,6 +171,105 @@ public class PublishTests
         Assert.False(await Wait.For(client.WaitForConfirmsAsync(Wait.Ct)));
         Assert.Equal(1u, await queue.PurgeAsync(Wait.Ct));
         await queue.PublishAsync("fits again", cancellationToken: Wait.Ct);
+    }
+
+    [Fact]
+    public async Task A_mandatory_publish_that_no_queue_gets_throws_PublishReturnedException()
+    {
+        int logged = 0;
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Logger = new LogHook("MessageReturned", () => Interlocked.Increment(ref logged)),
+            }
+        );
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        string unbound = Broker.Name("unbound");
+
+        await client.PublishAsync("dropped", "amq.direct", unbound, cancellationToken: Wait.Ct);
+        var error = await Assert.ThrowsAsync<PublishReturnedException>(() =>
+            Wait.For(
+                client.PublishAsync(
+                    "returned",
+                    "amq.direct",
+                    unbound,
+                    mandatory: true,
+                    cancellationToken: Wait.Ct
+                )
+            )
+        );
+        await queue.PublishAsync("routed", mandatory: true, cancellationToken: Wait.Ct);
+
+        Assert.Equal(
+            (312, "NO_ROUTE", "amq.direct", unbound),
+            (error.ReplyCode, error.ReplyText, error.Exchange, error.RoutingKey)
+        );
+        Assert.Equal("routed", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);
+        Assert.Equal(0, Volatile.Read(ref logged));
+    }
+
+    [Fact]
+    public async Task Each_returned_mandatory_publish_throws_or_is_logged()
+    {
+        const int Publishes = 20;
+        int logged = 0;
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Logger = new LogHook("MessageReturned", () => Interlocked.Increment(ref logged)),
+            }
+        );
+        string unbound = Broker.Name("unbound");
+        int thrown = 0;
+
+        await Wait.For(
+            Task.WhenAll(
+                Enumerable
+                    .Range(0, Publishes)
+                    .Select(async i =>
+                    {
+                        try
+                        {
+                            await client.PublishAsync(
+                                i,
+                                "amq.direct",
+                                unbound,
+                                mandatory: true,
+                                cancellationToken: Wait.Ct
+                            );
+                        }
+                        catch (PublishReturnedException)
+                        {
+                            Interlocked.Increment(ref thrown);
+                        }
+                    })
+            )
+        );
+
+        Assert.Equal(Publishes, Volatile.Read(ref thrown) + Volatile.Read(ref logged));
+    }
+
+    [Fact]
+    public async Task A_returned_PublishAndForgetAsync_message_is_logged()
+    {
+        int logged = 0;
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Logger = new LogHook("MessageReturned", () => Interlocked.Increment(ref logged)),
+            }
+        );
+
+        await client.PublishAndForgetAsync(
+            "returned",
+            "amq.direct",
+            Broker.Name("unbound"),
+            mandatory: true,
+            cancellationToken: Wait.Ct
+        );
+
+        Assert.True(await Wait.For(client.WaitForConfirmsAsync(Wait.Ct)));
+        Assert.Equal(1, Volatile.Read(ref logged));
     }
 
     [Fact]
@@ -287,8 +390,8 @@ public class PublishTests
             Task.Run(
                 () =>
                     forget
-                        ? queue.PublishAndForgetAsync("retried", props, Wait.Ct)
-                        : queue.PublishAsync("retried", props, Wait.Ct),
+                        ? queue.PublishAndForgetAsync("retried", props, cancellationToken: Wait.Ct)
+                        : queue.PublishAsync("retried", props, cancellationToken: Wait.Ct),
                 Wait.Ct
             )
         );
@@ -320,8 +423,12 @@ public class PublishTests
                 Task.Run(
                     () =>
                         forget
-                            ? queue.PublishAndForgetAsync("not sent", props, Wait.Ct)
-                            : queue.PublishAsync("not sent", props, Wait.Ct),
+                            ? queue.PublishAndForgetAsync(
+                                "not sent",
+                                props,
+                                cancellationToken: Wait.Ct
+                            )
+                            : queue.PublishAsync("not sent", props, cancellationToken: Wait.Ct),
                     Wait.Ct
                 )
             )
@@ -508,8 +615,20 @@ public class PublishTests
         ushort channel = await OpenPublishChannelAsync(broker, client);
         await BlockAsync(broker, client);
 
-        Task confirmed = client.PublishAsync("confirmed", "amq.direct", "", null, Wait.Ct);
-        Task forgotten = client.PublishAndForgetAsync("forgotten", "amq.direct", "", null, Wait.Ct);
+        Task confirmed = client.PublishAsync(
+            "confirmed",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
+        Task forgotten = client.PublishAndForgetAsync(
+            "forgotten",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         // A frame sent after the publishes shows that they were not sent
         Task<AmqpChannel> other = client.Connection!.OpenChannelAsync(Wait.Ct);
         FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
@@ -541,20 +660,26 @@ public class PublishTests
         await BlockAsync(broker, client);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
 
-        Task confirmed = client.PublishAsync("cancelled", "amq.direct", "", null, cancel.Token);
+        Task confirmed = client.PublishAsync(
+            "cancelled",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: cancel.Token
+        );
         Task forgotten = client.PublishAndForgetAsync(
             "cancelled",
             "amq.direct",
             "",
             null,
-            cancel.Token
+            cancellationToken: cancel.Token
         );
         await cancel.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(confirmed));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(forgotten));
         await broker.SendAsync(0, Method.ConnectionUnblocked, [], Wait.Ct);
-        Task next = client.PublishAsync("next", "amq.direct", "", null, Wait.Ct);
+        Task next = client.PublishAsync("next", "amq.direct", "", null, cancellationToken: Wait.Ct);
         Assert.Equal((channel, "next"), await ReadPublishAsync(broker));
         await broker.SendAsync(channel, Method.BasicAck, [.. FakeBroker.U64(2), 0], Wait.Ct);
         await Wait.For(next);
@@ -569,8 +694,20 @@ public class PublishTests
         await OpenPublishChannelAsync(broker, client);
         await BlockAsync(broker, client);
 
-        Task confirmed = client.PublishAsync("not sent", "amq.direct", "", null, Wait.Ct);
-        Task forgotten = client.PublishAndForgetAsync("not sent", "amq.direct", "", null, Wait.Ct);
+        Task confirmed = client.PublishAsync(
+            "not sent",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
+        Task forgotten = client.PublishAndForgetAsync(
+            "not sent",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         await broker.SendCloseAsync(Wait.Ct);
 
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Wait.For(confirmed));
@@ -588,7 +725,13 @@ public class PublishTests
         );
         ushort channel = await OpenPublishChannelAsync(broker, client);
 
-        Task refused = client.PublishAsync("refused", "amq.direct", "", null, Wait.Ct);
+        Task refused = client.PublishAsync(
+            "refused",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         await ReadPublishAsync(broker);
         var clock = Stopwatch.StartNew();
         await RefuseAsync(broker, channel, LowDiskSpace);
@@ -596,7 +739,7 @@ public class PublishTests
         Assert.Equal(406, error.ReplyCode);
         Assert.Contains("low on disk space", error.Message, StringComparison.Ordinal);
 
-        Task next = client.PublishAsync("next", "amq.direct", "", null, Wait.Ct);
+        Task next = client.PublishAsync("next", "amq.direct", "", null, cancellationToken: Wait.Ct);
         FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
         Assert.Equal(Method.ChannelOpen, open.Method);
         Assert.True(
@@ -622,7 +765,13 @@ public class PublishTests
             new ClientOptions { ReconnectDelay = delay }
         );
         ushort channel = await OpenPublishChannelAsync(broker, client);
-        Task refused = client.PublishAsync("refused", "amq.direct", "", null, Wait.Ct);
+        Task refused = client.PublishAsync(
+            "refused",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         await ReadPublishAsync(broker);
         await RefuseAsync(broker, channel, LowDiskSpace);
         await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(refused));
@@ -647,7 +796,13 @@ public class PublishTests
             new ClientOptions { ReconnectDelay = TimeSpan.FromSeconds(2) }
         );
         ushort channel = await OpenPublishChannelAsync(broker, client);
-        Task refused = client.PublishAsync("refused", "amq.direct", "", null, Wait.Ct);
+        Task refused = client.PublishAsync(
+            "refused",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         await ReadPublishAsync(broker);
         await RefuseAsync(broker, channel, "PRECONDITION_FAILED - Expiration not a number");
         await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(refused));
@@ -671,12 +826,24 @@ public class PublishTests
             new ClientOptions { ReconnectDelay = TimeSpan.FromMilliseconds(500) }
         );
         ushort channel = await OpenPublishChannelAsync(broker, client);
-        await client.PublishAndForgetAsync("refused", "amq.direct", "", null, Wait.Ct);
+        await client.PublishAndForgetAsync(
+            "refused",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         await ReadPublishAsync(broker);
         var clock = Stopwatch.StartNew();
         await RefuseAsync(broker, channel, LowDiskSpace);
 
-        Task next = client.PublishAndForgetAsync("next", "amq.direct", "", null, Wait.Ct);
+        Task next = client.PublishAndForgetAsync(
+            "next",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
         Assert.Equal(Method.ChannelOpen, open.Method);
         Assert.True(
@@ -800,7 +967,13 @@ public class PublishTests
     /// <summary>Opens the publish channel with a publish that the broker acks.</summary>
     private static async Task<ushort> OpenPublishChannelAsync(FakeBroker broker, AmqpClient client)
     {
-        Task first = client.PublishAsync("first", "amq.direct", "", null, Wait.Ct);
+        Task first = client.PublishAsync(
+            "first",
+            "amq.direct",
+            "",
+            null,
+            cancellationToken: Wait.Ct
+        );
         FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
         Assert.Equal(Method.ChannelOpen, open.Method);
         await broker.SendAsync(open.Channel, Method.ChannelOpenOk, FakeBroker.U32(0), Wait.Ct);

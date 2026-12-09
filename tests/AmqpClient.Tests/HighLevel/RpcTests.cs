@@ -240,7 +240,7 @@ public class RpcTests
             "",
             queue,
             new Properties { ReplyTo = names.Queue("rpc-stop-reply") },
-            Wait.Ct
+            cancellationToken: Wait.Ct
         );
         Task encode = await Wait.For(encoding.Task);
 
@@ -269,6 +269,29 @@ public class RpcTests
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
         // The broker rewrites it, so the encryption can't authenticate the reply-to
         Assert.NotEqual("amq.rabbitmq.reply-to", request.Properties.ReplyTo);
+    }
+
+    [Fact]
+    public async Task RpcCallAsync_to_a_missing_queue_fails_without_waiting_for_the_timeout()
+    {
+        await using var client = await Clients.StartAsync();
+        string missing = Broker.Name("missing");
+
+        var error = await Assert.ThrowsAsync<PublishReturnedException>(() =>
+            Wait.For(
+                client.RpcCallAsync(
+                    missing,
+                    new Request(1),
+                    TimeSpan.FromMinutes(1),
+                    cancellationToken: Wait.Ct
+                )
+            )
+        );
+
+        Assert.Equal(
+            (312, "NO_ROUTE", "", missing),
+            (error.ReplyCode, error.ReplyText, error.Exchange, error.RoutingKey)
+        );
     }
 
     [Theory]
@@ -682,7 +705,7 @@ public class RpcTests
         await audit.PublishAsync(
             "pay 100 to Bob",
             new Properties { CorrelationId = request.Properties.CorrelationId },
-            Wait.Ct
+            cancellationToken: Wait.Ct
         );
         Message? captured = await channel.BasicGetAsync(audit.Name, noAck: true, Wait.Ct);
         Assert.NotNull(captured);
