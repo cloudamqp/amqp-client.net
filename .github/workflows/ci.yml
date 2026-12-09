@@ -87,3 +87,126 @@ jobs:
         run: dotnet build -c Release
       - name: Test
         run: dotnet test -c Release --no-build --project tests/AmqpClient.Tests
+
+  windows:
+    name: RabbitMQ on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      ERLANG_VERSION: 28.5.0.9
+      ERLANG_SHA256: 944e1c6f64ef8b4f15f6c7ced45dc4482e5d77c96e814a0bb7861381449d764f
+      RABBITMQ_VERSION: 4.4.1
+      RABBITMQ_SHA256: 510769c9e0c82e8a86eeb3979d4fcebc3668f332e5dc0cca955b301a2e84fab4
+    steps:
+      - name: Create a throwaway CA and a certificate for localhost
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: 1
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=test-ca \
+            -keyout ca.key -out ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout key.pem -out cert.csr
+          echo subjectAltName=DNS:localhost > san.ext
+          openssl x509 -req -in cert.csr -CA ca.pem -CAkey ca.key -days 1 -extfile san.ext \
+            -out cert.pem
+      - name: Install and start RabbitMQ
+        working-directory: ${{ runner.temp }}
+        run: |
+          $erlang = "$env:RUNNER_TEMP\erlang"
+          $base = "$env:RUNNER_TEMP\rabbitmq"
+          $sbin = "$base\rabbitmq_server-$env:RABBITMQ_VERSION\sbin"
+          curl.exe -fsSL --retry 5 -o otp.exe `
+            "https://github.com/erlang/otp/releases/download/OTP-$env:ERLANG_VERSION/otp_win64_$env:ERLANG_VERSION.exe"
+          if ((Get-FileHash otp.exe -Algorithm SHA256).Hash -ne $env:ERLANG_SHA256) {
+            throw "otp.exe checksum mismatch"
+          }
+          Start-Process otp.exe -ArgumentList '/S', "/D=$erlang" -Wait
+          curl.exe -fsSL --retry 5 -o rabbitmq.zip `
+            "https://github.com/rabbitmq/rabbitmq-server/releases/download/v$env:RABBITMQ_VERSION/rabbitmq-server-windows-$env:RABBITMQ_VERSION.zip"
+          if ((Get-FileHash rabbitmq.zip -Algorithm SHA256).Hash -ne $env:RABBITMQ_SHA256) {
+            throw "rabbitmq.zip checksum mismatch"
+          }
+          New-Item -ItemType Directory $base | Out-Null
+          tar -xf rabbitmq.zip -C $base
+          $tmp = $env:RUNNER_TEMP -replace '\\', '/'
+          Set-Content "$base\enabled_plugins" '[rabbitmq_management].'
+          Set-Content "$base\rabbitmq.conf" @"
+          collect_statistics_interval = 100
+          listeners.ssl.default = 5671
+          ssl_options.certfile = $tmp/cert.pem
+          ssl_options.keyfile = $tmp/key.pem
+          ssl_options.verify = verify_none
+          "@
+          Set-Content -NoNewline "$env:USERPROFILE\.erlang.cookie" 'amqp-client-net-ci'
+          "ERLANG_HOME=$erlang", "RABBITMQ_BASE=$base" |
+            Add-Content $env:GITHUB_ENV
+          $env:ERLANG_HOME = $erlang
+          $env:RABBITMQ_BASE = $base
+          Start-Process "$sbin\rabbitmq-server.bat" -WindowStyle Hidden
+          foreach ($i in 1..60) {
+            & "$sbin\rabbitmq-diagnostics.bat" -q ping
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep 2
+          }
+          & "$sbin\rabbitmqctl.bat" await_startup
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          curl.exe -fsS --retry 10 --retry-connrefused -u guest:guest `
+            http://localhost:15672/api/overview -o NUL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build -c Release
+      - name: Test
+        env:
+          AMQPS_URL: amqps://guest:guest@localhost:5671
+          AMQPS_CA_CERT: ${{ runner.temp }}/ca.pem
+        run: dotnet test -c Release --no-build --project tests/AmqpClient.Tests
+      - name: Run without reflection-based JSON, as in trimmed and Native AOT apps
+        run: dotnet run -c Release --no-build --project tests/AmqpClient.AotCheck
+      - name: Show the RabbitMQ log
+        if: failure()
+        run: Get-Content "$env:RABBITMQ_BASE\log\*.log" -Tail 200
+
+  macos:
+    name: LavinMQ on macOS
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install LavinMQ
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: brew install lavinmq
+      - name: Start LavinMQ with TLS and a throwaway CA
+        working-directory: ${{ runner.temp }}
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=test-ca \
+            -keyout ca.key -out ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout key.pem -out cert.csr
+          openssl x509 -req -in cert.csr -CA ca.pem -CAkey ca.key -days 1 \
+            -extfile <(echo subjectAltName=DNS:localhost) -out cert.pem
+          nohup lavinmq -D lavinmq --amqps-port 5671 --cert cert.pem --key key.pem \
+            > lavinmq.log 2>&1 &
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u guest:guest \
+            http://localhost:15672/api/overview -o /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build -c Release
+      - name: Test
+        env:
+          AMQPS_URL: amqps://guest:guest@localhost:5671
+          AMQPS_CA_CERT: ${{ runner.temp }}/ca.pem
+        run: dotnet test -c Release --no-build --project tests/AmqpClient.Tests
+      - name: Show the LavinMQ log
+        if: failure()
+        run: tail -200 "$RUNNER_TEMP/lavinmq.log"
