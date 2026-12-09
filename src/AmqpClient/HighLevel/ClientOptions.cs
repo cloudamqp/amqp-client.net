@@ -134,8 +134,9 @@ public sealed record SubscribeOptions
     /// Consumer arguments, for example <c>x-priority</c> or <c>x-stream-offset</c>. On a stream,
     /// after a reconnect, the subscription starts at the first message it read and has not
     /// settled, or after the last settled one, instead of at the <c>x-stream-offset</c> given
-    /// here. It does not when the broker tracks the offset: with a <see cref="ConsumerTag"/> and
-    /// no <c>x-stream-offset</c>.
+    /// here. When the broker tracks the offset, the client leaves the offset to the broker: with a
+    /// <see cref="ConsumerTag"/> and no <c>x-stream-offset</c>, or with
+    /// <c>x-stream-automatic-offset-tracking</c>.
     /// </summary>
     public IReadOnlyDictionary<string, object?>? Arguments { get; init; }
 

@@ -49,15 +49,14 @@ public sealed class Subscription : IAsyncDisposable
         Queue = queue;
         _handler = handler;
         _options = options with { Arguments = FieldTable.Copy(options.Arguments) };
-        _resumeAtOffset =
+        bool brokerTracks =
             _options.Arguments?.ContainsKey("x-stream-offset") == true
-            || _options.ConsumerTag.Length == 0;
-        bool autoTracking =
-            !_resumeAtOffset
-            || _options.Arguments?.GetValueOrDefault("x-stream-automatic-offset-tracking")
-                is true
-                    or "true";
-        _prefetchWarning = autoTracking && _options.Prefetch > 1 ? 1 : 0;
+                ? _options.Arguments.GetValueOrDefault("x-stream-automatic-offset-tracking")
+                    is true
+                        or "true"
+                : _options.ConsumerTag.Length > 0;
+        _resumeAtOffset = !brokerTracks;
+        _prefetchWarning = brokerTracks && _options.Prefetch > 1 ? 1 : 0;
     }
 
     /// <summary>The queue consumed from.</summary>

@@ -80,7 +80,9 @@ public sealed class Message
 
     internal MessageCodecs? Codecs { get; set; }
 
-    /// <summary>Runs at the first ack, nack or reject, also when the channel is closed.</summary>
+    /// <summary>
+    /// Runs once when an ack, nack or reject is buffered, or is called on a closed channel.
+    /// </summary>
     internal Action? Settling;
 
     /// <summary>The body decoded as UTF-8.</summary>
@@ -137,7 +139,8 @@ public sealed class Message
     {
         if (NoAck || IsSettled)
             return ValueTask.CompletedTask;
-        Interlocked.Exchange(ref Settling, null)?.Invoke();
+        if (Channel.IsClosed)
+            Interlocked.Exchange(ref Settling, null)?.Invoke();
         Channel.ThrowIfClosed();
         return Channel.Connection.WriteAsync(
             (message: this, method, bits),
@@ -152,6 +155,7 @@ public sealed class Message
                 w.WriteUInt8(s.bits);
                 FrameWriter.Finish(output, 9);
                 Volatile.Write(ref m._settled, 1);
+                Interlocked.Exchange(ref m.Settling, null)?.Invoke();
             },
             cancellationToken
         );
