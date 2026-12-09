@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Security.Authentication;
 using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
@@ -265,6 +266,21 @@ public class FailureTests : LowLevelTest
         );
 
         Assert.Equal(1, proxy.Accepted);
+    }
+
+    [Fact]
+    public async Task A_certificate_that_fails_verification_throws_TlsAuthenticationException_with_the_reason()
+    {
+        await using var proxy = new TcpProxy(tls: true);
+
+        var e = await Assert.ThrowsAsync<TlsAuthenticationException>(() =>
+            AmqpConnection.ConnectAsync(ConnectionOptions.Parse(proxy.Uri()), Ct)
+        );
+
+        Assert.Contains("127.0.0.1", e.Message);
+        Assert.Contains("RemoteCertificateNameMismatch", e.Message);
+        Assert.Contains("certificate CN=not-the-broker, expires ", e.Message);
+        Assert.IsType<AuthenticationException>(e.InnerException);
     }
 
     [Fact]

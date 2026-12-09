@@ -110,4 +110,7 @@ internal static partial class Log
         "TLS certificate verification is off (VerifyPeer is false), the client accepts any certificate from {Broker}"
     )]
     public static partial void PeerNotVerified(ILogger logger, string broker);
+
+    [LoggerMessage(20, LogLevel.Error, "AMQP reconnect attempt {Attempt} failed: {Reason}")]
+    public static partial void TlsAuthenticationFailed(ILogger logger, int attempt, string reason);
 }

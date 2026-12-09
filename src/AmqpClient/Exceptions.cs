@@ -94,6 +94,25 @@ public class ConnectionClosedException : AmqpException
 }
 
 /// <summary>
+/// The TLS handshake failed, for example because the broker's certificate is not valid. The
+/// message gives the reason, and the inner exception is the
+/// <see cref="System.Security.Authentication.AuthenticationException"/> of the handshake.
+/// </summary>
+public class TlsAuthenticationException : ConnectionClosedException
+{
+    /// <summary>Creates an exception.</summary>
+    public TlsAuthenticationException() { }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public TlsAuthenticationException(string message)
+        : base(message) { }
+
+    /// <summary>Creates an exception with a message and an inner exception.</summary>
+    public TlsAuthenticationException(string message, Exception innerException)
+        : base(message, innerException) { }
+}
+
+/// <summary>
 /// The channel is closed. Often the broker closes it because of an error, for example 404
 /// NOT_FOUND.
 /// </summary>

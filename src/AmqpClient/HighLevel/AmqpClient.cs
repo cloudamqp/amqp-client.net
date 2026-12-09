@@ -80,6 +80,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// Connects, then keeps the connection up in the background. Throws if the first connect fails.
     /// Calling it again does nothing.
     /// </summary>
+    /// <exception cref="TlsAuthenticationException">
+    /// The TLS handshake failed, for example because the broker's certificate is not valid. After
+    /// the first connect, the client retries such a failure like a network failure.
+    /// </exception>
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
         lock (_lock)
@@ -288,6 +292,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     private async Task<Session?> ReconnectAsync(int failures)
     {
+        bool tlsFailing = false;
         while (!_stopping.IsCancellationRequested)
         {
             TimeSpan delay = Backoff(failures);
@@ -305,17 +310,19 @@ public sealed partial class AmqpClient : IAsyncDisposable
 #pragma warning restore CA1031
             {
                 failures++;
-                if (
+                if (e is TlsAuthenticationException && !tlsFailing)
+                    Log.TlsAuthenticationFailed(_logger, failures, e.Message);
+                else if (
                     e
                     is AmqpException
                         or System.Net.Sockets.SocketException
                         or System.IO.IOException
                         or TimeoutException
-                        or System.Security.Authentication.AuthenticationException
                 )
                     Log.ReconnectFailed(_logger, failures, e.Message);
                 else
                     Log.ReconnectFailedUnexpectedly(_logger, e, failures);
+                tlsFailing = e is TlsAuthenticationException;
                 if (_options.MaxRetries is { } max && failures >= max)
                 {
                     Log.GaveUp(_logger, e, failures);
