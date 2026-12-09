@@ -94,7 +94,9 @@ jobs:
     timeout-minutes: 30
     env:
       ERLANG_VERSION: 28.5.0.9
+      ERLANG_SHA256: 944e1c6f64ef8b4f15f6c7ced45dc4482e5d77c96e814a0bb7861381449d764f
       RABBITMQ_VERSION: 4.4.1
+      RABBITMQ_SHA256: 510769c9e0c82e8a86eeb3979d4fcebc3668f332e5dc0cca955b301a2e84fab4
     steps:
       - name: Create a throwaway CA and a certificate for localhost
         working-directory: ${{ runner.temp }}
@@ -116,9 +118,15 @@ jobs:
           $sbin = "$base\rabbitmq_server-$env:RABBITMQ_VERSION\sbin"
           curl.exe -fsSL --retry 5 -o otp.exe `
             "https://github.com/erlang/otp/releases/download/OTP-$env:ERLANG_VERSION/otp_win64_$env:ERLANG_VERSION.exe"
+          if ((Get-FileHash otp.exe -Algorithm SHA256).Hash -ne $env:ERLANG_SHA256) {
+            throw "otp.exe checksum mismatch"
+          }
           Start-Process otp.exe -ArgumentList '/S', "/D=$erlang" -Wait
           curl.exe -fsSL --retry 5 -o rabbitmq.zip `
             "https://github.com/rabbitmq/rabbitmq-server/releases/download/v$env:RABBITMQ_VERSION/rabbitmq-server-windows-$env:RABBITMQ_VERSION.zip"
+          if ((Get-FileHash rabbitmq.zip -Algorithm SHA256).Hash -ne $env:RABBITMQ_SHA256) {
+            throw "rabbitmq.zip checksum mismatch"
+          }
           New-Item -ItemType Directory $base | Out-Null
           tar -xf rabbitmq.zip -C $base
           $tmp = $env:RUNNER_TEMP -replace '\\', '/'
