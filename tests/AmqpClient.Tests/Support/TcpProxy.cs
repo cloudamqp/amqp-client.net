@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 namespace CloudAMQP.Amqp.Tests.Support;
 
@@ -8,7 +11,8 @@ namespace CloudAMQP.Amqp.Tests.Support;
 /// A TCP proxy in front of the broker, to simulate network failures: <see cref="Cut"/> drops every
 /// connection, <see cref="Down"/> refuses new ones, and <see cref="Freeze"/> stops forwarding while
 /// keeping sockets open (only heartbeats notice). <see cref="FreezeReplies"/> stops only the
-/// broker's bytes, <see cref="FreezeRequests"/> only the client's.
+/// broker's bytes, <see cref="FreezeRequests"/> only the client's. With <c>tls</c> it serves TLS
+/// to the client with a self-signed certificate for another host name.
 /// </summary>
 public sealed class TcpProxy : IAsyncDisposable
 {
@@ -17,6 +21,7 @@ public sealed class TcpProxy : IAsyncDisposable
     private readonly ConcurrentDictionary<Pair, byte> _pairs = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _acceptLoop;
+    private readonly X509Certificate2? _certificate;
     private volatile TaskCompletionSource _thawed = Thawed();
     private volatile TaskCompletionSource _repliesThawed = Thawed();
     private volatile TaskCompletionSource _requestsThawed = Thawed();
@@ -25,12 +30,26 @@ public sealed class TcpProxy : IAsyncDisposable
 
     private sealed record Pair(TcpClient Client, TcpClient Server);
 
-    public TcpProxy()
+    public TcpProxy(bool tls = false)
     {
         if (_broker.Tls)
             throw new NotSupportedException(
                 "TcpProxy forwards plain TCP, set AMQP_URL to an amqp:// URI"
             );
+        if (tls)
+        {
+            using var rsa = RSA.Create(2048);
+            using X509Certificate2 certificate = new CertificateRequest(
+                "CN=not-the-broker",
+                rsa,
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1
+            ).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+            _certificate = X509CertificateLoader.LoadPkcs12(
+                certificate.Export(X509ContentType.Pfx, "x"),
+                "x"
+            );
+        }
         _listener.Start();
         _acceptLoop = AcceptLoopAsync();
     }
@@ -41,7 +60,7 @@ public sealed class TcpProxy : IAsyncDisposable
     /// AMQP URI through the proxy, with the user, password and vhost of the broker URI.
     /// </summary>
     public string Uri(string query = "") =>
-        $"amqp://{System.Uri.EscapeDataString(_broker.User)}"
+        $"{(_certificate is null ? "amqp" : "amqps")}://{System.Uri.EscapeDataString(_broker.User)}"
         + $":{System.Uri.EscapeDataString(_broker.Password)}@127.0.0.1:{Port}"
         + $"/{System.Uri.EscapeDataString(_broker.VirtualHost)}{query}";
 
@@ -134,9 +153,22 @@ public sealed class TcpProxy : IAsyncDisposable
     private async Task ServeAsync(TcpClient client)
     {
         var server = new TcpClient();
+        Stream fromClient;
+        Stream toBroker;
         try
         {
+            fromClient = client.GetStream();
+            if (_certificate is not null)
+            {
+                var tls = new SslStream(fromClient);
+                fromClient = tls;
+                await tls.AuthenticateAsServerAsync(
+                    new SslServerAuthenticationOptions { ServerCertificate = _certificate },
+                    _stop.Token
+                );
+            }
             await server.ConnectAsync(_broker.Host, _broker.Port, _stop.Token);
+            toBroker = server.GetStream();
         }
         catch (Exception)
         {
@@ -147,19 +179,17 @@ public sealed class TcpProxy : IAsyncDisposable
         var pair = new Pair(client, server);
         _pairs[pair] = 0;
         await Task.WhenAny(
-            PumpAsync(client, server, replies: false),
-            PumpAsync(server, client, replies: true)
+            PumpAsync(fromClient, toBroker, replies: false),
+            PumpAsync(toBroker, fromClient, replies: true)
         );
         Close(pair);
     }
 
-    private async Task PumpAsync(TcpClient from, TcpClient to, bool replies)
+    private async Task PumpAsync(Stream input, Stream output, bool replies)
     {
         byte[] buffer = new byte[65536];
         try
         {
-            NetworkStream input = from.GetStream();
-            NetworkStream output = to.GetStream();
             while (true)
             {
                 int read = await input.ReadAsync(buffer, _stop.Token);
@@ -195,5 +225,6 @@ public sealed class TcpProxy : IAsyncDisposable
         Unfreeze();
         await _acceptLoop;
         _stop.Dispose();
+        _certificate?.Dispose();
     }
 }

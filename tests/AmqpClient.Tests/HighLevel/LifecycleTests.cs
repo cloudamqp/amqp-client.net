@@ -783,6 +783,69 @@ public class LifecycleTests
         Assert.Equal(ConnectionOptions.Parse(Broker.Uri).ToString(), Assert.IsType<string>(broker));
     }
 
+    [Fact]
+    public async Task Verify_peer_false_over_tls_logs_a_warning_once()
+    {
+        int warnings = 0;
+        int connects = 0;
+        await using var proxy = new TcpProxy(tls: true);
+        await using var client = await Clients.StartAsync(
+            proxy.Uri("?verify_peer=false"),
+            Clients.Fast(
+                new ClientOptions
+                {
+                    Logger = new LogHook("PeerNotVerified", () =>
+                        Interlocked.Increment(ref warnings)
+                    ),
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
+        );
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => Volatile.Read(ref connects) == 2, "a reconnect");
+
+        Assert.Equal(1, Volatile.Read(ref warnings));
+    }
+
+    [Theory]
+    [InlineData("verification on")]
+    [InlineData("custom validation")]
+    [InlineData("no tls")]
+    public async Task Verify_peer_logs_no_warning_when_the_certificate_is_checked_or_tls_is_off(
+        string setup
+    )
+    {
+        int warnings = 0;
+        var options = new ClientOptions
+        {
+            Logger = new LogHook("PeerNotVerified", () => Interlocked.Increment(ref warnings)),
+        };
+        await using var proxy = new TcpProxy(tls: setup != "no tls");
+        ConnectionOptions connection = ConnectionOptions.Parse(proxy.Uri()) with
+        {
+            VerifyPeer = setup == "verification on",
+            CertificateValidation =
+                setup == "custom validation"
+                    ? (_, certificate, _, _) => certificate?.Subject == "CN=not-the-broker"
+                    : null,
+        };
+        await using var client = new AmqpClient(connection, options);
+
+        if (setup == "verification on")
+            await Assert.ThrowsAsync<System.Security.Authentication.AuthenticationException>(() =>
+                client.StartAsync(Wait.Ct)
+            );
+        else
+            await client.StartAsync(Wait.Ct);
+
+        Assert.Equal(0, Volatile.Read(ref warnings));
+    }
+
     private sealed class StateLogger : ILogger
     {
         public List<KeyValuePair<string, object?>[]> States { get; } = [];

@@ -103,4 +103,11 @@ internal static partial class Log
         "Could not delete queue {Queue} that lost its last subscription in the reconnect: {Reason}"
     )]
     public static partial void StaleQueueNotDeleted(ILogger logger, string queue, string reason);
+
+    [LoggerMessage(
+        19,
+        LogLevel.Warning,
+        "TLS certificate verification is off (VerifyPeer is false), the client accepts any certificate from {Broker}"
+    )]
+    public static partial void PeerNotVerified(ILogger logger, string broker);
 }

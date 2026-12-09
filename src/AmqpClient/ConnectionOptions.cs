@@ -45,7 +45,10 @@ public sealed record ConnectionOptions
     /// </summary>
     public string? ConnectionName { get; init; }
 
-    /// <summary>Verify the broker's TLS certificate and host name.</summary>
+    /// <summary>
+    /// Verify the broker's TLS certificate and host name. When it is false with TLS on and no
+    /// <see cref="CertificateValidation"/>, <see cref="AmqpClient"/> logs a warning when it starts.
+    /// </summary>
     public bool VerifyPeer { get; init; } = true;
 
     /// <summary>Client certificates for TLS authentication.</summary>
