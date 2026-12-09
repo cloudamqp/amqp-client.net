@@ -153,11 +153,6 @@ jobs:
           global-json-file: global.json
       - name: Build
         run: dotnet build -c Release
-      - name: Fuzz the lifecycle 2000 times (temporary)
-        continue-on-error: true
-        env:
-          AMQP_FUZZ_ITERATIONS: 2000
-        run: dotnet test -c Release --no-build --project tests/AmqpClient.Tests -- --filter-class "*LifecycleFuzzTests"
       - name: Test
         env:
           AMQPS_URL: amqps://guest:guest@localhost:5671
@@ -199,11 +194,6 @@ jobs:
           global-json-file: global.json
       - name: Build
         run: dotnet build -c Release
-      - name: Fuzz the lifecycle 2000 times (temporary)
-        continue-on-error: true
-        env:
-          AMQP_FUZZ_ITERATIONS: 2000
-        run: dotnet test -c Release --no-build --project tests/AmqpClient.Tests -- --filter-class "*LifecycleFuzzTests"
       - name: Test
         env:
           AMQPS_URL: amqps://guest:guest@localhost:5671
