@@ -8,16 +8,18 @@ namespace CloudAMQP.Amqp.Tests.LowLevel;
 
 /// <summary>
 /// Run against the broker in <c>AMQPS_URL</c>, whose certificate is signed by the CA in the PEM
-/// file <c>AMQPS_CA_CERT</c> and names <c>localhost</c> but not <c>127.0.0.1</c>. Skipped when
-/// <c>AMQPS_URL</c> is not set.
+/// file <c>AMQPS_CA_CERT</c> and names <c>localhost</c> but not <c>127.0.0.1</c>. Skipped unless
+/// both are set.
 /// </summary>
 public class TlsTests : LowLevelTest
 {
-    private const string NoTls = "AMQPS_URL is not set";
+    private const string NoTls = "AMQPS_URL or AMQPS_CA_CERT is not set";
 
     private static readonly string? Url = Environment.GetEnvironmentVariable("AMQPS_URL");
 
-    public static bool Configured => Url is not null;
+    private static readonly string? CaCert = Environment.GetEnvironmentVariable("AMQPS_CA_CERT");
+
+    public static bool Configured => Url is not null && CaCert is not null;
 
     private static ConnectionOptions Tls => ConnectionOptions.Parse(Url!);
 
@@ -30,9 +32,7 @@ public class TlsTests : LowLevelTest
                 called?.Invoke();
                 if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != 0)
                     return false;
-                using X509Certificate2 ca = X509CertificateLoader.LoadCertificateFromFile(
-                    Environment.GetEnvironmentVariable("AMQPS_CA_CERT")!
-                );
+                using X509Certificate2 ca = X509CertificateLoader.LoadCertificateFromFile(CaCert!);
                 chain!.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
                 chain.ChainPolicy.CustomTrustStore.Add(ca);
                 return chain.Build((X509Certificate2)certificate!);

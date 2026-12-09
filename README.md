@@ -308,7 +308,7 @@ dotnet tool restore && dotnet csharpier format .   # formats to 100 columns
 
 To use a different broker for the tests, set `AMQP_URL` and `AMQP_MGMT_URL` (the management API, `http://localhost:15672/` by default).
 
-The TLS tests run when `AMQPS_URL` is set, for example `amqps://guest:guest@localhost:5671`. Set `AMQPS_CA_CERT` to the PEM file of the CA that signed the broker's certificate. The certificate must name `localhost` and not `127.0.0.1`. The LavinMQ job in `.github/workflows/ci.yml` shows how to make one.
+The TLS tests run when `AMQPS_URL` and `AMQPS_CA_CERT` are set: the URL of the broker's AMQPS port, for example `amqps://guest:guest@localhost:5671`, and the PEM file of the CA that signed the broker's certificate. The certificate must name `localhost` and not `127.0.0.1`. The LavinMQ job in `.github/workflows/ci.yml` shows how to make one.
 
 ## License
 
