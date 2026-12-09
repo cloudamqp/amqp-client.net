@@ -51,6 +51,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private long _lastReadTicks;
     private long _lastWriteTicks;
     private volatile bool _blocked;
+    private TaskCompletionSource? _unblocked; // While blocked; completes on unblock or close
     private int _closeStarted;
     private bool _closeSent; // Under the write gate
 
@@ -101,6 +102,22 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// True while the broker blocks publishing, for example on low disk or memory.
     /// </summary>
     public bool IsBlocked => _blocked;
+
+    /// <summary>
+    /// Completes at once unless the broker blocks the connection (<see cref="IsBlocked"/>). Then it
+    /// completes when the broker unblocks it or the connection closes. <see cref="AmqpClient"/>
+    /// waits here before each publish; <see cref="AmqpChannel.BasicPublishAsync"/> does not.
+    /// </summary>
+    /// <remarks>
+    /// While blocked, RabbitMQ stops reading from the connection, so a publish stays in the write
+    /// buffer, and then waits for the socket once more than
+    /// <see cref="ConnectionOptions.MaxPendingWriteBytes"/> are not sent. Call this first to wait
+    /// before the message is buffered, for example to cancel it.
+    /// </remarks>
+    public Task WaitWhileBlockedAsync(CancellationToken cancellationToken = default) =>
+        Volatile.Read(ref _unblocked) is { } unblocked
+            ? unblocked.Task.WaitAsync(cancellationToken)
+            : Task.CompletedTask;
 
     /// <summary>
     /// Completes when the connection closes. Faults with <see cref="ConnectionClosedException"/>
@@ -519,6 +536,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
             channels = _channels;
         foreach (AmqpChannel? channel in channels)
             channel?.OnConnectionClosed(closed);
+        Interlocked.Exchange(ref _unblocked, null)?.TrySetResult();
         _events.Writer.TryComplete();
         _closeOk.TrySetResult();
         _updateSecretOk?.TrySetException(closed);
@@ -587,7 +605,14 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     private void RaiseBlocked(string reason)
     {
+        Interlocked.CompareExchange(
+            ref _unblocked,
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            null
+        );
         _blocked = true;
+        if (IsClosed)
+            Interlocked.Exchange(ref _unblocked, null)?.TrySetResult();
         Action<string>? handler = Blocked;
         if (handler is not null)
             QueueEvent(() => handler(reason));
@@ -596,6 +621,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private void RaiseUnblocked()
     {
         _blocked = false;
+        Interlocked.Exchange(ref _unblocked, null)?.TrySetResult();
         Action? handler = Unblocked;
         if (handler is not null)
             QueueEvent(handler);

@@ -462,6 +462,12 @@ public sealed partial class AmqpClient : IAsyncDisposable
     )
     {
         Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
+        if (
+            confirm
+            && get(session)?.CloseReason is ChannelClosedException { ReplyCode: 406 } closed
+            && closed.ReplyText.Contains("low on disk space", StringComparison.Ordinal)
+        )
+            await Task.Delay(_options.ReconnectDelay, cancellationToken).ConfigureAwait(false);
         await _channelLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {

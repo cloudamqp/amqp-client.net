@@ -54,6 +54,13 @@ internal sealed class FakeBroker : IAsyncDisposable
         return _connection;
     }
 
+    /// <summary>The URI to connect a client to, for <see cref="AcceptAsync"/>.</summary>
+    public string Uri =>
+        $"amqp://guest:guest@127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+
+    /// <summary>Accepts the connection of a client that connects to <see cref="Uri"/>.</summary>
+    public Task AcceptAsync(CancellationToken ct) => HandshakeAsync(131_072, ct);
+
     private async Task HandshakeAsync(uint frameMax, CancellationToken ct)
     {
         _peer = await _listener.AcceptTcpClientAsync(ct);

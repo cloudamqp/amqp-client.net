@@ -102,9 +102,18 @@ public sealed partial class AmqpClient
     /// calls are fine and are much faster than one at a time.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// All calls share 1 channel, and the broker closes it when a publish fails, for example one
     /// to a missing exchange. A call that finds the channel closed before it has sent the message
     /// sends it on a new channel.
+    /// </para>
+    /// <para>
+    /// While the broker blocks the connection (<see cref="AmqpConnection.IsBlocked"/>), the call
+    /// waits before it sends the message, until the broker unblocks the connection, the
+    /// connection closes or <paramref name="cancellationToken"/> is cancelled. When LavinMQ is low
+    /// on disk space, it refuses each publish and closes the channel. Then the next call waits
+    /// <see cref="ClientOptions.ReconnectDelay"/> before it opens a new channel.
+    /// </para>
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>
     /// <exception cref="PublishOutcomeUnknownException">
@@ -114,7 +123,8 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ChannelClosedException">
     /// The broker closed the channel because of this publish, for example with 404 (NOT_FOUND) for
-    /// a missing exchange. The client knows that only when this was the only unconfirmed publish
+    /// a missing exchange, or with 406 (PRECONDITION_FAILED) and the reply text "Server low on disk
+    /// space" from LavinMQ. The client knows that only when this was the only unconfirmed publish
     /// on the channel, <see cref="PublishAndForgetAsync"/> messages included. When others were
     /// unconfirmed, this call throws <see cref="PublishOutcomeUnknownException"/> like the calls
     /// that wait for them. Also thrown, without a reply
@@ -143,6 +153,7 @@ public sealed partial class AmqpClient
         {
             AmqpChannel channel = await PublishChannelAsync(cancellationToken)
                 .ConfigureAwait(false);
+            await channel.Connection.WaitWhileBlockedAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 await channel
@@ -192,7 +203,8 @@ public sealed partial class AmqpClient
     /// </summary>
     /// <remarks>
     /// The channel is the one that <see cref="PublishAsync"/> uses. A call that finds it closed
-    /// sends the message on a new channel.
+    /// sends the message on a new channel. Like <see cref="PublishAsync"/>, the call waits while
+    /// the broker blocks the connection, and after LavinMQ refused a publish for low disk space.
     /// </remarks>
     /// <exception cref="ChannelClosedException">
     /// The message was not sent, because the channel closed 3 times before the client could send
@@ -232,6 +244,7 @@ public sealed partial class AmqpClient
         {
             AmqpChannel channel = await PublishChannelAsync(cancellationToken)
                 .ConfigureAwait(false);
+            await channel.Connection.WaitWhileBlockedAsync(cancellationToken).ConfigureAwait(false);
             AmqpChannel? previous = Interlocked.Exchange(ref _forgetChannel, channel);
             if (previous != channel)
                 KeepLostError(previous);
