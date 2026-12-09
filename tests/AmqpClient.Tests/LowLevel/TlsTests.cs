@@ -83,6 +83,28 @@ public class TlsTests : LowLevelTest
     }
 
     [Fact(Skip = NoTls, SkipUnless = nameof(Configured))]
+    public async Task A_CertificateValidation_callback_that_refuses_wins_over_verify_peer_off()
+    {
+        int calls = 0;
+
+        await Assert.ThrowsAsync<AuthenticationException>(() =>
+            ConnectAsync(
+                Tls with
+                {
+                    VerifyPeer = false,
+                    CertificateValidation = (_, _, _, _) =>
+                    {
+                        Interlocked.Increment(ref calls);
+                        return false;
+                    },
+                }
+            )
+        );
+
+        Assert.Equal(1, calls);
+    }
+
+    [Fact(Skip = NoTls, SkipUnless = nameof(Configured))]
     public async Task AmqpClient_publishes_and_consumes_over_tls()
     {
         await using var client = new AmqpClient(TrustingTheCa());
