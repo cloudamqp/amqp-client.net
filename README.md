@@ -72,7 +72,7 @@ catch (PublishReturnedException e)
 
 A basic.return does not say which publish it belongs to. So `PublishAsync` with `mandatory: true` adds the header `x-amqp-client-publish-id` with a number that is unique in the client, and the return carries it back. Thus each returned call throws, also among many concurrent publishes with the same exchange and routing key. The header is added after the serializer and the transforms, so it is not encrypted or compressed. Consumers see it on the message. If the message already has the header, for example because you publish the properties of a received message again, the client replaces the value in its own copy of the headers. Publishes without `mandatory` get no header.
 
-The client counts every return in the metric `amqp.client.publish.returns` (see "Tracing and metrics"). It logs a return that no call throws for as a warning, with the exchange, the routing key and the reply code and text, for example a return after the call was cancelled. `PublishAndForgetAsync` with `mandatory: true` has no caller to throw to, so its returns are only logged and counted. It adds no header. `WaitForConfirmsAsync` returns true for them, because the broker acks them.
+The client counts every return in the metric `amqp.client.publish.returns` (see "Tracing and metrics"). A call whose message was returned throws `PublishReturnedException`, also when a cancel or a channel close comes after the return and before the confirm. The client logs a return that comes after the call has ended, for example after a cancel, as a warning, with the exchange, the routing key and the reply code and text. `PublishAndForgetAsync` with `mandatory: true` has no caller to throw to, so its returns are only logged and counted. It adds no header. `WaitForConfirmsAsync` returns true for them, because the broker acks them.
 
 ### Publish fast
 
@@ -145,7 +145,7 @@ int sum = reply.Parse<int>(); // 6
 
 RPC uses direct reply-to (`amq.rabbitmq.reply-to`). `RpcCallAsync` sets the request's `Expiration` to its timeout (default 30 seconds), unless the timeout is infinite or you set a shorter `Expiration`. The broker then drops or dead-letters a request whose caller has given up, so the server does not serve it late. Callers on other clients must set `Expiration` themselves.
 
-`RpcCallAsync` publishes the request with `mandatory`. When no queue has the name, the broker returns the request, and the call fails at once with `PublishReturnedException` instead of waiting for its timeout.
+`RpcCallAsync` publishes the request with `mandatory`. When no queue has the name, the broker returns the request, and the call fails at once with `PublishReturnedException` instead of waiting for its timeout. A return that comes after the call has timed out or was cancelled is logged as a warning.
 
 ### Reconnects
 

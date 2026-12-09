@@ -287,6 +287,125 @@ public class PublishTests
     }
 
     [Fact]
+    public async Task Returned_publishes_throw_their_return_when_another_publish_closes_the_channel()
+    {
+        int logged = 0;
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            new ClientOptions
+            {
+                Logger = new LogHook("MessageReturned", () => Interlocked.Increment(ref logged)),
+            }
+        );
+        await client.PublishAsync("opens the channel", "amq.direct", cancellationToken: Wait.Ct);
+        string unbound = Broker.Name("unbound");
+
+        // Frozen, so that the broker gets the returned publishes and the failing one together
+        proxy.Freeze();
+        Task[] returned =
+        [
+            .. Enumerable
+                .Range(0, 2)
+                .Select(i =>
+                    client.PublishAsync(
+                        i,
+                        "amq.direct",
+                        unbound,
+                        mandatory: true,
+                        cancellationToken: Wait.Ct
+                    )
+                ),
+        ];
+        Task failing = client.PublishAsync(
+            "fails",
+            Broker.Name("missing"),
+            "",
+            cancellationToken: Wait.Ct
+        );
+        proxy.Unfreeze();
+
+        foreach (Task publish in returned)
+        {
+            var error = await Assert.ThrowsAsync<PublishReturnedException>(() => Wait.For(publish));
+            Assert.Equal(312, error.ReplyCode);
+        }
+        await Assert.ThrowsAnyAsync<ChannelClosedException>(() => Wait.For(failing));
+        Assert.Equal(0, Volatile.Read(ref logged));
+    }
+
+    [Fact]
+    public async Task A_cancel_after_the_return_throws_the_return()
+    {
+        int logged = 0;
+        await using var broker = new FakeBroker();
+        await using var client = await StartOnAsync(
+            broker,
+            new ClientOptions
+            {
+                Logger = new LogHook("MessageReturned", () => Interlocked.Increment(ref logged)),
+            }
+        );
+        ushort channel = await OpenPublishChannelAsync(broker, client);
+        var handled = Wait.Signal();
+        client.Connection!.Blocked += _ => handled.TrySetResult();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+
+        Task publish = client.PublishAsync(
+            "returned",
+            "amq.direct",
+            "nowhere",
+            mandatory: true,
+            cancellationToken: cancel.Token
+        );
+        await ReadPublishAsync(broker);
+        byte[] headers =
+        [
+            .. FakeBroker.ShortString("x-amqp-client-publish-id"),
+            (byte)'l',
+            .. FakeBroker.U64(1),
+        ];
+        byte[] properties =
+        [
+            .. FakeBroker.U16(60),
+            .. FakeBroker.U16(0),
+            .. FakeBroker.U64(8),
+            .. FakeBroker.U16(0x2000),
+            .. FakeBroker.U32((uint)headers.Length),
+            .. headers,
+        ];
+        await broker.SendFramesAsync(
+            [
+                .. FakeBroker.MethodFrame(
+                    channel,
+                    Method.BasicReturn,
+                    [
+                        .. FakeBroker.U16(312),
+                        .. FakeBroker.ShortString("NO_ROUTE"),
+                        .. FakeBroker.ShortString("amq.direct"),
+                        .. FakeBroker.ShortString("nowhere"),
+                    ]
+                ),
+                .. FakeBroker.EncodeFrame(FrameType.Header, channel, properties),
+                .. FakeBroker.EncodeFrame(FrameType.Body, channel, "returned"u8.ToArray()),
+                // Runs on the event loop after the return handler
+                .. FakeBroker.MethodFrame(
+                    0,
+                    Method.ConnectionBlocked,
+                    FakeBroker.ShortString("low on memory")
+                ),
+            ],
+            Wait.Ct
+        );
+        await Wait.For(handled.Task);
+        await cancel.CancelAsync();
+
+        var error = await Assert.ThrowsAsync<PublishReturnedException>(() => Wait.For(publish));
+        Assert.Equal("nowhere", error.RoutingKey);
+        Assert.Equal(0, Volatile.Read(ref logged));
+    }
+
+    [Fact]
     public async Task A_returned_PublishAndForgetAsync_message_is_logged()
     {
         int logged = 0;

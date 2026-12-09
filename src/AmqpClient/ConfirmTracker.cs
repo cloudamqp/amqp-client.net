@@ -233,10 +233,14 @@ internal sealed class ConfirmTracker
             if (_closed is not null)
                 return;
             _closed = reason;
-            // A publish with a waiter gets the close as its own exception
+            // A publish with a waiter gets its return or the close as its own exception
             _lostOnClose = _pending.ContainsValue(null);
-            foreach (ConfirmWaiter? waiter in _pending.Values)
-                waiter?.SetException(AmqpChannel.ClosedError(reason, _pending.Count));
+            foreach ((ulong seq, ConfirmWaiter? waiter) in _pending)
+                waiter?.SetException(
+                    _returned.TryGetValue(seq, out PublishReturnedException? returned)
+                        ? returned
+                        : AmqpChannel.ClosedError(reason, _pending.Count)
+                );
             foreach (Barrier barrier in _barriers)
                 barrier.Waiter.SetException(AmqpChannel.ClosedError(reason));
             _pending.Clear();

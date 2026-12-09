@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 
 namespace CloudAMQP.Amqp;
 
@@ -25,6 +26,7 @@ internal sealed class RpcClient
 
     public static async Task<RpcClient> CreateAsync(
         AmqpConnection connection,
+        ILogger logger,
         CancellationToken cancellationToken
     )
     {
@@ -48,6 +50,14 @@ internal sealed class RpcClient
                         returned.Exchange,
                         returned.RoutingKey
                     )
+                );
+            else
+                Log.MessageReturned(
+                    logger,
+                    returned.Exchange,
+                    returned.RoutingKey,
+                    returned.ReplyCode,
+                    returned.ReplyText
                 );
         };
         _ = client.ReceiveAsync(consumer);
@@ -113,6 +123,13 @@ internal sealed class RpcClient
                 );
             return await call.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         }
+        catch (Exception e)
+            when (e is TimeoutException or OperationCanceledException
+                && call.Task.Exception?.InnerException is PublishReturnedException returned
+            )
+        {
+            throw returned;
+        }
         finally
         {
             _pending.TryRemove(id, out _);
@@ -144,7 +161,8 @@ public sealed partial class AmqpClient
     /// seconds), counted from when the client is ready to send the request.</exception>
     /// <exception cref="PublishReturnedException">No queue <paramref name="queue"/> exists, so the
     /// broker returned the request with 312 (NO_ROUTE). The call fails then, without waiting for
-    /// the timeout.</exception>
+    /// the timeout. Also thrown instead of a timeout or a cancel that comes after the return. A
+    /// return that comes after the call has ended is logged as a warning.</exception>
     /// <exception cref="MessageDecodeException">The reply can never be decoded. Other exceptions
     /// of a transform or key provider are thrown as they are.</exception>
     public Task<Message> RpcCallAsync<T>(
@@ -356,7 +374,7 @@ public sealed partial class AmqpClient
             if (session.Rpc is { Channel.IsClosed: false } existing)
                 return existing;
             session.Rpc = await RpcClient
-                .CreateAsync(session.Connection, cancellationToken)
+                .CreateAsync(session.Connection, _logger, cancellationToken)
                 .ConfigureAwait(false);
             return session.Rpc;
         }

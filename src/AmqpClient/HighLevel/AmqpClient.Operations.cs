@@ -124,14 +124,14 @@ public sealed partial class AmqpClient
     /// exchange that nobody subscribes to yet. With <paramref name="mandatory"/>, the client adds
     /// the header <c>x-amqp-client-publish-id</c> after the transforms, with a number that is
     /// unique in the client, and matches the return to the call by it. Consumers see the header.
-    /// The client logs a return that no call throws for as a warning, for example after a cancel,
-    /// and counts every return in the metric <c>amqp.client.publish.returns</c>.
+    /// The client logs a return that comes after the call has ended, for example after a cancel,
+    /// as a warning, and counts every return in the metric <c>amqp.client.publish.returns</c>.
     /// </para>
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>
     /// <exception cref="PublishReturnedException">
     /// With <paramref name="mandatory"/>, the broker returned the message, for example with 312
-    /// (NO_ROUTE).
+    /// (NO_ROUTE). Also thrown instead of a cancel or a channel close that comes after the return.
     /// </exception>
     /// <exception cref="PublishOutcomeUnknownException">
     /// The channel closed after the message was sent and before the broker confirmed it, so the
@@ -281,7 +281,9 @@ public sealed partial class AmqpClient
                         .ConfigureAwait(false);
                     if (
                         mandatory
-                        && _returns[(long)props.Headers![PublishIdHeader]!] is { } returned
+                        && props.Headers![PublishIdHeader] is long id
+                        && _returns.TryRemove(id, out PublishReturnedException? returned)
+                        && returned is not null
                     )
                         throw returned;
                     return;
@@ -312,10 +314,31 @@ public sealed partial class AmqpClient
                 }
             }
         }
+        catch (Exception)
+            when (mandatory
+                && props.Headers![PublishIdHeader] is long id
+                && _returns.TryGetValue(id, out PublishReturnedException? returned)
+                && returned is not null
+            )
+        {
+            _returns.TryRemove(id, out _);
+            throw returned;
+        }
         finally
         {
-            if (mandatory)
-                _returns.TryRemove((long)props.Headers![PublishIdHeader]!, out _);
+            if (
+                mandatory
+                && props.Headers![PublishIdHeader] is long id
+                && _returns.TryRemove(id, out PublishReturnedException? returned)
+                && returned is not null
+            )
+                Log.MessageReturned(
+                    _logger,
+                    returned.Exchange,
+                    returned.RoutingKey,
+                    returned.ReplyCode,
+                    returned.ReplyText
+                );
         }
     }
 

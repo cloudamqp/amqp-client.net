@@ -294,6 +294,39 @@ public class RpcTests
         );
     }
 
+    [Fact]
+    public async Task A_return_after_the_call_timed_out_is_logged()
+    {
+        int logged = 0;
+        await using var proxy = new TcpProxy();
+        await using var client = await Clients.StartAsync(
+            proxy.Uri(),
+            new ClientOptions
+            {
+                Logger = new LogHook("MessageReturned", () => Interlocked.Increment(ref logged)),
+            }
+        );
+        string missing = Broker.Name("missing");
+        await Assert.ThrowsAsync<PublishReturnedException>(() =>
+            Wait.For(client.RpcCallAsync(missing, "opens the channel", cancellationToken: Wait.Ct))
+        );
+
+        proxy.FreezeReplies();
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            Wait.For(
+                client.RpcCallAsync(
+                    missing,
+                    "late",
+                    TimeSpan.FromMilliseconds(200),
+                    cancellationToken: Wait.Ct
+                )
+            )
+        );
+        proxy.UnfreezeReplies();
+
+        await Wait.UntilAsync(() => Volatile.Read(ref logged) == 1, "the logged return");
+    }
+
     [Theory]
     [InlineData(null, null, "30000")]
     [InlineData(5000.0, null, "5000")]
