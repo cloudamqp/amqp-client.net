@@ -372,8 +372,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private readonly SemaphoreSlim _updateSecretLock = new(1, 1);
 
     /// <summary>
-    /// The time limit of <see cref="CloseAsync"/>, for the write of connection.close and the wait
-    /// for close-ok together. Tests shorten it.
+    /// The time limit of <see cref="CloseAsync"/>, and of the close after a protocol error, for the
+    /// write of connection.close and the wait for close-ok together. Tests change it.
     /// </summary>
     internal TimeSpan CloseTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
@@ -456,10 +456,22 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// </summary>
     internal void Shutdown(Exception? reason, bool drain = false)
     {
-        Exception closed = reason
-            ?? new ConnectionClosedException("Connection closed by the client");
-        if (Interlocked.CompareExchange(ref _closeReason, closed, null) is not null)
+        if (!MarkClosed(reason ?? new ConnectionClosedException("Connection closed by the client")))
             return;
+        if (drain)
+            _ = SendCloseOkAndCloseAsync(reason!);
+        else
+            CloseSocket(reason);
+    }
+
+    /// <summary>
+    /// Marks the connection closed, fails every channel and stops the write loop, and leaves the
+    /// socket open. Returns false if the connection was already closed.
+    /// </summary>
+    private bool MarkClosed(Exception closed)
+    {
+        if (Interlocked.CompareExchange(ref _closeReason, closed, null) is not null)
+            return false;
         AmqpChannel?[] channels;
         lock (_channelsLock)
             channels = _channels;
@@ -470,10 +482,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         _updateSecretOk?.TrySetException(closed);
         _outgoing.Writer.CancelPendingFlush();
         _outgoing.Reader.CancelPendingRead();
-        if (drain)
-            _ = SendCloseOkAndCloseAsync(reason!);
-        else
-            CloseSocket(reason);
+        return true;
     }
 
     private static readonly byte[] CloseOkFrame = [1, 0, 0, 0, 0, 0, 4, 0, 10, 0, 51, 0xCE];

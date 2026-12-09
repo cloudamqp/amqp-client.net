@@ -322,7 +322,10 @@ public sealed partial class AmqpChannel
             throw new AmqpProtocolException(
                 $"Body size {bodySize} on channel {Id} is larger than MaxMessageSize "
                     + maxMessageSize
-            );
+            )
+            {
+                ReplyCode = 501,
+            };
         Exception? error;
         try
         {
@@ -354,7 +357,10 @@ public sealed partial class AmqpChannel
         if (_contentKind == ContentKind.None || _contentProperties is null)
             throw new AmqpProtocolException($"Body frame without a header on channel {Id}");
         if (_contentReceived + payload.Length > _contentBody.Length)
-            throw new AmqpProtocolException($"Body on channel {Id} is larger than its header said");
+            throw new AmqpProtocolException($"Body on channel {Id} is larger than its header said")
+            {
+                ReplyCode = 501,
+            };
         payload.CopyTo(_contentBody.AsSpan(_contentReceived));
         _contentReceived += (int)payload.Length;
         if (_contentReceived == _contentBody.Length)

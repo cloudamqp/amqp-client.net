@@ -78,8 +78,8 @@ public sealed record ConnectionOptions
     /// <summary>
     /// Largest body in bytes of a message from the broker. The default is 128 MiB, the default
     /// limit of LavinMQ; RabbitMQ 4 allows 16 MiB by default. The client checks the size that the
-    /// header frame announces, before it allocates the body, and closes the connection when it is
-    /// larger. Must be 1 to <see cref="Array.MaxLength"/>.
+    /// header frame announces, before it allocates the body, and closes the connection with 501
+    /// FRAME_ERROR when it is larger. Must be 1 to <see cref="Array.MaxLength"/>.
     /// </summary>
     public int MaxMessageSize { get; init; } = 128 * 1024 * 1024;
 
