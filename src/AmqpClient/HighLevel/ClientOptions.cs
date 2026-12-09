@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
@@ -72,6 +73,24 @@ public sealed record ClientOptions
     /// </summary>
     public MessageCodecs? Codecs { get; init; }
 
+    /// <summary>
+    /// Called before every connect and reconnect for the user and password to log in with,
+    /// instead of those in the <see cref="ConnectionOptions"/>. Use it for a password that
+    /// expires, such as an OAuth 2 access token. When the credentials have an
+    /// <see cref="Credentials.ExpiresAt"/>, the client calls it again on the open connection when
+    /// 80 % of the time to that expiry has passed, and sends the new password with
+    /// <see cref="AmqpConnection.UpdateSecretAsync"/>. The token is cancelled when the client
+    /// stops.
+    /// </summary>
+    /// <remarks>
+    /// An exception from the callback fails <see cref="AmqpClient.StartAsync"/> on the first
+    /// connect, and counts as a failed attempt in a reconnect. When it fails in a refresh on the
+    /// open connection, the client logs a warning and tries again after the reconnect delays. If
+    /// the broker closes the connection, because the password expired or the broker refused the
+    /// new one, the reconnect calls the callback again. A refresh does not change the user.
+    /// </remarks>
+    public Func<CancellationToken, ValueTask<Credentials>>? CredentialsProvider { get; init; }
+
     internal void Validate()
     {
         if (ReconnectDelay < TimeSpan.Zero)
@@ -96,6 +115,26 @@ public sealed record ClientOptions
                 "Must not be negative or longer than about 49.7 days"
             );
     }
+}
+
+/// <summary>
+/// A user and password from <see cref="ClientOptions.CredentialsProvider"/>, for example with an
+/// OAuth 2 access token as the password.
+/// </summary>
+/// <param name="User">
+/// User name for PLAIN authentication. With OAuth 2, LavinMQ takes the user name from the token.
+/// </param>
+/// <param name="Password">The password or access token.</param>
+/// <param name="ExpiresAt">
+/// When the password expires. The client then sends a new password from the provider on the open
+/// connection before that time. Set it only when the broker checks the password with OAuth 2:
+/// LavinMQ closes a connection of a local user that sends a new password. Null sends none.
+/// </param>
+public sealed record Credentials(string User, string Password, DateTimeOffset? ExpiresAt = null)
+{
+    /// <summary>Hides the password.</summary>
+    public override string ToString() =>
+        $"Credentials {{ User = {User}, ExpiresAt = {ExpiresAt} }}";
 }
 
 /// <summary>Options for <see cref="AmqpClient.SubscribeAsync"/>.</summary>

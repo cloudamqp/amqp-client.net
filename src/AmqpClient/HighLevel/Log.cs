@@ -124,4 +124,15 @@ internal static partial class Log
         string queue,
         ushort prefetch
     );
+
+    [LoggerMessage(
+        22,
+        LogLevel.Warning,
+        "Could not send a new password on the AMQP connection, attempt {Attempt} failed"
+    )]
+    public static partial void CredentialsRefreshFailed(
+        ILogger logger,
+        Exception error,
+        int attempt
+    );
 }
