@@ -308,6 +308,7 @@ public class RpcTests
 
     [Theory]
     [InlineData(-2.0)]
+    [InlineData(-0.0001)]
     [InlineData(50.0 * 24 * 60 * 60 * 1000)]
     public async Task RpcCallAsync_refuses_a_timeout_out_of_range_before_it_publishes(
         double timeoutMs
@@ -501,7 +502,7 @@ public class RpcTests
     }
 
     [Fact]
-    public async Task A_transform_does_not_change_the_reply_to_or_delivery_mode_of_a_request()
+    public async Task A_transform_does_not_change_the_reply_to_delivery_mode_or_expiration_of_a_request()
     {
         await using var client = await Clients.StartAsync(
             options: new ClientOptions
@@ -511,6 +512,7 @@ public class RpcTests
                     {
                         p.ReplyTo = "elsewhere";
                         p.DeliveryMode = 2;
+                        p.Expiration = null;
                     })
                 ),
             }
@@ -528,6 +530,7 @@ public class RpcTests
 
         Assert.Equal((byte)1, request.Properties.DeliveryMode);
         Assert.Contains("reply-to", request.Properties.ReplyTo, StringComparison.Ordinal);
+        Assert.Equal("1000", request.Properties.Expiration);
     }
 
     [Fact]

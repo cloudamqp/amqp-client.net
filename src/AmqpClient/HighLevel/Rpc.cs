@@ -121,7 +121,7 @@ public sealed partial class AmqpClient
         ArgumentNullException.ThrowIfNull(queue);
         TimeSpan wait = timeout ?? TimeSpan.FromSeconds(30);
         long ms = (long)Math.Ceiling(wait.TotalMilliseconds);
-        if (wait != Timeout.InfiniteTimeSpan && (ms < 0 || ms > uint.MaxValue - 1))
+        if (wait != Timeout.InfiniteTimeSpan && (wait < TimeSpan.Zero || ms > uint.MaxValue - 1))
             throw new ArgumentOutOfRangeException(
                 nameof(timeout),
                 timeout,
@@ -158,6 +158,7 @@ public sealed partial class AmqpClient
             .ConfigureAwait(false);
         props.ReplyTo = callProperties.ReplyTo;
         props.DeliveryMode = callProperties.DeliveryMode;
+        props.Expiration = callProperties.Expiration;
         RpcClient rpc = await RpcClientAsync(cancellationToken).ConfigureAwait(false);
         Message reply = await rpc.CallAsync(queue, body, props, wait, cancellationToken)
             .ConfigureAwait(false);
