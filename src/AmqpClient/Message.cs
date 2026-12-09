@@ -213,9 +213,6 @@ public sealed class ReturnedMessage
     /// </summary>
     public MessageDecodeException? PropertiesError { get; internal init; }
 
-    /// <summary>Set if a waiting publish gets the return as its exception.</summary>
-    internal bool Reported { get; init; }
-
     /// <summary>The raw body.</summary>
     public ReadOnlyMemory<byte> Body { get; }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -120,16 +121,17 @@ public sealed partial class AmqpClient
     /// queue, for example because no queue is bound for the routing key, and still confirms it.
     /// With <paramref name="mandatory"/>, it returns the message (basic.return) and then confirms
     /// it. Leave it off where no queue can be normal, for example for events to a fanout or topic
-    /// exchange that nobody subscribes to yet. The client logs a return that no call throws for as
-    /// a warning, and counts every return in the metric <c>amqp.client.publish.returns</c>.
+    /// exchange that nobody subscribes to yet. With <paramref name="mandatory"/>, the client adds
+    /// the header <c>x-amqp-client-publish-id</c> after the transforms, with a number that is
+    /// unique in the client, and matches the return to the call by it. Consumers see the header.
+    /// The client logs a return that no call throws for as a warning, for example after a cancel,
+    /// and counts every return in the metric <c>amqp.client.publish.returns</c>.
     /// </para>
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>
     /// <exception cref="PublishReturnedException">
     /// With <paramref name="mandatory"/>, the broker returned the message, for example with 312
-    /// (NO_ROUTE). A return does not say which publish it belongs to, so the call throws only when
-    /// no other unconfirmed mandatory publish on the channel had the same exchange and routing key.
-    /// Else the call completes and the client logs the return.
+    /// (NO_ROUTE).
     /// </exception>
     /// <exception cref="PublishOutcomeUnknownException">
     /// The channel closed after the message was sent and before the broker confirmed it, so the
@@ -247,51 +249,85 @@ public sealed partial class AmqpClient
                 cancellationToken
             )
             .ConfigureAwait(false);
-        for (int attempt = 1; ; attempt++)
+        if (mandatory)
         {
-            AmqpChannel channel = await PublishChannelAsync(cancellationToken)
-                .ConfigureAwait(false);
-            await channel.Connection.WaitWhileBlockedAsync(cancellationToken).ConfigureAwait(false);
-            try
+            long id = Interlocked.Increment(ref _publishIds);
+            props.Headers = props.Headers is { } headers
+                ? new Dictionary<string, object?>(headers)
+                : new Dictionary<string, object?>(1);
+            props.Headers[PublishIdHeader] = id;
+            _returns[id] = null;
+        }
+        try
+        {
+            for (int attempt = 1; ; attempt++)
             {
-                await channel
-                    .BasicPublishConfirmAsync(
-                        bytes,
-                        exchange,
-                        routingKey,
-                        props,
-                        mandatory,
-                        cancellationToken
-                    )
+                AmqpChannel channel = await PublishChannelAsync(cancellationToken)
                     .ConfigureAwait(false);
-                return;
-            }
-            catch (ChannelClosedException e) when (e.UnconfirmedPublishes == 0)
-            {
-                // Nothing was written, so another try can't make a duplicate
-                if (attempt == PublishAttempts)
-                    throw new ChannelClosedException(
-                        $"The message to exchange '{exchange}' was not sent, because the publish "
-                            + $"channel closed {PublishAttempts} times before the client could "
-                            + $"send it. The last close: {e.Message}",
+                await channel
+                    .Connection.WaitWhileBlockedAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                try
+                {
+                    await channel
+                        .BasicPublishConfirmAsync(
+                            bytes,
+                            exchange,
+                            routingKey,
+                            props,
+                            mandatory,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    if (
+                        mandatory
+                        && _returns[(long)props.Headers![PublishIdHeader]!] is { } returned
+                    )
+                        throw returned;
+                    return;
+                }
+                catch (ChannelClosedException e) when (e.UnconfirmedPublishes == 0)
+                {
+                    // Nothing was written, so another try can't make a duplicate
+                    if (attempt == PublishAttempts)
+                        throw new ChannelClosedException(
+                            $"The message to exchange '{exchange}' was not sent, because the publish "
+                                + $"channel closed {PublishAttempts} times before the client could "
+                                + $"send it. The last close: {e.Message}",
+                            e
+                        );
+                }
+                // The only unconfirmed publish on a channel that the broker closed for a
+                // basic.publish (60/40) is the one that caused the close
+                catch (ChannelClosedException e)
+                    when (e is not { UnconfirmedPublishes: 1, ClassId: 60, MethodId: 40 })
+                {
+                    throw new PublishOutcomeUnknownException(
+                        $"The publish channel closed before the broker confirmed the message to "
+                            + $"exchange '{exchange}', routing key '{routingKey}'. The broker may or "
+                            + $"may not have the message. The close can come from another publish: "
+                            + e.Message,
                         e
                     );
-            }
-            // The only unconfirmed publish on a channel that the broker closed for a
-            // basic.publish (60/40) is the one that caused the close
-            catch (ChannelClosedException e)
-                when (e is not { UnconfirmedPublishes: 1, ClassId: 60, MethodId: 40 })
-            {
-                throw new PublishOutcomeUnknownException(
-                    $"The publish channel closed before the broker confirmed the message to "
-                        + $"exchange '{exchange}', routing key '{routingKey}'. The broker may or "
-                        + $"may not have the message. The close can come from another publish: "
-                        + e.Message,
-                    e
-                );
+                }
             }
         }
+        finally
+        {
+            if (mandatory)
+                _returns.TryRemove((long)props.Headers![PublishIdHeader]!, out _);
+        }
     }
+
+    /// <summary>
+    /// The header that identifies a mandatory <see cref="PublishAsync"/>, so that its return is
+    /// matched to the call.
+    /// </summary>
+    internal const string PublishIdHeader = "x-amqp-client-publish-id";
+
+    // The waiting mandatory publishes by ID, with the return the broker sent for each
+    private readonly ConcurrentDictionary<long, PublishReturnedException?> _returns = new();
+    private long _publishIds;
 
     private const int PublishAttempts = 3;
 

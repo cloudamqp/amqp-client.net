@@ -208,8 +208,12 @@ public class PublishTests
         Assert.Equal(0, Volatile.Read(ref logged));
     }
 
-    [Fact]
-    public async Task Each_returned_mandatory_publish_throws_or_is_logged()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Concurrent_mandatory_publishes_with_the_same_key_each_throw_when_returned(
+        bool encrypted
+    )
     {
         const int Publishes = 20;
         int logged = 0;
@@ -217,6 +221,7 @@ public class PublishTests
             options: new ClientOptions
             {
                 Logger = new LogHook("MessageReturned", () => Interlocked.Increment(ref logged)),
+                Codecs = encrypted ? Clients.Encrypted(1) : null,
             }
         );
         string unbound = Broker.Name("unbound");
@@ -246,7 +251,39 @@ public class PublishTests
             )
         );
 
-        Assert.Equal(Publishes, Volatile.Read(ref thrown) + Volatile.Read(ref logged));
+        Assert.Equal(Publishes, Volatile.Read(ref thrown));
+        Assert.Equal(0, Volatile.Read(ref logged));
+    }
+
+    [Fact]
+    public async Task A_mandatory_publish_carries_its_own_publish_id_header()
+    {
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions { Codecs = Clients.Encrypted(1) }
+        );
+        var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
+        var headers = new Dictionary<string, object?>
+        {
+            ["app"] = "test",
+            ["x-amqp-client-publish-id"] = "forwarded",
+        };
+
+        await queue.PublishAsync(
+            "mandatory",
+            new Properties { Headers = headers },
+            mandatory: true,
+            cancellationToken: Wait.Ct
+        );
+        await queue.PublishAsync("not mandatory", cancellationToken: Wait.Ct);
+
+        Assert.Equal("forwarded", headers["x-amqp-client-publish-id"]);
+        var mandatory = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+        Assert.Equal("mandatory", mandatory.Parse<string>());
+        Assert.Equal("test", mandatory.Properties.Headers!["app"]);
+        Assert.IsType<long>(mandatory.Properties.Headers["x-amqp-client-publish-id"]);
+        var other = (await queue.GetAsync(noAck: true, Wait.Ct))!;
+        Assert.Equal("not mandatory", other.Parse<string>());
+        Assert.False(other.Properties.Headers!.ContainsKey("x-amqp-client-publish-id"));
     }
 
     [Fact]

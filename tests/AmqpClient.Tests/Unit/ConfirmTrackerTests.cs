@@ -438,21 +438,6 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
-    public void A_return_says_whether_a_waiting_publish_gets_it()
-    {
-        var tracker = new ConfirmTracker();
-        tracker.Register(new ConfirmWaiter(tracker), ("", "waiting"));
-        tracker.Register(null, ("", "forgotten"));
-        tracker.Register(new ConfirmWaiter(tracker), ("", "shared"));
-        tracker.Register(new ConfirmWaiter(tracker), ("", "shared"));
-
-        Assert.True(tracker.Return(312, "NO_ROUTE", "", "waiting"));
-        Assert.False(tracker.Return(312, "NO_ROUTE", "", "forgotten"));
-        Assert.False(tracker.Return(312, "NO_ROUTE", "", "shared"));
-        Assert.False(tracker.Return(312, "NO_ROUTE", "", "unknown"));
-    }
-
-    [Fact]
     public async Task A_multiple_ack_past_the_last_publish_settles_what_is_pending()
     {
         var (tracker, w) = WithWaiters(2);

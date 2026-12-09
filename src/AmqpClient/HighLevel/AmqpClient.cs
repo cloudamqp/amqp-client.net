@@ -484,7 +484,21 @@ public sealed partial class AmqpClient : IAsyncDisposable
                 {
                     if (Telemetry.Returns.Enabled)
                         Telemetry.Returns.Add(1, MetricTags(null));
-                    if (!returned.Reported)
+                    if (
+                        returned.Properties.Headers?.TryGetValue(PublishIdHeader, out object? id)
+                            != true
+                        || id is not long publish
+                        || !_returns.TryUpdate(
+                            publish,
+                            new PublishReturnedException(
+                                returned.ReplyCode,
+                                returned.ReplyText,
+                                returned.Exchange,
+                                returned.RoutingKey
+                            ),
+                            null
+                        )
+                    )
                         Log.MessageReturned(
                             _logger,
                             returned.Exchange,
