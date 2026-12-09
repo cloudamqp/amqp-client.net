@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CloudAMQP.Amqp;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 // Runs the client the way a trimmed or Native AOT app does: without reflection-based JSON.
 // A failed check throws, so the exit code is not 0.
@@ -50,7 +52,21 @@ await using (var client = new AmqpClient(url, new ClientOptions { Codecs = codec
     Expect(order, typed.Parse<Order>());
 }
 
-Console.WriteLine("OK: strings and source-generated JSON work without reflection");
+HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(new());
+builder.Configuration["ConnectionStrings:Amqp"] = url;
+builder.Services.AddAmqpClient();
+using (IHost host = builder.Build())
+{
+    await host.StartAsync(ct);
+    var client = host.Services.GetRequiredService<AmqpClient>();
+    Expect(true, client.IsConnected);
+
+    Message hosted = await RoundTripAsync(client, "hosted", null, ct);
+    Expect("hosted", hosted.Parse<string>());
+    await host.StopAsync(ct);
+}
+
+Console.WriteLine("OK: strings, source-generated JSON and AddAmqpClient work without reflection");
 
 static async Task<Message> RoundTripAsync<T>(
     AmqpClient client,

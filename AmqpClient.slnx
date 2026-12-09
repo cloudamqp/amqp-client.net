@@ -4,6 +4,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/AmqpClient/AmqpClient.csproj" />
+    <Project Path="src/AmqpClient.Hosting/AmqpClient.Hosting.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AmqpClient.AotCheck/AmqpClient.AotCheck.csproj" />

@@ -167,6 +167,58 @@ LavinMQ can track the offset itself: a subscription with a `ConsumerTag` and no 
 
 To read only some messages, publish them with an `x-stream-filter-value` header and give the consumer an `x-stream-filter` argument. RabbitMQ can also deliver messages that do not match, so check the header in the handler there.
 
+## Dependency injection and hosting
+
+The package `CloudAMQP.AmqpClient.Hosting` registers the client in an `IServiceCollection` and runs it in the .NET generic host, for worker services and ASP.NET Core apps.
+
+```sh
+dotnet add package CloudAMQP.AmqpClient.Hosting
+```
+
+```csharp
+using CloudAMQP.Amqp;
+
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddAmqpClient(); // the URL in ConnectionStrings:Amqp
+builder.Services.AddHostedService<OrderWorker>();
+builder.Build().Run();
+
+class OrderWorker(AmqpClient client) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        AmqpQueue queue = await client.QueueAsync("orders", cancellationToken: stoppingToken);
+        await queue.SubscribeAsync(async msg =>
+        {
+            Order? order = msg.Parse<Order>();
+            await ShipAsync(order);
+        }, cancellationToken: stoppingToken);
+    }
+}
+```
+
+`appsettings.json`, or the environment variable `ConnectionStrings__Amqp`:
+
+```json
+{
+  "ConnectionStrings": {
+    "Amqp": "amqps://user:password@broker.example.com/vhost"
+  }
+}
+```
+
+`AddAmqpClient` registers 1 `AmqpClient` as a singleton, and a hosted service that starts and stops it. A second call throws `InvalidOperationException`. `AddAmqpClient("Orders")` reads `ConnectionStrings:Orders` instead. If the connection string is missing, the host start fails with `InvalidOperationException`. To give the URL in code, pass a `ConnectionOptions`, for example `AddAmqpClient(ConnectionOptions.Parse(url))`. Both take a `ClientOptions` as the second argument. The client logs to the host's `ILoggerFactory`, in the category `CloudAMQP.Amqp.AmqpClient`, unless `ClientOptions.Logger` is set. To create the client yourself, for example with options from other services, pass a factory: `AddAmqpClient(sp => new AmqpClient(...))`. The factory then sets the logger itself.
+
+The host start waits until the client is connected, like `StartAsync`. If the first connect fails, the host start fails. When the host stops, the client stops like `DisposeAsync` (see "Stop"): it waits for the running handlers, up to `ClientOptions.StopTimeout`, and then closes the connection. The broker then returns the unacked messages to the queue. The host waits for this up to its `HostOptions.ShutdownTimeout` (default 30 seconds). Keep `StopTimeout` (default 30 seconds) not longer than that time. Otherwise the host goes on with its stop while handlers still run, and the dispose of the host waits for the rest of the client's stop.
+
+The host starts the hosted services in the order that they are registered, and stops them in the reverse order. Call `AddAmqpClient` before you add services that use the client. Then the client is connected when they start, and it stops after they have stopped.
+
+`AmqpClientHealthCheck` reports `Healthy` while the client is connected and `Degraded` while it connects or reconnects. When the client is not started, is stopped or gave up after `MaxRetries`, it reports the failure status of the registration (`Unhealthy` by default):
+
+```csharp
+builder.Services.AddHealthChecks().AddCheck<AmqpClientHealthCheck>("amqp");
+```
+
 ## Encryption
 
 The client can encrypt message bodies, so that the broker keeps only ciphertext on disk. It uses AES-256-GCM:
