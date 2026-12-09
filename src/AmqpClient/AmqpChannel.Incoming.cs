@@ -476,7 +476,7 @@ public sealed partial class AmqpChannel
             consumer.Complete(ClosedError(reason));
         _consumers.Clear();
         foreach (AmqpConsumer consumer in _endedWithBuffer.Keys)
-            consumer.Complete();
+            consumer.Complete(ClosedError(reason));
         _endedWithBuffer.Clear();
         Action<AmqpChannel, Exception>? handler = Closed;
         if (handler is not null)
