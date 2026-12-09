@@ -136,6 +136,8 @@ By default, the client tries until the broker accepts the subscription, or until
 
 After `MaxRetries` failed attempts to connect, the client stops. Operations fail with `ConnectionClosedException`. `Subscription.Completion` fails with the same exception, and a `ConsumeAsync` loop throws it. Then the client calls `OnFailed`.
 
+A TLS handshake that fails, for example because the broker's certificate has expired, names another host or is not trusted, fails with `TlsAuthenticationException`. Its message gives the reason: the policy errors, or that `ConnectionOptions.CertificateValidation` refused the certificate, and the subject and expiry of the certificate. `StartAsync` and `AmqpConnection.ConnectAsync` throw it. In a reconnect, the client retries it like a network failure, because such a problem is usually fixed on the broker, and the client then reconnects by itself. It logs the first of such failures in a row as an error with the reason, and the next ones as warnings. To stop and alert instead, set `MaxRetries` and `OnFailed`.
+
 If the broker closes only the channel of a subscription (for example on a consumer timeout), the client starts the subscription again on a new channel after about `ClientOptions.ReconnectDelay`. If the broker refuses that (for example because the queue is gone), the client tries again in the same way, but it does not declare the queue again. Here too, it tries until the subscription or the client stops, unless `MaxRetries` is set. With `MaxRetries`, the subscription stops after that many refused attempts, and `Subscription.Completion` fails with the error.
 
 An operation that is in progress when the connection goes down fails with `ConnectionClosedException`. The client does not send it again.

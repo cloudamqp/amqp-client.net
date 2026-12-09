@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net.Security;
-using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Xunit;
 
@@ -42,7 +41,7 @@ public class TlsTests : LowLevelTest
     [Fact(Skip = NoTls, SkipUnless = nameof(Configured))]
     public async Task An_untrusted_certificate_is_rejected_by_default()
     {
-        await Assert.ThrowsAsync<AuthenticationException>(() => ConnectAsync(Tls));
+        await Assert.ThrowsAsync<TlsAuthenticationException>(() => ConnectAsync(Tls));
     }
 
     [Fact(Skip = NoTls, SkipUnless = nameof(Configured))]
@@ -50,7 +49,7 @@ public class TlsTests : LowLevelTest
     {
         await ConnectAsync(TrustingTheCa());
 
-        await Assert.ThrowsAsync<AuthenticationException>(() =>
+        await Assert.ThrowsAsync<TlsAuthenticationException>(() =>
             ConnectAsync(TrustingTheCa() with { Host = "127.0.0.1" })
         );
     }
@@ -87,7 +86,7 @@ public class TlsTests : LowLevelTest
     {
         int calls = 0;
 
-        await Assert.ThrowsAsync<AuthenticationException>(() =>
+        await Assert.ThrowsAsync<TlsAuthenticationException>(() =>
             ConnectAsync(
                 Tls with
                 {

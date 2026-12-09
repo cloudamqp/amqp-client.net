@@ -4,8 +4,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipelines;
+using System.Linq;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -132,12 +135,18 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// Connects to the broker at <paramref name="uri"/>, for example
     /// <c>amqp://guest:guest@localhost/</c>.
     /// </summary>
+    /// <exception cref="TlsAuthenticationException">
+    /// The TLS handshake failed, for example because the broker's certificate is not valid.
+    /// </exception>
     public static Task<AmqpConnection> ConnectAsync(
         string uri,
         CancellationToken cancellationToken = default
     ) => ConnectAsync(ConnectionOptions.Parse(uri), cancellationToken);
 
     /// <summary>Connects to the broker with <paramref name="options"/>.</summary>
+    /// <exception cref="TlsAuthenticationException">
+    /// The TLS handshake failed, for example because the broker's certificate is not valid.
+    /// </exception>
     public static async Task<AmqpConnection> ConnectAsync(
         ConnectionOptions options,
         CancellationToken cancellationToken = default
@@ -218,13 +227,39 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     )
     {
         var ssl = new SslStream(stream, leaveInnerStreamOpen: false);
+        RemoteCertificateValidationCallback? validate = options.CertificateValidation;
+        string? refused = null;
 #pragma warning disable CA5359 // Skipping verification is opt-in: VerifyPeer = false
         var auth = new SslClientAuthenticationOptions
         {
             TargetHost = options.Host,
             ClientCertificates = options.ClientCertificates,
-            RemoteCertificateValidationCallback = options.CertificateValidation
-                ?? (options.VerifyPeer ? null : static (_, _, _, _) => true),
+            RemoteCertificateValidationCallback =
+                validate is null && !options.VerifyPeer
+                    ? static (_, _, _, _) => true
+                    : (sender, certificate, chain, errors) =>
+                    {
+                        bool accepted = validate?.Invoke(sender, certificate, chain, errors)
+                            ?? errors == SslPolicyErrors.None;
+                        if (!accepted)
+                            refused =
+                                (
+                                    validate is null
+                                        ? $"{errors}"
+                                        : $"refused by CertificateValidation, policy errors {errors}"
+                                )
+                                + (
+                                    chain is { ChainStatus: { Length: > 0 } status }
+                                        ? $" ({string.Join(", ", status.Select(s => s.Status))})"
+                                        : ""
+                                )
+                                + (
+                                    certificate is X509Certificate2 cert
+                                        ? $"; certificate {cert.Subject}, expires {cert.NotAfter.ToUniversalTime():u}"
+                                        : ""
+                                );
+                        return accepted;
+                    },
         };
 #pragma warning restore CA5359
         try
@@ -235,6 +270,13 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         {
             throw new ConnectionClosedException(
                 $"Connection to {options.Host} closed during the TLS handshake: {e.Message}",
+                e
+            );
+        }
+        catch (AuthenticationException e)
+        {
+            throw new TlsAuthenticationException(
+                $"TLS handshake with {options.Host} failed: {refused ?? e.Message}",
                 e
             );
         }

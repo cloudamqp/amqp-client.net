@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CloudAMQP.Amqp.Tests.Support;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -837,13 +838,75 @@ public class LifecycleTests
         await using var client = new AmqpClient(connection, options);
 
         if (setup == "verification on")
-            await Assert.ThrowsAsync<System.Security.Authentication.AuthenticationException>(() =>
-                client.StartAsync(Wait.Ct)
-            );
+            await Assert.ThrowsAsync<TlsAuthenticationException>(() => client.StartAsync(Wait.Ct));
         else
             await client.StartAsync(Wait.Ct);
 
         Assert.Equal(0, Volatile.Read(ref warnings));
+    }
+
+    [Fact]
+    public async Task A_certificate_refused_in_a_reconnect_is_logged_as_an_error_once_and_retried()
+    {
+        bool accept = true;
+        int connects = 0;
+        var logger = new EventLogger("TlsAuthenticationFailed");
+        await using var proxy = new TcpProxy(tls: true);
+        ConnectionOptions connection = ConnectionOptions.Parse(proxy.Uri()) with
+        {
+            CertificateValidation = (_, _, _, _) => Volatile.Read(ref accept),
+        };
+        await using var client = new AmqpClient(
+            connection,
+            Clients.Fast(
+                new ClientOptions
+                {
+                    Logger = logger,
+                    OnConnected = _ =>
+                    {
+                        Interlocked.Increment(ref connects);
+                        return Task.CompletedTask;
+                    },
+                }
+            )
+        );
+        await client.StartAsync(Wait.Ct);
+
+        Volatile.Write(ref accept, false);
+        proxy.Cut();
+        await Wait.UntilAsync(() => !logger.Entries.IsEmpty, "the error");
+        int accepted = proxy.Accepted;
+        await Wait.UntilAsync(() => proxy.Accepted >= accepted + 2, "more attempts");
+
+        (LogLevel level, string message) = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Error, level);
+        Assert.Contains("refused by CertificateValidation", message);
+        Assert.Contains("certificate CN=not-the-broker, expires ", message);
+
+        Volatile.Write(ref accept, true);
+        await Wait.UntilAsync(() => Volatile.Read(ref connects) == 2, "a reconnect");
+    }
+
+    private sealed class EventLogger(string eventName) : ILogger
+    {
+        public ConcurrentQueue<(LogLevel Level, string Message)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            if (eventId.Name == eventName)
+                Entries.Enqueue((logLevel, formatter(state, exception)));
+        }
     }
 
     private sealed class StateLogger : ILogger
