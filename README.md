@@ -146,6 +146,27 @@ An operation that starts while the client is disconnected waits until the client
 
 The `OnConnected` callback runs after every connect. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
 
+### Stream queues
+
+A stream keeps its messages, and each consumer reads from its own offset. Stream consumers must ack and have a prefetch, as `SubscribeAsync` and `ConsumeAsync` do by default (do not set `NoAck`).
+
+```csharp
+AmqpQueue events = await client.QueueAsync("events", new QueueOptions
+{
+    Arguments = new Dictionary<string, object?> { ["x-queue-type"] = "stream" },
+});
+await events.SubscribeAsync(HandleAsync, new SubscribeOptions
+{
+    Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = "first" },
+});
+```
+
+`x-stream-offset` sets where the consumer starts: `first`, `last`, `next`, an offset number or a timestamp. The broker adds an `x-stream-offset` header with the offset to each message. After a reconnect, the client starts the subscription at the first message that it has not settled (acked, nacked or rejected, with or without requeue), not at the original `x-stream-offset`. So `first` does not read the stream again, and `next` does not skip the messages published while the client was disconnected. A message whose handler did not finish is delivered again. Before the subscription has read a message, it starts with the original `x-stream-offset`. A `ConsumeAsync` loop and a subscription without `x-stream-offset` and `ConsumerTag` do the same. The client keeps the offset in memory, so after a restart of the app the subscription starts at the original `x-stream-offset`.
+
+LavinMQ can track the offset itself: a subscription with a `ConsumerTag` and no `x-stream-offset` starts where the last consumer with that tag stopped, also after a restart of the app. But an ack stores the offset of the last message that the broker delivered to the consumer, not of the acked message. With a prefetch above 1, a reconnect then skips messages that were delivered but not handled. So set `Prefetch = 1` for such a subscription. With a higher prefetch, the client logs a warning at the first message. RabbitMQ does not track offsets by consumer tag over AMQP 0-9-1, so give `x-stream-offset` there.
+
+To read only some messages, publish them with an `x-stream-filter-value` header and give the consumer an `x-stream-filter` argument. RabbitMQ can also deliver messages that do not match, so check the header in the handler there.
+
 ## Encryption
 
 The client can encrypt message bodies, so that the broker keeps only ciphertext on disk. It uses AES-256-GCM:

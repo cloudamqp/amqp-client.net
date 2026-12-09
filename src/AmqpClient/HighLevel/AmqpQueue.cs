@@ -93,7 +93,8 @@ public sealed class AmqpQueue
     /// closed. A message that can't be decoded is not yielded: it is rejected without requeue if
     /// it can never be decoded, and otherwise requeued after a wait, as a subscription does (see
     /// <see cref="IMessageTransform.DecodeAsync"/>). <see cref="Message.Parse{T}"/> runs in your
-    /// loop: settle the message when it throws.
+    /// loop: settle the message when it throws. On a stream, after a reconnect, it continues at
+    /// the first message that you have not settled.
     /// </summary>
     public async IAsyncEnumerable<Message> ConsumeAsync(
         ushort prefetch = 20,

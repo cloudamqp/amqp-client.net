@@ -80,6 +80,9 @@ public sealed class Message
 
     internal MessageCodecs? Codecs { get; set; }
 
+    /// <summary>Runs at the first ack, nack or reject, also when the channel is closed.</summary>
+    internal Action? Settling;
+
     /// <summary>The body decoded as UTF-8.</summary>
     public string BodyString => Encoding.UTF8.GetString(Body.Span);
 
@@ -134,6 +137,7 @@ public sealed class Message
     {
         if (NoAck || IsSettled)
             return ValueTask.CompletedTask;
+        Interlocked.Exchange(ref Settling, null)?.Invoke();
         Channel.ThrowIfClosed();
         return Channel.Connection.WriteAsync(
             (message: this, method, bits),

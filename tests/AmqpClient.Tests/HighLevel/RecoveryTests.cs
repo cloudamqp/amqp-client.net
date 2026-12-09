@@ -425,6 +425,186 @@ public class RecoveryTests
         Assert.Equal("restored", await Wait.For(receiver.Task));
     }
 
+    private static Task<AmqpQueue> StreamAsync(AmqpClient client, Names names) =>
+        client.QueueAsync(
+            names.Queue("stream"),
+            new QueueOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-queue-type"] = "stream" },
+            },
+            Wait.Ct
+        );
+
+    [Fact]
+    public async Task A_stream_subscription_from_first_does_not_read_the_stream_again_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await StreamAsync(client, names);
+        await direct.PublishAsync("before", "", queue.Name, cancellationToken: Wait.Ct);
+        var received = new ConcurrentQueue<string>();
+        int acked = 0;
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                received.Enqueue(m.BodyString);
+                await m.AckAsync(Wait.Ct);
+                Interlocked.Increment(ref acked);
+            },
+            new SubscribeOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = "first" },
+            },
+            Wait.Ct
+        );
+        await Wait.UntilAsync(() => Volatile.Read(ref acked) == 1, "the ack");
+
+        proxy.Cut();
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await direct.PublishAsync("after", "", queue.Name, cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(() => received.Contains("after"), "the message after the reconnect");
+        Assert.Equal(["before", "after"], received.ToArray());
+    }
+
+    [Fact]
+    public async Task A_stream_subscription_from_next_gets_the_messages_published_while_disconnected()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await StreamAsync(client, names);
+        var received = new ConcurrentQueue<string>();
+        int acked = 0;
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                received.Enqueue(m.BodyString);
+                await m.AckAsync(Wait.Ct);
+                Interlocked.Increment(ref acked);
+            },
+            new SubscribeOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = "next" },
+            },
+            Wait.Ct
+        );
+        await direct.PublishAsync("before", "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => Volatile.Read(ref acked) == 1, "the ack");
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await direct.PublishAsync("during", "", queue.Name, cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await direct.PublishAsync("after", "", queue.Name, cancellationToken: Wait.Ct);
+
+        await Wait.UntilAsync(() => received.Contains("after"), "the message after the reconnect");
+        Assert.Equal(["before", "during", "after"], received.ToArray());
+    }
+
+    [Fact]
+    public async Task A_stream_subscription_resumes_at_a_message_whose_handler_still_runs()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await StreamAsync(client, names);
+        var started = Wait.Signal();
+        var release = Wait.Signal();
+        int firstRuns = 0;
+        int secondAcked = 0;
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                if (m.BodyString == "first")
+                {
+                    if (Interlocked.Increment(ref firstRuns) == 1)
+                    {
+                        started.TrySetResult();
+                        await release.Task;
+                    }
+                    return;
+                }
+                await m.AckAsync(Wait.Ct);
+                Interlocked.Increment(ref secondAcked);
+            },
+            new SubscribeOptions
+            {
+                Workers = 2,
+                Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = "next" },
+            },
+            Wait.Ct
+        );
+        await direct.PublishAsync("first", "", queue.Name, cancellationToken: Wait.Ct);
+        await direct.PublishAsync("second", "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.For(started.Task);
+        await Wait.UntilAsync(() => Volatile.Read(ref secondAcked) == 1, "the second ack");
+
+        try
+        {
+            proxy.Cut();
+            await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+            await Wait.UntilAsync(
+                () => Volatile.Read(ref firstRuns) == 2,
+                "the unfinished message again"
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task ConsumeAsync_on_a_stream_resumes_after_its_last_acked_message()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await StreamAsync(client, names);
+        var received = new ConcurrentQueue<string>();
+        int acked = 0;
+        async Task ConsumeAsync()
+        {
+            await foreach (Message m in queue.ConsumeAsync(cancellationToken: Wait.Ct))
+            {
+                received.Enqueue(m.BodyString);
+                await m.AckAsync(Wait.Ct);
+                Interlocked.Increment(ref acked);
+                if (m.BodyString == "after")
+                    break;
+            }
+        }
+        Task consuming = ConsumeAsync();
+        await Wait.UntilAsync(
+            () => client.Topology.Subscriptions() is [{ ConsumerTag: not null }],
+            "the consumer"
+        );
+        await direct.PublishAsync("before", "", queue.Name, cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => Volatile.Read(ref acked) == 1, "the ack");
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await direct.PublishAsync("during", "", queue.Name, cancellationToken: Wait.Ct);
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await direct.PublishAsync("after", "", queue.Name, cancellationToken: Wait.Ct);
+
+        await Wait.For(consuming);
+        Assert.Equal(["before", "during", "after"], received.ToArray());
+    }
+
     [Fact]
     public async Task A_server_named_queue_gets_a_new_name_and_stays_bound_and_consumed()
     {

@@ -30,6 +30,13 @@ public sealed class Subscription : IAsyncDisposable
     private int _stopped;
     private int _decodeFailures;
 
+    // Stream offsets of the messages read and not settled, and the offset after the highest
+    // settled one
+    private readonly Dictionary<Message, long> _unsettled = [];
+    private long? _settledNext;
+    private readonly bool _resumeAtOffset;
+    private int _prefetchWarning;
+
     internal Subscription(
         AmqpClient client,
         AmqpQueue queue,
@@ -42,6 +49,15 @@ public sealed class Subscription : IAsyncDisposable
         Queue = queue;
         _handler = handler;
         _options = options with { Arguments = FieldTable.Copy(options.Arguments) };
+        _resumeAtOffset =
+            _options.Arguments?.ContainsKey("x-stream-offset") == true
+            || _options.ConsumerTag.Length == 0;
+        bool autoTracking =
+            !_resumeAtOffset
+            || _options.Arguments?.GetValueOrDefault("x-stream-automatic-offset-tracking")
+                is true
+                    or "true";
+        _prefetchWarning = autoTracking && _options.Prefetch > 1 ? 1 : 0;
     }
 
     /// <summary>The queue consumed from.</summary>
@@ -85,7 +101,9 @@ public sealed class Subscription : IAsyncDisposable
 
     /// <summary>
     /// Starts consuming on <paramref name="connection"/>, on a new channel. With
-    /// <paramref name="declare"/> it first declares the queue and its bindings again there.
+    /// <paramref name="declare"/> it first declares the queue and its bindings again there. On a
+    /// stream, unless the broker tracks the offset, it starts at the lowest offset read and not
+    /// settled, or after the highest settled one, whichever is lower.
     /// </summary>
     internal async Task ResumeAsync(
         AmqpConnection connection,
@@ -93,6 +111,20 @@ public sealed class Subscription : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        IReadOnlyDictionary<string, object?>? arguments = _options.Arguments;
+        lock (_unsettled)
+        {
+            long? offset = _settledNext;
+            foreach (long unsettled in _unsettled.Values)
+                offset = Math.Min(offset ?? unsettled, unsettled);
+            if (offset is not null)
+                arguments = new Dictionary<string, object?>(
+                    arguments ?? new Dictionary<string, object?>()
+                )
+                {
+                    ["x-stream-offset"] = offset,
+                };
+        }
         AmqpChannel channel = await connection
             .OpenChannelAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -111,7 +143,7 @@ public sealed class Subscription : IAsyncDisposable
                     _options.NoAck,
                     _options.Exclusive,
                     _options.ConsumerTag,
-                    _options.Arguments,
+                    arguments,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -241,7 +273,10 @@ public sealed class Subscription : IAsyncDisposable
                 {
                     // After a stop, leave the rest unacked so closing the channel requeues them
                     while (!IsStopped && consumer.Reader.TryRead(out Message? message))
+                    {
+                        Track(message);
                         await HandleAsync(message, consumer).ConfigureAwait(false);
+                    }
                     if (IsStopped)
                         return;
                 }
@@ -267,6 +302,34 @@ public sealed class Subscription : IAsyncDisposable
         Log.SubscriptionCancelled(_client.Logger, Queue.Name, error.Message);
         Stop(error);
         return true;
+    }
+
+    /// <summary>
+    /// Keeps the stream offset of <paramref name="message"/>, from the <c>x-stream-offset</c>
+    /// header that a stream adds, until the message is settled. A settle counts with or without
+    /// requeue. Warns once when the broker tracks the offset with a prefetch above 1.
+    /// </summary>
+    private void Track(Message message)
+    {
+        if (
+            message.Properties.Headers?.TryGetValue("x-stream-offset", out object? header) != true
+            || header is not long offset
+        )
+            return;
+        if (Interlocked.Exchange(ref _prefetchWarning, 0) == 1)
+            Log.StreamOffsetTrackingPrefetch(_client.Logger, Queue.Name, _options.Prefetch);
+        if (!_resumeAtOffset)
+            return;
+        lock (_unsettled)
+            _unsettled[message] = offset;
+        message.Settling = () =>
+        {
+            lock (_unsettled)
+            {
+                _unsettled.Remove(message);
+                _settledNext = Math.Max(_settledNext ?? 0, offset + 1);
+            }
+        };
     }
 
     private async Task HandleAsync(Message message, AmqpConsumer consumer)
@@ -408,6 +471,7 @@ public sealed class Subscription : IAsyncDisposable
                         break;
                     if (!consumer.Reader.TryRead(out message))
                         continue;
+                    Track(message);
                     await _client
                         .Codecs.DecodeAsync(
                             message,

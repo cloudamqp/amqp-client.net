@@ -113,4 +113,15 @@ internal static partial class Log
 
     [LoggerMessage(20, LogLevel.Error, "AMQP reconnect attempt {Attempt} failed: {Reason}")]
     public static partial void TlsAuthenticationFailed(ILogger logger, int attempt, string reason);
+
+    [LoggerMessage(
+        21,
+        LogLevel.Warning,
+        "Subscription on stream {Queue} leaves the offset to the broker's automatic offset tracking with a prefetch of {Prefetch}. An ack stores the offset of the last message delivered, so after a reconnect it can skip messages that were delivered but not handled. Use a prefetch of 1, or give x-stream-offset without x-stream-automatic-offset-tracking to let the client track the offset."
+    )]
+    public static partial void StreamOffsetTrackingPrefetch(
+        ILogger logger,
+        string queue,
+        ushort prefetch
+    );
 }
