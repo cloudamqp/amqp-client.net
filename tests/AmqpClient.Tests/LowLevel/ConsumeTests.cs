@@ -463,7 +463,11 @@ public class ConsumeTests : LowLevelTest
         await PublishConfirmedAsync(ch, "", queue, new byte[1000]);
         await PublishConfirmedAsync(ch, "", queue, new byte[1001]);
 
-        AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        AmqpConsumer consumer = await ch.BasicConsumeAsync(
+            queue,
+            noAck: true,
+            cancellationToken: Ct
+        );
 
         Assert.Equal(1000, (await consumer.Reader.ReadAsync(Ct)).Body.Length);
         var e = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
