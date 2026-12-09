@@ -352,10 +352,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// 75 to 125 % of the doubled delay. Capped, 60 to 100 % of
-    /// <see cref="ClientOptions.MaxReconnectDelay"/>.
-    /// </summary>
-    /// <summary>
     /// The wait before a subscription requeues a message whose decode failed for a transient
     /// reason, after the first failure in a row. It doubles with each further failure. Tests
     /// shorten it.
@@ -365,6 +361,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// <summary>The longest wait of <see cref="DecodeRetryDelay"/>.</summary>
     internal TimeSpan MaxDecodeRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// 75 to 125 % of the doubled delay. Capped, 60 to 100 % of
+    /// <see cref="ClientOptions.MaxReconnectDelay"/>.
+    /// </summary>
     internal TimeSpan Backoff(long failures)
     {
         double longest = Math.Min(

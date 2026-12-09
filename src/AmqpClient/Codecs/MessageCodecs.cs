@@ -58,8 +58,9 @@ public interface IMessageTransform
     /// example a corrupt or tampered one: the client rejects it without requeue.
     /// <see cref="CryptographicException"/> and <see cref="InvalidDataException"/> count the same.
     /// Any other exception counts as a transient failure, for example when a key service does not
-    /// answer or sends an error page that does not parse. A subscription and
-    /// <see cref="AmqpQueue.ConsumeAsync"/> then wait and requeue the message, for as long as the
+    /// answer or sends an error page that does not parse. A subscription,
+    /// <see cref="AmqpClient.RpcServerAsync"/> and <see cref="AmqpQueue.ConsumeAsync"/> then wait
+    /// and requeue the message, for as long as the
     /// failure lasts, also when <see cref="SubscribeOptions.RequeueOnReject"/> is false. The wait
     /// is 1 second after the first failure in a row and doubles up to 30 seconds; a successful
     /// decode resets it. <see cref="AmqpClient.GetAsync"/> puts the message back, unless it is
