@@ -20,6 +20,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     private readonly ConcurrentDictionary<string, AmqpConsumer> _consumers = new(
         StringComparer.Ordinal
     );
+    private readonly ConcurrentDictionary<AmqpConsumer, byte> _endedWithBuffer = new();
     private readonly TaskCompletionSource _closeOk = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
