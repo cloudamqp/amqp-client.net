@@ -462,12 +462,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
     )
     {
         Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
-        if (
-            confirm
-            && get(session)?.CloseReason is ChannelClosedException { ReplyCode: 406 } closed
-            && closed.ReplyText.Contains("low on disk space", StringComparison.Ordinal)
-        )
-            await Task.Delay(_options.ReconnectDelay, cancellationToken).ConfigureAwait(false);
+        if (confirm)
+            await LowDiskDelayAsync(get(session), cancellationToken).ConfigureAwait(false);
         await _channelLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -485,6 +481,23 @@ public sealed partial class AmqpClient : IAsyncDisposable
         {
             _channelLock.Release();
         }
+    }
+
+    /// <summary>
+    /// If LavinMQ closed <paramref name="channel"/> because it is low on disk space, waits until
+    /// <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
+    /// </summary>
+    private Task LowDiskDelayAsync(AmqpChannel? channel, CancellationToken cancellationToken)
+    {
+        if (
+            channel?.CloseReason is not ChannelClosedException { ReplyCode: 406 } closed
+            || !closed.ReplyText.Contains("low on disk space", StringComparison.Ordinal)
+        )
+            return Task.CompletedTask;
+        TimeSpan left =
+            _options.ReconnectDelay
+            - TimeSpan.FromMilliseconds(Environment.TickCount64 - channel.BrokerCloseTicks);
+        return left > TimeSpan.Zero ? Task.Delay(left, cancellationToken) : Task.CompletedTask;
     }
 
     internal ILogger Logger => _logger;

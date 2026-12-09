@@ -111,8 +111,8 @@ public sealed partial class AmqpClient
     /// While the broker blocks the connection (<see cref="AmqpConnection.IsBlocked"/>), the call
     /// waits before it sends the message, until the broker unblocks the connection, the
     /// connection closes or <paramref name="cancellationToken"/> is cancelled. When LavinMQ is low
-    /// on disk space, it refuses each publish and closes the channel. Then the next call waits
-    /// <see cref="ClientOptions.ReconnectDelay"/> before it opens a new channel.
+    /// on disk space, it refuses each publish and closes the channel. Then the next call opens a
+    /// new channel only when <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
     /// </para>
     /// </remarks>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>

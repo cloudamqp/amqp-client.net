@@ -590,24 +590,12 @@ public class PublishTests
 
         Task refused = client.PublishAsync("refused", "amq.direct", "", null, Wait.Ct);
         await ReadPublishAsync(broker);
-        // What LavinMQ sends for every publish while it is low on disk space
-        await broker.SendAsync(
-            channel,
-            Method.ChannelClose,
-            [
-                .. FakeBroker.U16(406),
-                .. FakeBroker.ShortString("PRECONDITION_FAILED - Server low on disk space"),
-                .. FakeBroker.U16(60),
-                .. FakeBroker.U16(40),
-            ],
-            Wait.Ct
-        );
-        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Wait.Ct)).Method);
+        var clock = Stopwatch.StartNew();
+        await RefuseAsync(broker, channel, LowDiskSpace);
         var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(refused));
         Assert.Equal(406, error.ReplyCode);
         Assert.Contains("low on disk space", error.Message, StringComparison.Ordinal);
 
-        var clock = Stopwatch.StartNew();
         Task next = client.PublishAsync("next", "amq.direct", "", null, Wait.Ct);
         FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
         Assert.Equal(Method.ChannelOpen, open.Method);
@@ -622,6 +610,180 @@ public class PublishTests
         await broker.SendAsync(open.Channel, Method.BasicAck, [.. FakeBroker.U64(1), 0], Wait.Ct);
         await Wait.For(next);
         broker.Drop();
+    }
+
+    [Fact]
+    public async Task A_publish_long_after_a_refusal_for_low_disk_space_does_not_wait_a_full_delay()
+    {
+        TimeSpan delay = TimeSpan.FromSeconds(1);
+        await using var broker = new FakeBroker();
+        await using var client = await StartOnAsync(
+            broker,
+            new ClientOptions { ReconnectDelay = delay }
+        );
+        ushort channel = await OpenPublishChannelAsync(broker, client);
+        Task refused = client.PublishAsync("refused", "amq.direct", "", null, Wait.Ct);
+        await ReadPublishAsync(broker);
+        await RefuseAsync(broker, channel, LowDiskSpace);
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(refused));
+
+        await Task.Delay(delay, Wait.Ct);
+        var clock = Stopwatch.StartNew();
+        await OpenPublishChannelAsync(broker, client);
+
+        Assert.True(
+            clock.ElapsedMilliseconds < 500,
+            $"Opened after {clock.ElapsedMilliseconds} ms"
+        );
+        broker.Drop();
+    }
+
+    [Fact]
+    public async Task A_refusal_with_another_reply_text_does_not_delay_the_next_publish_channel()
+    {
+        await using var broker = new FakeBroker();
+        await using var client = await StartOnAsync(
+            broker,
+            new ClientOptions { ReconnectDelay = TimeSpan.FromSeconds(2) }
+        );
+        ushort channel = await OpenPublishChannelAsync(broker, client);
+        Task refused = client.PublishAsync("refused", "amq.direct", "", null, Wait.Ct);
+        await ReadPublishAsync(broker);
+        await RefuseAsync(broker, channel, "PRECONDITION_FAILED - Expiration not a number");
+        await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(refused));
+
+        var clock = Stopwatch.StartNew();
+        await OpenPublishChannelAsync(broker, client);
+
+        Assert.True(
+            clock.ElapsedMilliseconds < 1000,
+            $"Opened after {clock.ElapsedMilliseconds} ms"
+        );
+        broker.Drop();
+    }
+
+    [Fact]
+    public async Task A_refusal_for_low_disk_space_delays_the_next_PublishAndForgetAsync()
+    {
+        await using var broker = new FakeBroker();
+        await using var client = await StartOnAsync(
+            broker,
+            new ClientOptions { ReconnectDelay = TimeSpan.FromMilliseconds(500) }
+        );
+        ushort channel = await OpenPublishChannelAsync(broker, client);
+        await client.PublishAndForgetAsync("refused", "amq.direct", "", null, Wait.Ct);
+        await ReadPublishAsync(broker);
+        var clock = Stopwatch.StartNew();
+        await RefuseAsync(broker, channel, LowDiskSpace);
+
+        Task next = client.PublishAndForgetAsync("next", "amq.direct", "", null, Wait.Ct);
+        FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
+        Assert.Equal(Method.ChannelOpen, open.Method);
+        Assert.True(
+            clock.ElapsedMilliseconds >= 450,
+            $"Opened after {clock.ElapsedMilliseconds} ms"
+        );
+        await broker.SendAsync(open.Channel, Method.ChannelOpenOk, FakeBroker.U32(0), Wait.Ct);
+        Assert.Equal(Method.ConfirmSelect, (await broker.ReadAsync(Wait.Ct)).Method);
+        await broker.SendAsync(open.Channel, Method.ConfirmSelectOk, [], Wait.Ct);
+        Assert.Equal((open.Channel, "next"), await ReadPublishAsync(broker));
+        await Wait.For(next);
+        broker.Drop();
+    }
+
+    [Fact]
+    public async Task A_refusal_for_low_disk_space_delays_the_next_rpc_channel()
+    {
+        await using var broker = new FakeBroker();
+        await using var client = await StartOnAsync(
+            broker,
+            new ClientOptions { ReconnectDelay = TimeSpan.FromMilliseconds(500) }
+        );
+        Task<Message> refused = client.RpcCallAsync(
+            "rpc",
+            "refused",
+            Wait.Timeout,
+            cancellationToken: Wait.Ct
+        );
+        ushort channel = await OpenRpcChannelAsync(broker);
+        Assert.Equal((channel, "refused"), await ReadPublishAsync(broker));
+        var clock = Stopwatch.StartNew();
+        await RefuseAsync(broker, channel, LowDiskSpace);
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(refused));
+        Assert.Equal(406, error.ReplyCode);
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
+        Task<Message> next = client.RpcCallAsync(
+            "rpc",
+            "next",
+            Wait.Timeout,
+            cancellationToken: cancel.Token
+        );
+        Assert.Equal(Method.ChannelOpen, (await broker.ReadAsync(Wait.Ct)).Method);
+        Assert.True(
+            clock.ElapsedMilliseconds >= 450,
+            $"Opened after {clock.ElapsedMilliseconds} ms"
+        );
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wait.For(next));
+        broker.Drop();
+    }
+
+    [Fact]
+    public async Task An_rpc_call_that_times_out_while_the_broker_blocks_the_connection_sends_nothing()
+    {
+        await using var broker = new FakeBroker();
+        await using var client = await StartOnAsync(broker);
+        await BlockAsync(broker, client);
+
+        Task<Message> call = client.RpcCallAsync(
+            "rpc",
+            "blocked",
+            TimeSpan.FromMilliseconds(200),
+            cancellationToken: Wait.Ct
+        );
+        await OpenRpcChannelAsync(broker);
+
+        await Assert.ThrowsAsync<TimeoutException>(() => Wait.For(call));
+        await broker.SendAsync(0, Method.ConnectionUnblocked, [], Wait.Ct);
+        // A frame sent after the call shows that its request was not sent
+        Task<AmqpChannel> other = client.Connection!.OpenChannelAsync(Wait.Ct);
+        FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
+        Assert.Equal(Method.ChannelOpen, open.Method);
+        await broker.SendAsync(open.Channel, Method.ChannelOpenOk, FakeBroker.U32(0), Wait.Ct);
+        await Wait.For(other);
+        broker.Drop();
+    }
+
+    /// <summary>What LavinMQ closes the channel with for each publish while low on disk space.</summary>
+    private const string LowDiskSpace = "PRECONDITION_FAILED - Server low on disk space";
+
+    /// <summary>Closes the channel with 406 as a refused publish does.</summary>
+    private static async Task RefuseAsync(FakeBroker broker, ushort channel, string text)
+    {
+        await broker.SendAsync(
+            channel,
+            Method.ChannelClose,
+            [
+                .. FakeBroker.U16(406),
+                .. FakeBroker.ShortString(text),
+                .. FakeBroker.U16(60),
+                .. FakeBroker.U16(40),
+            ],
+            Wait.Ct
+        );
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Wait.Ct)).Method);
+    }
+
+    /// <summary>Answers the channel.open and the reply consumer of the RPC channel.</summary>
+    private static async Task<ushort> OpenRpcChannelAsync(FakeBroker broker)
+    {
+        FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
+        Assert.Equal(Method.ChannelOpen, open.Method);
+        await broker.SendAsync(open.Channel, Method.ChannelOpenOk, FakeBroker.U32(0), Wait.Ct);
+        Assert.Equal(Method.BasicConsume, (await broker.ReadAsync(Wait.Ct)).Method);
+        await broker.SendAsync(open.Channel, Method.BasicConsumeOk, [1, (byte)'t'], Wait.Ct);
+        return open.Channel;
     }
 
     private static async Task<AmqpClient> StartOnAsync(
