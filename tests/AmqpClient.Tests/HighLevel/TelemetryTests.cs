@@ -280,6 +280,40 @@ public class TelemetryTests
     }
 
     [Fact]
+    public async Task A_handler_that_settles_the_message_itself_gets_no_settle_outcome()
+    {
+        using var recorder = new Recorder();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                if (m.BodyString == "reject")
+                {
+                    await m.RejectAsync(requeue: false, Wait.Ct);
+                    return;
+                }
+                await m.AckAsync(Wait.Ct);
+                throw new InvalidOperationException("after the ack");
+            },
+            cancellationToken: Wait.Ct
+        );
+
+        await queue.PublishAsync("reject", cancellationToken: Wait.Ct);
+        await queue.PublishAsync("ack", cancellationToken: Wait.Ct);
+        Activity rejected = await recorder.SpanAsync($"process {queue.Name}", a =>
+            a.Status != ActivityStatusCode.Error
+        );
+        Activity failed = await recorder.SpanAsync($"process {queue.Name}", a =>
+            a.Status == ActivityStatusCode.Error
+        );
+
+        Assert.Null(rejected.GetTagItem("amqp.client.settle.outcome"));
+        Assert.Null(failed.GetTagItem("amqp.client.settle.outcome"));
+        Assert.Empty(recorder.Measurements("amqp.client.settled.messages"));
+    }
+
+    [Fact]
     public async Task An_RPC_call_is_the_parent_of_the_server_span()
     {
         using var recorder = new Recorder();
@@ -339,6 +373,10 @@ public class TelemetryTests
         Activity call = Assert.Single(recorder.Spans($"call {queue.Name}"));
         Assert.Equal(ActivityStatusCode.Error, call.Status);
         Assert.Equal("System.TimeoutException", call.GetTagItem("error.type"));
+        Assert.Matches(
+            "^[0-9a-f]{32}$",
+            (string)call.GetTagItem("messaging.message.conversation_id")!
+        );
         Measurement sent = Assert.Single(
             recorder.Measurements("messaging.client.sent.messages", "call")
         );
@@ -391,6 +429,25 @@ public class TelemetryTests
                 .Select(m => (string)m.Tags["amqp.client.settle.outcome"]!)
                 .Order()
         );
+    }
+
+    [Fact]
+    public async Task A_get_from_an_empty_queue_makes_no_span()
+    {
+        using var recorder = new Recorder();
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+
+        Assert.Null(await queue.GetAsync(cancellationToken: Wait.Ct));
+        await queue.PublishAsync("hi", cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(
+            async () => await queue.GetAsync(noAck: true, Wait.Ct) is not null,
+            "a message"
+        );
+
+        Activity receive = Assert.Single(recorder.Spans($"receive {queue.Name}"));
+        Assert.Equal(queue.Name, receive.GetTagItem("messaging.destination.name"));
+        Assert.Single(recorder.Measurements("messaging.client.operation.duration", "receive"));
     }
 
     [Fact]

@@ -493,73 +493,97 @@ public sealed partial class AmqpClient
     /// <paramref name="noAck"/>, the broker has already removed the message. After the get,
     /// <see cref="Message.Parse{T}"/> runs in your code: settle the message when it throws.
     /// </remarks>
-    public async Task<Message?> GetAsync(
+    public Task<Message?> GetAsync(
         string queue,
         bool noAck = false,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Receiving
+            ? GetTracedAsync(queue, noAck, cancellationToken)
+            : GetCoreAsync(queue, noAck, cancellationToken);
+
+    private async Task<Message?> GetTracedAsync(
+        string queue,
+        bool noAck,
+        CancellationToken cancellationToken
     )
     {
-        Activity? activity = StartActivity(
-            ActivityKind.Client,
-            "receive",
-            "receive",
-            "",
-            "",
-            queue
-        );
+        DateTimeOffset startTime = DateTimeOffset.UtcNow;
         long started = Stopwatch.GetTimestamp();
+        Message? message = null;
         Exception? error = null;
         try
         {
-            Message? message = null;
-            await WithOpsChannelAsync(
-                    async ch =>
-                        message = await ch.BasicGetAsync(queue, noAck, cancellationToken)
-                            .ConfigureAwait(false),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (message is null)
-                return null;
-            try
-            {
-                await Codecs
-                    .DecodeAsync(message, RpcRole.None, null, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                bool cancelled =
-                    e is OperationCanceledException && cancellationToken.IsCancellationRequested;
-                if (!cancelled)
-                    CountDecodeError("receive", e);
-                bool requeue =
-                    cancelled || (e is not MessageDecodeException && !message.Redelivered);
-                await message.RejectAsync(requeue, CancellationToken.None).ConfigureAwait(false);
-                CountSettled(message, requeue ? "requeue" : "reject");
-                throw;
-            }
-            CountConsumed("receive");
-            if (activity is not null)
-            {
-                Telemetry.SetMessage(activity, message, queue);
-                ActivityContext producer = Telemetry.Extract(message.Properties);
-                if (producer != default)
-                    activity.AddLink(new ActivityLink(producer));
-            }
+            message = await GetCoreAsync(queue, noAck, cancellationToken).ConfigureAwait(false);
             return message;
         }
         catch (Exception e)
         {
             error = e;
-            Telemetry.Fail(activity, e);
             throw;
         }
         finally
         {
-            activity?.Dispose();
-            RecordDuration(Telemetry.OperationDuration, "receive", "receive", started, error);
+            if (message is not null || error is not null)
+            {
+                ActivityContext producer =
+                    message is not null && Telemetry.Source.HasListeners()
+                        ? Telemetry.Extract(message.Properties)
+                        : default;
+                using Activity? activity = StartActivity(
+                    ActivityKind.Client,
+                    "receive",
+                    "receive",
+                    message?.Exchange ?? "",
+                    message?.RoutingKey ?? "",
+                    queue,
+                    links: producer == default ? null : [new ActivityLink(producer)],
+                    startTime: startTime
+                );
+                if (activity is not null && message is not null)
+                    Telemetry.SetMessage(activity, message);
+                if (error is not null)
+                    Telemetry.Fail(activity, error);
+                RecordDuration(Telemetry.OperationDuration, "receive", "receive", started, error);
+            }
         }
+    }
+
+    private async Task<Message?> GetCoreAsync(
+        string queue,
+        bool noAck,
+        CancellationToken cancellationToken
+    )
+    {
+        Message? message = null;
+        await WithOpsChannelAsync(
+                async ch =>
+                    message = await ch.BasicGetAsync(queue, noAck, cancellationToken)
+                        .ConfigureAwait(false),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (message is null)
+            return null;
+        try
+        {
+            await Codecs
+                .DecodeAsync(message, RpcRole.None, null, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            bool cancelled =
+                e is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            if (!cancelled)
+                CountDecodeError("receive", e);
+            bool requeue = cancelled || (e is not MessageDecodeException && !message.Redelivered);
+            await message.RejectAsync(requeue, CancellationToken.None).ConfigureAwait(false);
+            CountSettled(message, requeue ? "requeue" : "reject");
+            throw;
+        }
+        CountConsumed("receive");
+        return message;
     }
 
     // ---- Bindings and deletes ----

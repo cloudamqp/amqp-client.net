@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
-using System.Linq;
 
 namespace CloudAMQP.Amqp;
 
@@ -98,6 +97,8 @@ internal static class Telemetry
 
     public static bool Processing => Source.HasListeners() || ProcessDuration.Enabled;
 
+    public static bool Receiving => Source.HasListeners() || OperationDuration.Enabled;
+
     public static bool Publishing =>
         Source.HasListeners()
         || SentMessages.Enabled
@@ -110,12 +111,11 @@ internal static class Telemetry
     /// </summary>
     public static string Destination(string? exchange, string? routingKey, string? queue)
     {
-        string name = string.Join(
-            ':',
-            new[] { exchange, routingKey, queue == routingKey ? null : queue }.Where(part =>
-                !string.IsNullOrEmpty(part)
-            )
-        );
+        string name = exchange ?? "";
+        if (!string.IsNullOrEmpty(routingKey))
+            name = name.Length == 0 ? routingKey : $"{name}:{routingKey}";
+        if (!string.IsNullOrEmpty(queue) && queue != routingKey)
+            name = name.Length == 0 ? queue : $"{name}:{queue}";
         return name.Length == 0 ? "amq.default" : name;
     }
 
@@ -140,7 +140,12 @@ internal static class Telemetry
             activity.SetTag("messaging.message.id", properties?.MessageId);
             activity.SetTag("messaging.message.conversation_id", properties?.CorrelationId);
         }
-        return (properties ?? new Properties()) with { Headers = headers };
+        return properties is null
+            ? new Properties { Headers = headers }
+            : properties with
+            {
+                Headers = headers,
+            };
     }
 
     /// <summary>The context that the publisher put in the headers, or default.</summary>
@@ -174,16 +179,10 @@ internal static class Telemetry
         return parent;
     }
 
-    public static void SetMessage(Activity activity, Message message, string queue)
+    public static void SetMessage(Activity activity, Message message)
     {
         if (!activity.IsAllDataRequested)
             return;
-        activity.SetTag(
-            "messaging.destination.name",
-            Destination(message.Exchange, message.RoutingKey, queue)
-        );
-        if (message.RoutingKey.Length > 0)
-            activity.SetTag("rabbitmq.destination.routing_key", message.RoutingKey);
         activity.SetTag("rabbitmq.message.delivery_tag", message.DeliveryTag);
         activity.SetTag("messaging.message.id", message.Properties.MessageId);
         activity.SetTag("messaging.message.conversation_id", message.Properties.CorrelationId);
@@ -203,6 +202,7 @@ public sealed partial class AmqpClient
     /// Starts a span, or returns null when nobody listens. A span with a
     /// <paramref name="queue"/> is named after it, others after the exchange, or the routing key
     /// for the default exchange. <paramref name="parentFrom"/> gives the parent from its headers.
+    /// A span with a <paramref name="startTime"/> started earlier.
     /// </summary>
     internal Activity? StartActivity(
         ActivityKind kind,
@@ -211,7 +211,9 @@ public sealed partial class AmqpClient
         string? exchange,
         string? routingKey,
         string? queue,
-        Properties? parentFrom = null
+        Properties? parentFrom = null,
+        IEnumerable<ActivityLink>? links = null,
+        DateTimeOffset startTime = default
     )
     {
         if (!Telemetry.Source.HasListeners())
@@ -237,7 +239,9 @@ public sealed partial class AmqpClient
             $"{operation} {target}",
             kind,
             parentFrom is null ? default : Telemetry.Extract(parentFrom),
-            tags
+            tags,
+            links,
+            startTime
         );
     }
 

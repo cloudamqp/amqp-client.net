@@ -210,9 +210,9 @@ builder.Services.AddOpenTelemetry()
 | `receive <queue>` | Client | `GetAsync` |
 | `call <queue>` | Client | `RpcCallAsync`, until the reply |
 
-The spans have the attributes `messaging.system.name` (`rabbitmq`), `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (exchange, routing key and, on consume, queue, joined with `:`), `rabbitmq.destination.routing_key`, `messaging.message.id`, `messaging.message.conversation_id` (the correlation ID), `server.address` and `server.port`. The spans of a received message also have `rabbitmq.message.delivery_tag` and `messaging.message.body.size`, and a `process` span has `amqp.client.settle.outcome`: `ack`, `reject` or `requeue`. A span that fails has the status Error and `error.type`, the name of the exception type.
+The spans have the attributes `messaging.system.name` (`rabbitmq`), `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (exchange, routing key and, on consume, queue, joined with `:`), `rabbitmq.destination.routing_key`, `messaging.message.id`, `messaging.message.conversation_id` (the correlation ID), `server.address` and `server.port`. The spans of a received message also have `rabbitmq.message.delivery_tag` and `messaging.message.body.size`, and a `process` span has `amqp.client.settle.outcome`: `ack`, `reject` or `requeue`, unless the handler settled the message itself. A span that fails has the status Error and `error.type`, the name of the exception type.
 
-A publish and an RPC call add the trace context to the message headers, with `DistributedContextPropagator.Current`: by default `traceparent`, `tracestate` and `baggage`. A header that the message already has is kept. The `process` span is a child of the context in the headers, so a trace goes from the publisher to the handler. The `receive` span of `GetAsync` is a child of the current span of the caller, with a link to the publisher. Messages from `ConsumeAsync` get no span. A message without trace headers starts a new trace, also when you subscribed inside a span.
+A publish and an RPC call add the trace context to the message headers, with `DistributedContextPropagator.Current`: by default `traceparent`, `tracestate` and `baggage`. A header that the message already has is kept. The `process` span is a child of the context in the headers, so a trace goes from the publisher to the handler. The `receive` span of `GetAsync` is a child of the current span of the caller, with a link to the publisher. A `GetAsync` that finds the queue empty makes no span and no measurement. Messages from `ConsumeAsync` get no span. A message without trace headers starts a new trace, also when you subscribed inside a span.
 
 `AesGcmEncryption` does not encrypt or authenticate these headers. Anyone who can read the message can read the trace context, and it can be changed in transit without the decryption failing.
 
@@ -223,7 +223,7 @@ A publish and an RPC call add the trace context to the message headers, with `Di
 | `messaging.client.consumed.messages` | Counter | `{message}` | Messages given to a handler, `GetAsync` or `ConsumeAsync` |
 | `messaging.process.duration` | Histogram | `s` | Duration of a subscription or RPC server handler, with the ack or reject |
 | `amqp.client.publish.confirms` | Counter | `{confirm}` | Confirms of `PublishAsync`, with `amqp.client.confirm.outcome`: `ack` or `nack` |
-| `amqp.client.settled.messages` | Counter | `{message}` | Acks and rejects that the client sends itself, with `amqp.client.settle.outcome`: `ack`, `reject` or `requeue` |
+| `amqp.client.settled.messages` | Counter | `{message}` | Acks and rejects that the client sends itself, not those of your handler, with `amqp.client.settle.outcome`: `ack`, `reject` or `requeue` |
 | `amqp.client.decode.errors` | Counter | `{error}` | Messages that the client could not decrypt, decompress or read, with `error.type` |
 | `amqp.client.reconnects` | Counter | `{reconnect}` | Reconnects after a connection loss |
 

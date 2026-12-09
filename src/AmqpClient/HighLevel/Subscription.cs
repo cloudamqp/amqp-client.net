@@ -302,7 +302,8 @@ public sealed class Subscription : IAsyncDisposable
         try
         {
             await _handler!(message).ConfigureAwait(false);
-            await SettleAsync(message, message.AckAsync(), "ack", null).ConfigureAwait(false);
+            if (!message.IsSettled)
+                await SettleAsync(message, message.AckAsync(), "ack", null).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A failing handler must not stop the subscription
         catch (Exception e)
@@ -324,13 +325,15 @@ public sealed class Subscription : IAsyncDisposable
             message.Properties
         );
         if (activity is not null)
-            Telemetry.SetMessage(activity, message, Queue.Name);
+            Telemetry.SetMessage(activity, message);
         long started = Stopwatch.GetTimestamp();
         Exception? error = null;
         try
         {
             await _handler!(message).ConfigureAwait(false);
-            await SettleAsync(message, message.AckAsync(), "ack", activity).ConfigureAwait(false);
+            if (!message.IsSettled)
+                await SettleAsync(message, message.AckAsync(), "ack", activity)
+                    .ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A failing handler must not stop the subscription
         catch (Exception e)
@@ -350,6 +353,8 @@ public sealed class Subscription : IAsyncDisposable
     private Task RejectFailedAsync(Message message, Exception error, Activity? activity)
     {
         Report(message, error);
+        if (message.IsSettled)
+            return Task.CompletedTask;
         bool requeue =
             _options.RequeueOnReject && !message.Redelivered && error is not MessageDecodeException;
         return SettleAsync(

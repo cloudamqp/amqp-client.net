@@ -117,36 +117,56 @@ public sealed partial class AmqpClient
         TimeSpan? timeout = null,
         Properties? properties = null,
         CancellationToken cancellationToken = default
-    ) =>
-        Telemetry.Publishing
-            ? RpcCallTracedAsync(queue, request, timeout, properties, cancellationToken)
-            : RpcCallCoreAsync(queue, request, timeout, properties, cancellationToken);
+    )
+    {
+        string correlationId = RandomNumberGenerator.GetHexString(32, lowercase: true);
+        return Telemetry.Publishing
+            ? RpcCallTracedAsync(
+                queue,
+                request,
+                timeout,
+                properties,
+                correlationId,
+                cancellationToken
+            )
+            : RpcCallCoreAsync(
+                queue,
+                request,
+                timeout,
+                properties,
+                correlationId,
+                cancellationToken
+            );
+    }
 
     private async Task<Message> RpcCallTracedAsync<T>(
         string queue,
         T request,
         TimeSpan? timeout,
         Properties? properties,
+        string correlationId,
         CancellationToken cancellationToken
     )
     {
         Activity? activity = StartActivity(ActivityKind.Client, "call", "send", "", queue, null);
         if (activity is not null)
+        {
             properties = Telemetry.Inject(activity, properties);
+            activity.SetTag("messaging.message.conversation_id", correlationId);
+        }
         long started = Stopwatch.GetTimestamp();
         Exception? error = null;
         try
         {
-            Message reply = await RpcCallCoreAsync(
+            return await RpcCallCoreAsync(
                     queue,
                     request,
                     timeout,
                     properties,
+                    correlationId,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            activity?.SetTag("messaging.message.conversation_id", reply.Properties.CorrelationId);
-            return reply;
         }
         catch (Exception e)
         {
@@ -164,6 +184,7 @@ public sealed partial class AmqpClient
         T request,
         TimeSpan? timeout,
         Properties? properties,
+        string correlationId,
         CancellationToken cancellationToken
     )
     {
@@ -178,7 +199,7 @@ public sealed partial class AmqpClient
             );
         Properties callProperties = (properties ?? new Properties()) with
         {
-            CorrelationId = RandomNumberGenerator.GetHexString(32, lowercase: true),
+            CorrelationId = correlationId,
             ReplyTo = RpcClient.ReplyTo,
             DeliveryMode = properties?.DeliveryMode ?? 1,
             Expiration =
@@ -211,9 +232,18 @@ public sealed partial class AmqpClient
         RpcClient rpc = await RpcClientAsync(cancellationToken).ConfigureAwait(false);
         Message reply = await rpc.CallAsync(queue, body, props, wait, cancellationToken)
             .ConfigureAwait(false);
-        await Codecs
-            .DecodeAsync(reply, RpcRole.Reply, queue, cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await Codecs
+                .DecodeAsync(reply, RpcRole.Reply, queue, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+            when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            CountDecodeError("call", e);
+            throw;
+        }
         return reply;
     }
 
