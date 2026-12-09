@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
@@ -364,6 +365,70 @@ public class ConnectionTests : LowLevelTest
 
         await Within(close);
         Assert.Equal([closeOk], Frames(await Within(rest)));
+    }
+
+    [Theory]
+    [InlineData(Method.ConnectionOpenOk, new byte[] { 0 }, 505, "UNEXPECTED_FRAME - Unexpected")]
+    [InlineData(Method.ConnectionBlocked, new byte[] { 50 }, 502, "SYNTAX_ERROR - ")]
+    public async Task A_protocol_error_sends_connection_close_and_closes_the_socket_on_close_ok(
+        uint method,
+        byte[] args,
+        ushort code,
+        string text
+    )
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        conn.CloseTimeout = TimeSpan.FromMinutes(1);
+
+        await broker.SendAsync(0, method, args, Ct);
+
+        FakeBroker.Frame close = await broker.ReadAsync(Ct);
+        Assert.Equal(Method.ConnectionClose, close.Method);
+        Assert.Equal(code, BinaryPrimitives.ReadUInt16BigEndian(close.Payload.AsSpan(4)));
+        Assert.StartsWith(text, Encoding.UTF8.GetString(close.Payload, 7, close.Payload[6]));
+        var open = await Assert.ThrowsAsync<ConnectionClosedException>(() =>
+            conn.OpenChannelAsync(Ct)
+        );
+        Assert.IsType<AmqpProtocolException>(open.InnerException);
+        Assert.False(conn.Completion.IsCompleted);
+        await broker.SendAsync(0, Method.ConnectionCloseOk, [], Ct);
+        Assert.Empty(await Within(broker.ReadToEndAsync(Ct)));
+        var e = await Assert.ThrowsAsync<AmqpProtocolException>(() => Within(conn.Completion));
+        Assert.StartsWith("Read loop failed: ", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_protocol_error_closes_the_socket_when_no_close_ok_comes_in_time()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        conn.CloseTimeout = TimeSpan.FromMilliseconds(500);
+
+        await broker.SendAsync(0, Method.ConnectionOpenOk, [0], Ct);
+
+        Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
+        Assert.Empty(await Within(broker.ReadToEndAsync(Ct)));
+        await Assert.ThrowsAsync<AmqpProtocolException>(() => Within(conn.Completion));
+    }
+
+    [Fact]
+    public async Task A_framing_error_sends_connection_close_and_waits_for_the_broker_to_close()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        conn.CloseTimeout = TimeSpan.FromMinutes(1);
+        byte[] badEnd = FakeBroker.MethodFrame(0, Method.ConnectionUnblocked, []);
+        badEnd[^1] = 0;
+
+        await broker.SendFramesAsync(badEnd, Ct);
+
+        FakeBroker.Frame close = await broker.ReadAsync(Ct);
+        Assert.Equal(Method.ConnectionClose, close.Method);
+        Assert.Equal(501, BinaryPrimitives.ReadUInt16BigEndian(close.Payload.AsSpan(4)));
+        broker.Drop();
+        var e = await Assert.ThrowsAsync<AmqpProtocolException>(() => Within(conn.Completion));
+        Assert.Contains("Missing frame end byte", e.Message, StringComparison.Ordinal);
     }
 
     [Fact]

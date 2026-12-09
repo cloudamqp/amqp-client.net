@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipelines;
@@ -150,12 +151,13 @@ public sealed partial class AmqpConnection
 
     private async Task ReadLoopAsync()
     {
+        ReadOnlySequence<byte> buffer = default;
         try
         {
             while (true)
             {
                 ReadResult result = await _reader.ReadAsync(_shutdown.Token).ConfigureAwait(false);
-                ReadOnlySequence<byte> buffer = result.Buffer;
+                buffer = result.Buffer;
                 if (!buffer.IsEmpty)
                     Volatile.Write(ref _lastReadTicks, Environment.TickCount64);
                 while (
@@ -195,9 +197,116 @@ public sealed partial class AmqpConnection
         }
         catch (Exception e)
         {
-            // A parse error or a bug: the stream position is unknown, so the connection must close
-            Shutdown(new AmqpProtocolException($"Read loop failed: {e.Message}", e));
+            // A parse error or a bug: the connection must close
+            var error = new AmqpProtocolException($"Read loop failed: {e.Message}", e);
+            if (MarkClosed(error))
+                await CloseAfterProtocolErrorAsync(
+                        error,
+                        e is AmqpProtocolException p ? p.ReplyCode : (ushort)502,
+                        buffer
+                    )
+                    .ConfigureAwait(false);
             await _reader.CompleteAsync(e).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Sends connection.close with <paramref name="code"/> after a protocol error, waits for
+    /// close-ok and closes the socket, within <see cref="CloseTimeout"/>. Discards every other
+    /// frame, and after a framing error every byte. Sends nothing while the broker blocks the
+    /// connection, as <see cref="CloseAsync"/>.
+    /// </summary>
+    private async Task CloseAfterProtocolErrorAsync(
+        AmqpProtocolException error,
+        ushort code,
+        ReadOnlySequence<byte> unread
+    )
+    {
+        using var timeout = new CancellationTokenSource(CloseTimeout);
+        try
+        {
+            _reader.AdvanceTo(unread.Start);
+            if (_blocked)
+                return;
+            await _writeLoop.WaitAsync(timeout.Token).ConfigureAwait(false);
+            bool closeSent;
+            lock (_writeGate)
+                closeSent = _closeSent;
+            if (!closeSent)
+            {
+                string name = code switch
+                {
+                    501 => "FRAME_ERROR",
+                    502 => "SYNTAX_ERROR",
+                    _ => "UNEXPECTED_FRAME",
+                };
+                byte[] text = new byte[255];
+                Encoding
+                    .UTF8.GetEncoder()
+                    .Convert(
+                        $"{name} - {error.InnerException!.Message}",
+                        text,
+                        true,
+                        out _,
+                        out int length,
+                        out _
+                    );
+                var frame = new ArrayBufferWriter<byte>();
+                var w = new WireWriter(
+                    FrameWriter.BeginMethod(frame, 0, Method.ConnectionClose, 7 + length)
+                );
+                w.WriteUInt16(code);
+                w.WriteUInt8((byte)length);
+                w.WriteBytes(text.AsSpan(0, length));
+                w.WriteUInt32(0);
+                FrameWriter.Finish(frame, 7 + length);
+                await _stream.WriteAsync(frame.WrittenMemory, timeout.Token).ConfigureAwait(false);
+            }
+            bool framed = true;
+            while (true)
+            {
+                ReadResult result = await _reader.ReadAsync(timeout.Token).ConfigureAwait(false);
+                ReadOnlySequence<byte> buffer = result.Buffer;
+                try
+                {
+                    while (
+                        framed
+                        && FrameReader.TryRead(
+                            ref buffer,
+                            (uint)FrameMax,
+                            out byte type,
+                            out ushort channel,
+                            out ReadOnlySequence<byte> payload
+                        )
+                    )
+                    {
+                        if (type != FrameType.Method || channel != 0 || payload.Length < 4)
+                            continue;
+                        uint method = BinaryPrimitives.ReadUInt32BigEndian(
+                            payload.Slice(0, 4).ToArray()
+                        );
+                        if (method == Method.ConnectionClose)
+                            await _stream
+                                .WriteAsync(CloseOkFrame, timeout.Token)
+                                .ConfigureAwait(false);
+                        if (method is Method.ConnectionCloseOk or Method.ConnectionClose)
+                            return;
+                    }
+                }
+                catch (AmqpProtocolException)
+                {
+                    framed = false;
+                }
+                _reader.AdvanceTo(framed ? buffer.Start : buffer.End, buffer.End);
+                if (result.IsCompleted)
+                    return;
+            }
+        }
+        catch (Exception e)
+            when (e is OperationCanceledException or IOException or ObjectDisposedException) { }
+        finally
+        {
+            CloseSocket(error);
         }
     }
 

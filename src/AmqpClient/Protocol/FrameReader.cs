@@ -30,13 +30,19 @@ internal static class FrameReader
         buffer.Slice(0, FrameType.HeaderSize).CopyTo(header);
         uint size = BinaryPrimitives.ReadUInt32BigEndian(header[3..]);
         if (frameMax > 0 && (long)size + FrameType.Overhead > frameMax)
-            throw new AmqpProtocolException($"Frame size {size} exceeds frame_max {frameMax}");
+            throw new AmqpProtocolException($"Frame size {size} exceeds frame_max {frameMax}")
+            {
+                ReplyCode = 501,
+            };
         long total = FrameType.Overhead + (long)size;
         if (buffer.Length < total)
             return false;
 
         if (buffer.Slice(FrameType.HeaderSize + size, 1).FirstSpan[0] != FrameType.End)
-            throw new AmqpProtocolException($"Missing frame end byte, frame type {header[0]}");
+            throw new AmqpProtocolException($"Missing frame end byte, frame type {header[0]}")
+            {
+                ReplyCode = 501,
+            };
         type = header[0];
         channel = BinaryPrimitives.ReadUInt16BigEndian(header[1..]);
         payload = buffer.Slice(FrameType.HeaderSize, size);

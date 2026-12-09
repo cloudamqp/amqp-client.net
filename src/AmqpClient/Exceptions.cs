@@ -30,6 +30,12 @@ public class AmqpProtocolException : AmqpException
     /// <summary>Creates an exception with a message and an inner exception.</summary>
     public AmqpProtocolException(string message, Exception innerException)
         : base(message, innerException) { }
+
+    /// <summary>
+    /// The reply code of the connection.close that the client sends: 501 FRAME_ERROR or 505
+    /// UNEXPECTED_FRAME.
+    /// </summary>
+    internal ushort ReplyCode { get; init; } = 505;
 }
 
 /// <summary>The connection is closed, by the broker, the client or a network error.</summary>
