@@ -220,22 +220,24 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private async Task<Session> ConnectAsync(CancellationToken cancellationToken)
     {
         ConnectionOptions connectionOptions = _connectionOptions;
-        DateTimeOffset? refreshAt = null;
+        DateTimeOffset fetched = DateTimeOffset.UtcNow;
+        DateTimeOffset? expiresAt = null;
         if (_options.CredentialsProvider is { } provider)
         {
-            DateTimeOffset fetched = DateTimeOffset.UtcNow;
             Credentials credentials = await provider(cancellationToken).ConfigureAwait(false);
             connectionOptions = connectionOptions with
             {
                 User = credentials.User,
                 Password = credentials.Password,
             };
-            refreshAt = RefreshTime(fetched, credentials.ExpiresAt);
+            expiresAt = credentials.ExpiresAt;
         }
         AmqpConnection connection = await AmqpConnection
             .ConnectAsync(connectionOptions, cancellationToken)
             .ConfigureAwait(false);
-        var session = new Session(connection) { RefreshAt = refreshAt };
+        if (expiresAt is { } expires)
+            RefreshCredentialsAsync(connection, fetched + (expires - fetched) * 0.8).ObserveFault();
+        var session = new Session(connection);
         try
         {
             await Topology.RestoreAsync(session, cancellationToken).ConfigureAwait(false);
@@ -256,64 +258,67 @@ public sealed partial class AmqpClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// When 80 % of the time from <paramref name="fetched"/> to <paramref name="expiresAt"/> has
-    /// passed, but at least 1 second after <paramref name="fetched"/>.
+    /// Sends a new password from <see cref="ClientOptions.CredentialsProvider"/> on
+    /// <paramref name="connection"/> at <paramref name="refreshAt"/>, and again before each new
+    /// password expires, until the connection closes or the client stops.
     /// </summary>
-    private static DateTimeOffset? RefreshTime(DateTimeOffset fetched, DateTimeOffset? expiresAt)
+    private async Task RefreshCredentialsAsync(AmqpConnection connection, DateTimeOffset refreshAt)
     {
-        if (expiresAt is not { } expires)
-            return null;
-        TimeSpan wait = (expires - fetched) * 0.8;
-        return fetched + (wait > TimeSpan.FromSeconds(1) ? wait : TimeSpan.FromSeconds(1));
-    }
+        using var connected = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        Task refreshing = RefreshLoopAsync(connected.Token);
+        await Task.WhenAny(refreshing, connection.Completion).ConfigureAwait(false);
+        await connected.CancelAsync().ConfigureAwait(false);
+        await refreshing.ConfigureAwait(false);
 
-    /// <summary>
-    /// Sends a new password from <see cref="ClientOptions.CredentialsProvider"/> before the
-    /// current one expires, until the connection closes or the client stops.
-    /// </summary>
-    private async Task RefreshCredentialsAsync(Session session)
-    {
-        AmqpConnection connection = session.Connection;
-        DateTimeOffset? refreshAt = session.RefreshAt;
-        int failures = 0;
-        while (refreshAt is { } at)
+        async Task RefreshLoopAsync(CancellationToken cancellationToken)
         {
-            TimeSpan wait = at - DateTimeOffset.UtcNow;
-            if (wait > TimeSpan.Zero)
-            {
-                Task closed = connection.Completion.WaitAsync(
-                    wait < TimeSpan.FromDays(1) ? wait : TimeSpan.FromDays(1),
-                    _stopping.Token
-                );
-                await Task.WhenAny(closed).ConfigureAwait(false);
-                if (closed.Exception?.InnerException is not TimeoutException)
-                    return;
-                continue;
-            }
-            DateTimeOffset fetched = DateTimeOffset.UtcNow;
+            DateTimeOffset? next = refreshAt;
+            int failures = 0;
             try
             {
-                Credentials credentials = await _options
-                    .CredentialsProvider!(_stopping.Token)
-                    .ConfigureAwait(false);
-                await connection
-                    .UpdateSecretAsync(credentials.Password, "Refresh", _stopping.Token)
-                    .ConfigureAwait(false);
-                refreshAt = RefreshTime(fetched, credentials.ExpiresAt);
-                failures = 0;
+                while (next is { } at)
+                {
+                    TimeSpan wait = at - DateTimeOffset.UtcNow;
+                    if (wait > TimeSpan.Zero)
+                    {
+                        await Task.Delay(
+                                wait < TimeSpan.FromDays(1) ? wait : TimeSpan.FromDays(1),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                        continue;
+                    }
+                    DateTimeOffset fetched = DateTimeOffset.UtcNow;
+                    try
+                    {
+                        Credentials credentials = await _options
+                            .CredentialsProvider!(cancellationToken)
+                            .ConfigureAwait(false);
+                        next = null;
+                        if (credentials.ExpiresAt is { } expires)
+                        {
+                            if (expires - fetched < TimeSpan.FromSeconds(1))
+                                throw new AmqpException(
+                                    "CredentialsProvider returned credentials that expire in less than 1 second"
+                                );
+                            next = fetched + (expires - fetched) * 0.8;
+                        }
+                        await connection
+                            .UpdateSecretAsync(credentials.Password, "Refresh", cancellationToken)
+                            .ConfigureAwait(false);
+                        failures = 0;
+                    }
+                    catch (Exception e)
+                        when (!cancellationToken.IsCancellationRequested && !connection.IsClosed)
+                    {
+                        failures++;
+                        Log.CredentialsRefreshFailed(_logger, e, failures);
+                        next = DateTimeOffset.UtcNow + Backoff(failures);
+                    }
+                }
             }
-            catch (Exception) when (_stopping.IsCancellationRequested || connection.IsClosed)
-            {
-                return;
-            }
-#pragma warning disable CA1031 // The refresh is tried again before the password expires
-            catch (Exception e)
-#pragma warning restore CA1031
-            {
-                failures++;
-                Log.CredentialsRefreshFailed(_logger, e, failures);
-                refreshAt = DateTimeOffset.UtcNow + Backoff(failures);
-            }
+            catch (Exception)
+                when (cancellationToken.IsCancellationRequested || connection.IsClosed) { }
         }
     }
 
@@ -349,7 +354,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
         int failures = 0;
         while (!_stopping.IsCancellationRequested)
         {
-            await RefreshCredentialsAsync(session).ConfigureAwait(false);
             try
             {
                 await session.Connection.Completion.ConfigureAwait(false);
@@ -596,9 +600,6 @@ public sealed partial class AmqpClient : IAsyncDisposable
         public AmqpChannel? Ops { get; set; }
         public AmqpChannel? Publish { get; set; }
         public RpcClient? Rpc { get; set; }
-
-        /// <summary>When to send a new password, or null to send none.</summary>
-        public DateTimeOffset? RefreshAt { get; init; }
     }
 
     internal Topology Topology { get; }

@@ -2756,7 +2756,7 @@ public class RecoveryTests
                             new Credentials(
                                 "app",
                                 $"secret-{call}",
-                                DateTimeOffset.UtcNow.AddSeconds(1)
+                                DateTimeOffset.UtcNow.AddSeconds(2)
                             )
                         );
                     },
@@ -2780,6 +2780,132 @@ public class RecoveryTests
         Assert.DoesNotContain(logger.Entries, e =>
             e.Text.Contains("secret-", StringComparison.Ordinal)
         );
+        broker.Drop();
+    }
+
+    [Fact]
+    public async Task A_refresh_that_hangs_does_not_hold_up_the_reconnect()
+    {
+        int calls = 0;
+        var refreshing = Wait.Signal();
+        var cancelled = Wait.Signal();
+        await using var broker = new FakeBroker();
+        Task accept = broker.AcceptAsync(Wait.Ct);
+        await using var client = await Clients.StartAsync(
+            broker.Uri,
+            Clients.Fast(
+                new ClientOptions
+                {
+                    CredentialsProvider = async cancellationToken =>
+                    {
+                        int call = Interlocked.Increment(ref calls);
+                        if (call == 2)
+                        {
+                            refreshing.SetResult();
+                            try
+                            {
+                                await Task.Delay(Timeout.Infinite, cancellationToken);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                cancelled.SetResult();
+                                throw;
+                            }
+                        }
+                        return new Credentials(
+                            "app",
+                            $"token-{call}",
+                            call == 1 ? DateTimeOffset.UtcNow.AddSeconds(2) : null
+                        );
+                    },
+                }
+            )
+        );
+        await Wait.For(accept);
+        await Wait.For(refreshing.Task);
+
+        broker.Drop();
+
+        Assert.Equal(("app", "token-3"), await Wait.For(broker.AcceptAsync(Wait.Ct)));
+        await Wait.For(cancelled.Task);
+        broker.Drop();
+    }
+
+    [Fact]
+    public async Task Expired_credentials_are_refreshed_at_once_and_not_sent()
+    {
+        int calls = 0;
+        var called = new ConcurrentQueue<long>();
+        var logger = new TextLogger();
+        await using var broker = new FakeBroker();
+        Task accept = broker.AcceptAsync(Wait.Ct);
+        await using var client = await Clients.StartAsync(
+            broker.Uri,
+            Clients.Fast(
+                new ClientOptions
+                {
+                    Logger = logger,
+                    CredentialsProvider = _ =>
+                    {
+                        called.Enqueue(Stopwatch.GetTimestamp());
+                        int call = Interlocked.Increment(ref calls);
+                        DateTimeOffset expires = DateTimeOffset.UtcNow.AddMinutes(
+                            call < 4 ? -1 : 1
+                        );
+                        return ValueTask.FromResult(
+                            new Credentials("app", $"token-{call}", expires)
+                        );
+                    },
+                }
+            )
+        );
+        await Wait.For(accept);
+
+        FakeBroker.Frame update = await Wait.For(broker.ReadAsync(Wait.Ct));
+
+        Assert.Equal("token-4", Secret(update));
+        Assert.Equal(4, Volatile.Read(ref calls));
+        long[] times = [.. called];
+        Assert.True(
+            Stopwatch.GetElapsedTime(times[0], times[1]) < TimeSpan.FromMilliseconds(500),
+            $"Refreshed after {Stopwatch.GetElapsedTime(times[0], times[1])}"
+        );
+        Assert.Equal(2, logger.Entries.Count(e => e.Event == "CredentialsRefreshFailed"));
+        broker.Drop();
+    }
+
+    [Fact]
+    public async Task The_refresh_starts_before_OnConnected_returns()
+    {
+        int calls = 0;
+        var release = Wait.Signal();
+        await using var broker = new FakeBroker();
+        Task accept = broker.AcceptAsync(Wait.Ct);
+        await using var client = new AmqpClient(
+            broker.Uri,
+            new ClientOptions
+            {
+                OnConnected = _ => release.Task.WaitAsync(Wait.Timeout, Wait.Ct),
+                CredentialsProvider = _ =>
+                    ValueTask.FromResult(
+                        new Credentials(
+                            "app",
+                            $"token-{Interlocked.Increment(ref calls)}",
+                            DateTimeOffset.UtcNow.AddSeconds(2)
+                        )
+                    ),
+            }
+        );
+        Task start = client.StartAsync(Wait.Ct);
+        await Wait.For(accept);
+
+        FakeBroker.Frame update = await Wait.For(broker.ReadAsync(Wait.Ct));
+
+        Assert.Equal("token-2", Secret(update));
+        Assert.False(start.IsCompleted);
+        release.SetResult();
+        await broker.SendAsync(0, Method.ConnectionUpdateSecretOk, [], Wait.Ct);
+        await Wait.For(start);
         broker.Drop();
     }
 

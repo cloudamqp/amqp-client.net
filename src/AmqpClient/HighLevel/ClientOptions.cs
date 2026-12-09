@@ -78,14 +78,16 @@ public sealed record ClientOptions
     /// instead of those in the <see cref="ConnectionOptions"/>. Use it for a password that
     /// expires, such as an OAuth 2 access token. When the credentials have an
     /// <see cref="Credentials.ExpiresAt"/>, the client calls it again on the open connection when
-    /// 80 % of the time to that expiry has passed, and sends the new password with
-    /// <see cref="AmqpConnection.UpdateSecretAsync"/>. The token is cancelled when the client
-    /// stops.
+    /// 80 % of the time from the call to that expiry has passed, and sends the new password with
+    /// <see cref="AmqpConnection.UpdateSecretAsync"/>. This starts when the connection opens,
+    /// before the topology is restored and <see cref="OnConnected"/> runs. The token is cancelled
+    /// when the client stops, and in a refresh also when the connection closes.
     /// </summary>
     /// <remarks>
     /// An exception from the callback fails <see cref="AmqpClient.StartAsync"/> on the first
     /// connect, and counts as a failed attempt in a reconnect. When it fails in a refresh on the
-    /// open connection, the client logs a warning and tries again after the reconnect delays. If
+    /// open connection, or returns credentials that expire in less than 1 second, the client logs
+    /// a warning, sends nothing, and tries again after the reconnect delays. If
     /// the broker closes the connection, because the password expired or the broker refused the
     /// new one, the reconnect calls the callback again. A refresh does not change the user.
     /// </remarks>
