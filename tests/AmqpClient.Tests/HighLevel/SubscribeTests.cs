@@ -554,4 +554,57 @@ public class SubscribeTests
 
         Assert.Equal("good", await Wait.For(handled.Task));
     }
+
+    [Fact]
+    public async Task Automatic_stream_offset_tracking_with_a_prefetch_above_one_warns_once()
+    {
+        await using var names = new Names();
+        int warnings = 0;
+        await using var client = await Clients.StartAsync(
+            options: new ClientOptions
+            {
+                Logger = new LogHook("StreamOffsetTrackingPrefetch", () =>
+                    Interlocked.Increment(ref warnings)
+                ),
+            }
+        );
+        var queue = await client.QueueAsync(
+            names.Queue("stream"),
+            new QueueOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-queue-type"] = "stream" },
+            },
+            Wait.Ct
+        );
+        int handled = 0;
+        Task Handler(Message _)
+        {
+            Interlocked.Increment(ref handled);
+            return Task.CompletedTask;
+        }
+        await queue.SubscribeAsync(
+            Handler,
+            new SubscribeOptions { ConsumerTag = "prefetch-1", Prefetch = 1 },
+            Wait.Ct
+        );
+        await queue.SubscribeAsync(
+            Handler,
+            new SubscribeOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = "next" },
+            },
+            Wait.Ct
+        );
+        await queue.SubscribeAsync(
+            Handler,
+            new SubscribeOptions { ConsumerTag = "prefetch-20" },
+            Wait.Ct
+        );
+
+        await queue.PublishAsync("one", cancellationToken: Wait.Ct);
+        await queue.PublishAsync("two", cancellationToken: Wait.Ct);
+        await Wait.UntilAsync(() => Volatile.Read(ref handled) == 6, "both messages 3 times");
+
+        Assert.Equal(1, Volatile.Read(ref warnings));
+    }
 }
