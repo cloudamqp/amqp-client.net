@@ -154,6 +154,58 @@ An operation that starts while the client is disconnected waits until the client
 
 The `OnConnected` callback runs after every connect. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
 
+## Dependency injection and hosting
+
+The package `CloudAMQP.AmqpClient.Hosting` registers the client in an `IServiceCollection` and runs it in the .NET generic host, for worker services and ASP.NET Core apps.
+
+```sh
+dotnet add package CloudAMQP.AmqpClient.Hosting
+```
+
+```csharp
+using CloudAMQP.Amqp;
+
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddAmqpClient(); // the URL in ConnectionStrings:Amqp
+builder.Services.AddHostedService<OrderWorker>();
+builder.Build().Run();
+
+class OrderWorker(AmqpClient client) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        AmqpQueue queue = await client.QueueAsync("orders", cancellationToken: stoppingToken);
+        await queue.SubscribeAsync(async msg =>
+        {
+            Order? order = msg.Parse<Order>();
+            await ShipAsync(order);
+        }, cancellationToken: stoppingToken);
+    }
+}
+```
+
+`appsettings.json`, or the environment variable `ConnectionStrings__Amqp`:
+
+```json
+{
+  "ConnectionStrings": {
+    "Amqp": "amqps://user:password@broker.example.com/vhost"
+  }
+}
+```
+
+`AddAmqpClient` registers 1 `AmqpClient` as a singleton, and a hosted service that starts and stops it. A second call throws `InvalidOperationException`. `AddAmqpClient("Orders")` reads `ConnectionStrings:Orders` instead. If the connection string is missing, the host start fails with `InvalidOperationException`. To give the URL in code, pass a `ConnectionOptions`, for example `AddAmqpClient(ConnectionOptions.Parse(url))`. Both take a `ClientOptions` as the second argument. The client logs to the host's `ILoggerFactory`, in the category `CloudAMQP.Amqp.AmqpClient`, unless `ClientOptions.Logger` is set. To create the client yourself, for example with options from other services, pass a factory: `AddAmqpClient(sp => new AmqpClient(...))`. The factory then sets the logger itself.
+
+The host start waits until the client is connected, like `StartAsync`. If the first connect fails, the host start fails. When the host stops, the client stops like `DisposeAsync` (see "Stop"): it waits for the running handlers, up to `ClientOptions.StopTimeout`, and then closes the connection. The broker then returns the unacked messages to the queue. The host waits for this up to its `HostOptions.ShutdownTimeout` (default 30 seconds). Keep `StopTimeout` (default 30 seconds) not longer than that time. Otherwise the host goes on with its stop while handlers still run, and the dispose of the host waits for the rest of the client's stop.
+
+The host starts the hosted services in the order that they are registered, and stops them in the reverse order. Call `AddAmqpClient` before you add services that use the client. Then the client is connected when they start, and it stops after they have stopped.
+
+`AmqpClientHealthCheck` reports `Healthy` while the client is connected and `Degraded` while it connects or reconnects. When the client is not started, is stopped or gave up after `MaxRetries`, it reports the failure status of the registration (`Unhealthy` by default):
+
+```csharp
+builder.Services.AddHealthChecks().AddCheck<AmqpClientHealthCheck>("amqp");
+```
+
 ## Encryption
 
 The client can encrypt message bodies, so that the broker keeps only ciphertext on disk. It uses AES-256-GCM:
@@ -199,6 +251,45 @@ Consumers reject messages that are not encrypted. To accept them, set `RequireEn
 A transform or a key provider marks such a message by throwing `MessageDecodeException`, as `StaticKeyRing` does for an unknown key ID. From a transform or key provider, `CryptographicException` and `InvalidDataException` count the same; from a serializer, `JsonException` and `NotSupportedException` do. Any other exception of a transform or key provider counts as a transient failure, for example when a key provider cannot reach its key management service, or gets an error page that does not parse as JSON. A subscription, `ConsumeAsync` and `RpcServerAsync` then wait and requeue the message, for as long as the failure lasts, also with `RequeueOnReject = false`. A subscription and `RpcServerAsync` call `OnError` for each failure; `ConsumeAsync` logs it. A requeued RPC request is not served after its caller has timed out, because `RpcCallAsync` sets its `Expiration`. The wait is 1 second after the first failure in a row and doubles up to 30 seconds; a successful decode resets it. A worker handles one message at a time, so the wait also slows the subscription down while the failure lasts. `StopAsync` and a cancel end the wait at once and requeue the message, and a connection loss ends it too. `GetAsync` puts the message back, unless it is redelivered, and throws the exception. With `NoAck` or `GetAsync(noAck: true)`, the broker has already removed the message, so it is lost.
 
 `GetAsync` and `ConsumeAsync` decrypt and decompress the message before they return it, but `msg.Parse<T>()` runs in your code. If it throws, settle the message yourself.
+
+## Tracing and metrics
+
+The high-level client writes spans to an `ActivitySource` and metrics to a `Meter`, both named `CloudAMQP.AmqpClient`. They follow the OpenTelemetry semantic conventions for messaging and RabbitMQ, version 1.45.0. To export them with the OpenTelemetry SDK:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddSource("CloudAMQP.AmqpClient"))
+    .WithMetrics(metrics => metrics.AddMeter("CloudAMQP.AmqpClient"));
+```
+
+| Span | Kind | Covers |
+|---|---|---|
+| `publish <exchange>` | Producer | `PublishAsync` until the confirm, `PublishAndForgetAsync` until the message is buffered. To the default exchange, the name has the routing key. |
+| `process <queue>` | Consumer | A subscription handler, and the ack or reject after it |
+| `process <queue>` | Server | The handler of `RpcServerAsync`, and the reply |
+| `receive <queue>` | Client | `GetAsync` |
+| `call <queue>` | Client | `RpcCallAsync`, until the reply |
+
+The spans have the attributes `messaging.system.name` (`rabbitmq`), `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (exchange, routing key and, on consume, queue, joined with `:`), `rabbitmq.destination.routing_key`, `messaging.message.id`, `messaging.message.conversation_id` (the correlation ID), `server.address` and `server.port`. The spans of a received message also have `rabbitmq.message.delivery_tag` and `messaging.message.body.size`, and a `process` span has `amqp.client.settle.outcome`: `ack`, `reject` or `requeue`, unless the handler settled the message itself. A span that fails has the status Error and `error.type`, the name of the exception type.
+
+A publish and an RPC call add the trace context to the message headers, with `DistributedContextPropagator.Current`: by default `traceparent`, `tracestate` and `baggage`. A header that the message already has is kept. The `process` span is a child of the context in the headers, so a trace goes from the publisher to the handler. The `receive` span of `GetAsync` is a child of the current span of the caller, with a link to the publisher. A `GetAsync` that finds the queue empty makes no span and no measurement. Messages from `ConsumeAsync` get no span. A message without trace headers starts a new trace, also when you subscribed inside a span.
+
+`AesGcmEncryption` does not encrypt or authenticate these headers. Anyone who can read the message can read the trace context, and it can be changed in transit without the decryption failing.
+
+| Metric | Type | Unit | Records |
+|---|---|---|---|
+| `messaging.client.sent.messages` | Counter | `{message}` | Publishes and RPC calls, with `error.type` when they failed |
+| `messaging.client.operation.duration` | Histogram | `s` | Duration of a publish (until the confirm for `PublishAsync`), `GetAsync` and an RPC call |
+| `messaging.client.consumed.messages` | Counter | `{message}` | Messages given to a handler, `GetAsync` or `ConsumeAsync` |
+| `messaging.process.duration` | Histogram | `s` | Duration of a subscription or RPC server handler, with the ack or reject |
+| `amqp.client.publish.confirms` | Counter | `{confirm}` | Confirms of `PublishAsync`, with `amqp.client.confirm.outcome`: `ack` or `nack` |
+| `amqp.client.settled.messages` | Counter | `{message}` | Acks and rejects that the client sends itself, not those of your handler, with `amqp.client.settle.outcome`: `ack`, `reject` or `requeue` |
+| `amqp.client.decode.errors` | Counter | `{error}` | Messages that the client could not decrypt, decompress or read, with `error.type` |
+| `amqp.client.reconnects` | Counter | `{reconnect}` | Reconnects after a connection loss |
+
+The metrics have the attributes `messaging.system.name`, `server.address`, `server.port` and, where it applies, `messaging.operation.name`. They do not have the destination, because its routing key can take many values.
+
+When nothing listens to the source and the meter, the client does not create spans, does not add headers and does not allocate more memory. The low-level `AmqpConnection` and `AmqpChannel` write no spans or metrics.
 
 ## Native AOT and trimming
 

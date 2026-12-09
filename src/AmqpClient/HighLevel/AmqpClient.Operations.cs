@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -131,12 +132,69 @@ public sealed partial class AmqpClient
     /// code, when the message was not sent because the channel closed 3 times before the client
     /// could send it.
     /// </exception>
-    public async Task PublishAsync<T>(
+    public Task PublishAsync<T>(
         T body,
         string exchange,
         string routingKey = "",
         Properties? properties = null,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Publishing
+            ? PublishTracedAsync(body, exchange, routingKey, properties, true, cancellationToken)
+            : PublishCoreAsync(body, exchange, routingKey, properties, cancellationToken);
+
+    private async Task PublishTracedAsync<T>(
+        T body,
+        string exchange,
+        string routingKey,
+        Properties? properties,
+        bool confirm,
+        CancellationToken cancellationToken
+    )
+    {
+        Activity? activity = StartActivity(
+            ActivityKind.Producer,
+            "publish",
+            "send",
+            exchange,
+            routingKey,
+            null
+        );
+        if (activity is not null)
+            properties = Telemetry.Inject(activity, properties);
+        long started = Stopwatch.GetTimestamp();
+        Exception? error = null;
+        try
+        {
+            await (
+                confirm
+                    ? PublishCoreAsync(body, exchange, routingKey, properties, cancellationToken)
+                    : PublishAndForgetCoreAsync(
+                        body,
+                        exchange,
+                        routingKey,
+                        properties,
+                        cancellationToken
+                    )
+            ).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
+        finally
+        {
+            Published(activity, "publish", started, error, confirm);
+        }
+    }
+
+    private async Task PublishCoreAsync<T>(
+        T body,
+        string exchange,
+        string routingKey,
+        Properties? properties,
+        CancellationToken cancellationToken
     )
     {
         (ReadOnlyMemory<byte> bytes, Properties props) = await EncodeAsync(
@@ -210,12 +268,23 @@ public sealed partial class AmqpClient
     /// The message was not sent, because the channel closed 3 times before the client could send
     /// it.
     /// </exception>
-    public async Task PublishAndForgetAsync<T>(
+    public Task PublishAndForgetAsync<T>(
         T body,
         string exchange,
         string routingKey = "",
         Properties? properties = null,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Publishing
+            ? PublishTracedAsync(body, exchange, routingKey, properties, false, cancellationToken)
+            : PublishAndForgetCoreAsync(body, exchange, routingKey, properties, cancellationToken);
+
+    private async Task PublishAndForgetCoreAsync<T>(
+        T body,
+        string exchange,
+        string routingKey,
+        Properties? properties,
+        CancellationToken cancellationToken
     )
     {
         (ReadOnlyMemory<byte> bytes, Properties props) = await EncodeAsync(
@@ -437,10 +506,66 @@ public sealed partial class AmqpClient
     /// <paramref name="noAck"/>, the broker has already removed the message. After the get,
     /// <see cref="Message.Parse{T}"/> runs in your code: settle the message when it throws.
     /// </remarks>
-    public async Task<Message?> GetAsync(
+    public Task<Message?> GetAsync(
         string queue,
         bool noAck = false,
         CancellationToken cancellationToken = default
+    ) =>
+        Telemetry.Receiving
+            ? GetTracedAsync(queue, noAck, cancellationToken)
+            : GetCoreAsync(queue, noAck, cancellationToken);
+
+    private async Task<Message?> GetTracedAsync(
+        string queue,
+        bool noAck,
+        CancellationToken cancellationToken
+    )
+    {
+        DateTimeOffset startTime = DateTimeOffset.UtcNow;
+        long started = Stopwatch.GetTimestamp();
+        Message? message = null;
+        Exception? error = null;
+        try
+        {
+            message = await GetCoreAsync(queue, noAck, cancellationToken).ConfigureAwait(false);
+            return message;
+        }
+        catch (Exception e)
+        {
+            error = e;
+            throw;
+        }
+        finally
+        {
+            if (message is not null || error is not null)
+            {
+                ActivityContext producer =
+                    message is not null && Telemetry.Source.HasListeners()
+                        ? Telemetry.Extract(message.Properties)
+                        : default;
+                using Activity? activity = StartActivity(
+                    ActivityKind.Client,
+                    "receive",
+                    "receive",
+                    message?.Exchange ?? "",
+                    message?.RoutingKey ?? "",
+                    queue,
+                    links: producer == default ? null : [new ActivityLink(producer)],
+                    startTime: startTime
+                );
+                if (activity is not null && message is not null)
+                    Telemetry.SetMessage(activity, message);
+                if (error is not null)
+                    Telemetry.Fail(activity, error);
+                RecordDuration(Telemetry.OperationDuration, "receive", "receive", started, error);
+            }
+        }
+    }
+
+    private async Task<Message?> GetCoreAsync(
+        string queue,
+        bool noAck,
+        CancellationToken cancellationToken
     )
     {
         Message? message = null;
@@ -461,16 +586,16 @@ public sealed partial class AmqpClient
         }
         catch (Exception e)
         {
-            await message
-                .RejectAsync(
-                    requeue: (
-                        e is OperationCanceledException && cancellationToken.IsCancellationRequested
-                    ) || (e is not MessageDecodeException && !message.Redelivered),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
+            bool cancelled =
+                e is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            if (!cancelled)
+                CountDecodeError("receive", e);
+            bool requeue = cancelled || (e is not MessageDecodeException && !message.Redelivered);
+            await message.RejectAsync(requeue, CancellationToken.None).ConfigureAwait(false);
+            CountSettled(message, requeue ? "requeue" : "reject");
             throw;
         }
+        CountConsumed("receive");
         return message;
     }
 

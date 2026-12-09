@@ -15,5 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AmqpClient/AmqpClient.csproj" />
+    <ProjectReference Include="../../src/AmqpClient.Hosting/AmqpClient.Hosting.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 </Project>
