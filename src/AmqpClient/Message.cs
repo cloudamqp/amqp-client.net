@@ -81,9 +81,10 @@ public sealed class Message
     internal MessageCodecs? Codecs { get; set; }
 
     /// <summary>
-    /// Runs once when an ack, nack or reject is buffered, or is called on a closed channel.
+    /// Runs once when an ack, nack or reject is buffered, or is called on a closed channel. The
+    /// argument is true for a nack or reject with requeue.
     /// </summary>
-    internal Action? Settling;
+    internal Action<bool>? Settling;
 
     /// <summary>The body decoded as UTF-8.</summary>
     public string BodyString => Encoding.UTF8.GetString(Body.Span);
@@ -107,7 +108,7 @@ public sealed class Message
     /// cancel can also come after the frame is buffered. Then the broker still gets the ack.
     /// </remarks>
     public ValueTask AckAsync(CancellationToken cancellationToken = default) =>
-        SettleAsync(Method.BasicAck, 0, cancellationToken);
+        SettleAsync(Method.BasicAck, 0, false, cancellationToken);
 
     /// <summary>
     /// Rejects the message. Without requeue, the broker dead-letters or drops it. Only the first
@@ -120,7 +121,7 @@ public sealed class Message
     public ValueTask RejectAsync(
         bool requeue = false,
         CancellationToken cancellationToken = default
-    ) => SettleAsync(Method.BasicReject, AmqpChannel.Bits(requeue), cancellationToken);
+    ) => SettleAsync(Method.BasicReject, AmqpChannel.Bits(requeue), requeue, cancellationToken);
 
     /// <summary>
     /// Negatively acknowledges the message, the same as reject. Only the first ack, nack or reject
@@ -133,17 +134,23 @@ public sealed class Message
     public ValueTask NackAsync(
         bool requeue = false,
         CancellationToken cancellationToken = default
-    ) => SettleAsync(Method.BasicNack, AmqpChannel.Bits(false, requeue), cancellationToken);
+    ) =>
+        SettleAsync(Method.BasicNack, AmqpChannel.Bits(false, requeue), requeue, cancellationToken);
 
-    private ValueTask SettleAsync(uint method, byte bits, CancellationToken cancellationToken)
+    private ValueTask SettleAsync(
+        uint method,
+        byte bits,
+        bool requeue,
+        CancellationToken cancellationToken
+    )
     {
         if (NoAck || IsSettled)
             return ValueTask.CompletedTask;
         if (Channel.IsClosed)
-            Interlocked.Exchange(ref Settling, null)?.Invoke();
+            Interlocked.Exchange(ref Settling, null)?.Invoke(requeue);
         Channel.ThrowIfClosed();
         return Channel.Connection.WriteAsync(
-            (message: this, method, bits),
+            (message: this, method, bits, requeue),
             static (output, s) =>
             {
                 Message m = s.message;
@@ -155,7 +162,7 @@ public sealed class Message
                 w.WriteUInt8(s.bits);
                 FrameWriter.Finish(output, 9);
                 Volatile.Write(ref m._settled, 1);
-                Interlocked.Exchange(ref m.Settling, null)?.Invoke();
+                Interlocked.Exchange(ref m.Settling, null)?.Invoke(s.requeue);
             },
             cancellationToken
         );

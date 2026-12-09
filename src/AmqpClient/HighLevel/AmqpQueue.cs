@@ -94,7 +94,7 @@ public sealed class AmqpQueue
     /// it can never be decoded, and otherwise requeued after a wait, as a subscription does (see
     /// <see cref="IMessageTransform.DecodeAsync"/>). <see cref="Message.Parse{T}"/> runs in your
     /// loop: settle the message when it throws. On a stream, after a reconnect, it continues at
-    /// the first message that you have not settled.
+    /// the first message that you have not settled or have requeued.
     /// </summary>
     public async IAsyncEnumerable<Message> ConsumeAsync(
         ushort prefetch = 20,

@@ -565,6 +565,102 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task A_stream_subscription_delivers_a_message_again_whose_handler_threw_while_disconnected()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        int failed = 0;
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions
+            {
+                Logger = new LogHook("HandlerFailed", () => Interlocked.Increment(ref failed)),
+            }
+        );
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await StreamAsync(client, names);
+        await direct.PublishAsync("one", "", queue.Name, cancellationToken: Wait.Ct);
+        await direct.PublishAsync("two", "", queue.Name, cancellationToken: Wait.Ct);
+        var started = Wait.Signal();
+        var release = Wait.Signal();
+        var received = new ConcurrentQueue<string>();
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                received.Enqueue(m.BodyString);
+                if (received.Count == 1)
+                {
+                    started.TrySetResult();
+                    await release.Task;
+                    throw new InvalidOperationException("handler failed");
+                }
+            },
+            new SubscribeOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = "first" },
+            },
+            Wait.Ct
+        );
+        await Wait.For(started.Task);
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        release.TrySetResult();
+        await Wait.UntilAsync(() => Volatile.Read(ref failed) == 1, "the failed handler");
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        await Wait.UntilAsync(() => received.Contains("two"), "the message after the reject");
+        Assert.Equal(["one", "one", "two"], received.ToArray());
+    }
+
+    [Fact]
+    public async Task A_stream_subscription_delivers_a_requeued_message_again_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await StreamAsync(client, names);
+        await direct.PublishAsync("one", "", queue.Name, cancellationToken: Wait.Ct);
+        await direct.PublishAsync("two", "", queue.Name, cancellationToken: Wait.Ct);
+        await direct.PublishAsync("three", "", queue.Name, cancellationToken: Wait.Ct);
+        var started = Wait.Signal();
+        var release = Wait.Signal();
+        var received = new ConcurrentQueue<string>();
+        await queue.SubscribeAsync(
+            async m =>
+            {
+                received.Enqueue(m.BodyString);
+                if (received.Count == 1)
+                    throw new InvalidOperationException("handler failed");
+                if (received.Count == 2)
+                {
+                    started.TrySetResult();
+                    await release.Task;
+                }
+            },
+            new SubscribeOptions
+            {
+                Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = "first" },
+            },
+            Wait.Ct
+        );
+        await Wait.For(started.Task);
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        release.TrySetResult();
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        await Wait.UntilAsync(() => received.Contains("three"), "the last message");
+        Assert.Equal(["one", "two", "one", "two", "three"], received.ToArray());
+    }
+
+    [Fact]
     public async Task ConsumeAsync_on_a_stream_resumes_after_its_last_acked_message()
     {
         await using var names = new Names();
