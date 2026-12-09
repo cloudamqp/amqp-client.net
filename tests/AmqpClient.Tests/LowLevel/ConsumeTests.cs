@@ -569,6 +569,58 @@ public class ConsumeTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Method_and_header_frames_split_across_buffer_segments_are_read_intact()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        Task<AmqpConsumer> consume = ch.BasicConsumeAsync("q", cancellationToken: Ct);
+        Assert.Equal(Method.BasicConsume, (await broker.ReadAsync(Ct)).Method);
+        await broker.SendAsync(ch.Id, Method.BasicConsumeOk, [1, (byte)'t'], Ct);
+        AmqpConsumer consumer = await Within(consume);
+        const int count = 10_000;
+        using var deliveries = new MemoryStream();
+        for (int i = 1; i <= count; i++)
+        {
+            byte[] body = FakeBroker.U32((uint)i);
+            byte[] deliver =
+            [
+                1,
+                (byte)'t',
+                .. FakeBroker.U64((ulong)i),
+                0,
+                0,
+                .. FakeBroker.ShortString(new string('k', i % 61)),
+            ];
+            byte[] header =
+            [
+                .. FakeBroker.U16(60),
+                0,
+                0,
+                .. FakeBroker.U64((ulong)body.Length),
+                0,
+                0x80, // message-id
+                .. FakeBroker.ShortString($"m{i}"),
+            ];
+            deliveries.Write(FakeBroker.MethodFrame(ch.Id, Method.BasicDeliver, deliver));
+            deliveries.Write(FakeBroker.EncodeFrame(FrameType.Header, ch.Id, header));
+            deliveries.Write(FakeBroker.EncodeFrame(FrameType.Body, ch.Id, body));
+        }
+
+        Task send = broker.SendFramesAsync(deliveries.ToArray(), Ct);
+
+        for (int i = 1; i <= count; i++)
+        {
+            Message msg = await consumer.Reader.ReadAsync(Ct);
+            Assert.Equal((ulong)i, msg.DeliveryTag);
+            Assert.Equal(new string('k', i % 61), msg.RoutingKey);
+            Assert.Equal($"m{i}", msg.Properties.MessageId);
+            Assert.Equal(FakeBroker.U32((uint)i), msg.Body.ToArray());
+        }
+        await Within(send);
+    }
+
+    [Fact]
     public async Task Tx_commit_publishes_and_rollback_discards()
     {
         AmqpChannel ch = await OpenChannelAsync();

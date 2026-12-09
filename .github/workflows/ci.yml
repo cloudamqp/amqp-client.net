@@ -19,6 +19,24 @@ jobs:
     steps:
       - name: Install LavinMQ
         uses: cloudamqp/lavinmq-action@dbbcfa93ea302d74041c1e93a6d528f35dfd29d0 # v1.1.1
+      - name: Enable TLS in LavinMQ with a throwaway CA
+        working-directory: ${{ runner.temp }}
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=test-ca \
+            -keyout ca.key -out ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout key.pem -out cert.csr
+          openssl x509 -req -in cert.csr -CA ca.pem -CAkey ca.key -days 1 \
+            -extfile <(echo subjectAltName=DNS:localhost) -out cert.pem
+          sudo install -o lavinmq -m 600 cert.pem key.pem /etc/lavinmq/
+          sudo mkdir -p /etc/systemd/system/lavinmq.service.d
+          sudo tee /etc/systemd/system/lavinmq.service.d/tls.conf <<'EOF'
+          [Service]
+          ExecStart=
+          ExecStart=/usr/bin/lavinmq -c /etc/lavinmq/lavinmq.ini \
+            --amqps-port 5671 --cert /etc/lavinmq/cert.pem --key /etc/lavinmq/key.pem
+          EOF
+          sudo systemctl daemon-reload
+          sudo systemctl restart lavinmq
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -34,6 +52,9 @@ jobs:
       - name: Build (warnings are errors)
         run: dotnet build -c Release
       - name: Test with coverage
+        env:
+          AMQPS_URL: amqps://guest:guest@localhost:5671
+          AMQPS_CA_CERT: ${{ runner.temp }}/ca.pem
         run: >-
           dotnet test -c Release --no-build --project tests/AmqpClient.Tests --
           --coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml
