@@ -97,6 +97,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
     private async Task StartCoreAsync(CancellationToken cancellationToken)
     {
         Volatile.Write(ref _started, 1);
+        if (_connectionOptions is { Tls: true, VerifyPeer: false, CertificateValidation: null })
+            Log.PeerNotVerified(_logger, _connectionOptions.ToString());
         try
         {
             // StopAsync cancels a first connect that is still in progress
