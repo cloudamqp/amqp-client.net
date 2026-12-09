@@ -293,6 +293,14 @@ public class ConnectionOptionsTests
     }
 
     [Fact]
+    public void IPv6_literal_host_is_parsed_without_brackets()
+    {
+        var o = ConnectionOptions.Parse("amqp://guest:guest@[::1]:5673/");
+        Assert.Equal("::1", o.Host);
+        Assert.Equal(5673, o.Port);
+    }
+
+    [Fact]
     public void ToString_brackets_an_IPv6_host() =>
         Assert.Equal(
             "amqp://guest@[::1]:5672/%2F",

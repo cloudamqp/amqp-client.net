@@ -68,6 +68,24 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Connect_to_an_IPv6_literal_reaches_the_host()
+    {
+        using var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        Task<AmqpConnection> connect = AmqpConnection.ConnectAsync($"amqp://[::1]:{port}/", Ct);
+
+        using (TcpClient peer = await listener.AcceptTcpClientAsync(Ct))
+        {
+            byte[] header = new byte[8];
+            await peer.GetStream().ReadExactlyAsync(header, Ct);
+            Assert.Equal([.. "AMQP"u8, 0, 0, 9, 1], header);
+        }
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(connect));
+    }
+
+    [Fact]
     public async Task Connect_times_out_when_the_server_never_answers()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
