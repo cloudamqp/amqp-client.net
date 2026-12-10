@@ -379,7 +379,8 @@ public sealed class Subscription : IAsyncDisposable
         {
             await _handler!(message).ConfigureAwait(false);
             if (!message.IsSettled)
-                await SettleAsync(message, message.AckAsync(), "ack", null).ConfigureAwait(false);
+                await SettleAsync(message, static m => m.AckAsync(), "ack", null)
+                    .ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A failing handler must not stop the subscription
         catch (Exception e)
@@ -408,7 +409,7 @@ public sealed class Subscription : IAsyncDisposable
         {
             await _handler!(message).ConfigureAwait(false);
             if (!message.IsSettled)
-                await SettleAsync(message, message.AckAsync(), "ack", activity)
+                await SettleAsync(message, static m => m.AckAsync(), "ack", activity)
                     .ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A failing handler must not stop the subscription
@@ -435,7 +436,7 @@ public sealed class Subscription : IAsyncDisposable
             _options.RequeueOnReject && !message.Redelivered && error is not MessageDecodeException;
         await SettleAsync(
                 message,
-                message.RejectAsync(requeue),
+                requeue ? static m => m.RejectAsync(true) : static m => m.RejectAsync(false),
                 requeue ? "requeue" : "reject",
                 activity
             )
@@ -505,14 +506,14 @@ public sealed class Subscription : IAsyncDisposable
 
     private async Task SettleAsync(
         Message message,
-        ValueTask settle,
+        Func<Message, ValueTask> settle,
         string outcome,
         Activity? activity
     )
     {
         try
         {
-            await settle.ConfigureAwait(false);
+            await settle(message).ConfigureAwait(false);
         }
         catch (AmqpException e)
         {
