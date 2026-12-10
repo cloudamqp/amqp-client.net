@@ -394,9 +394,25 @@ public class FieldTableTests
         Assert.Equal(FieldTable.Size(table), FieldTable.Write(buffer, table));
     }
 
+    [Fact]
+    public void Type_tags_L_and_U_of_amqp_0_9_decode_as_signed_integers()
+    {
+        byte[] content =
+        [
+            .. (byte[])[1, (byte)'a', (byte)'L', 0xFF, 0xFF, 0xFF, 0xFD, 0xE7, 0x8E, 0xE6, 0x00],
+            .. (byte[])[1, (byte)'b', (byte)'U', 0xFB, 0x2E],
+            .. (byte[])[1, (byte)'c', (byte)'t', 1],
+        ];
+
+        Dictionary<string, object?> table = FieldTable.Read(content);
+
+        Assert.Equal(-9_000_000_000L, table["a"]);
+        Assert.Equal((short)-1234, table["b"]);
+        Assert.Equal(true, table["c"]);
+    }
+
     [Theory]
     [InlineData((byte)'Z')]
-    [InlineData((byte)'U')]
     [InlineData((byte)0)]
     public void Unknown_type_tag_throws_format_exception(byte tag)
     {
