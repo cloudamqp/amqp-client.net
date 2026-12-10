@@ -1,0 +1,8 @@
+#nullable enable
+CloudAMQP.Amqp.AmqpClientHealthCheck
+CloudAMQP.Amqp.AmqpClientHealthCheck.AmqpClientHealthCheck(CloudAMQP.Amqp.AmqpClient! client) -> void
+CloudAMQP.Amqp.AmqpClientHealthCheck.CheckHealthAsync(Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckContext! context, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult>!
+CloudAMQP.Amqp.AmqpClientServiceCollectionExtensions
+static CloudAMQP.Amqp.AmqpClientServiceCollectionExtensions.AddAmqpClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, CloudAMQP.Amqp.ConnectionOptions! connectionOptions, CloudAMQP.Amqp.ClientOptions? options = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static CloudAMQP.Amqp.AmqpClientServiceCollectionExtensions.AddAmqpClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! connectionName = "Amqp", CloudAMQP.Amqp.ClientOptions? options = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static CloudAMQP.Amqp.AmqpClientServiceCollectionExtensions.AddAmqpClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Func<System.IServiceProvider!, CloudAMQP.Amqp.AmqpClient!>! factory) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

@@ -1,0 +1,488 @@
+#nullable enable
+CloudAMQP.Amqp.AesGcmEncryption
+CloudAMQP.Amqp.AesGcmEncryption.AesGcmEncryption(CloudAMQP.Amqp.IEncryptionKeyProvider! keys) -> void
+CloudAMQP.Amqp.AesGcmEncryption.AesGcmEncryption(string! keyId, System.ReadOnlyMemory<byte> key) -> void
+CloudAMQP.Amqp.AesGcmEncryption.DecodeAsync(System.ReadOnlyMemory<byte> body, CloudAMQP.Amqp.MessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.AesGcmEncryption.EncodeAsync(System.ReadOnlyMemory<byte> body, CloudAMQP.Amqp.MessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.AesGcmEncryption.RequireEncryption.get -> bool
+CloudAMQP.Amqp.AesGcmEncryption.RequireEncryption.init -> void
+CloudAMQP.Amqp.AmqpChannel
+CloudAMQP.Amqp.AmqpChannel.BasicAckAsync(ulong deliveryTag, bool multiple = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpChannel.BasicCancelAsync(string! consumerTag, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.BasicConsumeAsync(string! queue, bool noAck = false, bool exclusive = false, string! consumerTag = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpConsumer!>!
+CloudAMQP.Amqp.AmqpChannel.BasicGetAsync(string! queue, bool noAck = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Message?>!
+CloudAMQP.Amqp.AmqpChannel.BasicNackAsync(ulong deliveryTag, bool multiple = false, bool requeue = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpChannel.BasicPublishAsync(System.ReadOnlyMemory<byte> body, string! exchange, string! routingKey, CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpChannel.BasicPublishConfirmAsync(System.ReadOnlyMemory<byte> body, string! exchange, string! routingKey, CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpChannel.BasicQosAsync(ushort prefetchCount, uint prefetchSize = 0, bool global = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.BasicRecoverAsync(bool requeue = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.BasicRejectAsync(ulong deliveryTag, bool requeue = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpChannel.CloseAsync(string! reason = "", ushort code = 200) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.Closed -> System.Action<CloudAMQP.Amqp.AmqpChannel!, System.Exception!>?
+CloudAMQP.Amqp.AmqpChannel.CloseReason.get -> System.Exception?
+CloudAMQP.Amqp.AmqpChannel.ConfirmMode.get -> bool
+CloudAMQP.Amqp.AmqpChannel.ConfirmSelectAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.Connection.get -> CloudAMQP.Amqp.AmqpConnection!
+CloudAMQP.Amqp.AmqpChannel.DisposeAsync() -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpChannel.ExchangeBindAsync(string! destination, string! source, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.ExchangeDeclareAsync(string! name, string! type, bool durable = true, bool autoDelete = false, bool internal = false, bool passive = false, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.ExchangeDeleteAsync(string! name, bool ifUnused = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.ExchangeUnbindAsync(string! destination, string! source, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.Id.get -> ushort
+CloudAMQP.Amqp.AmqpChannel.IsClosed.get -> bool
+CloudAMQP.Amqp.AmqpChannel.MessageReturned -> System.Action<CloudAMQP.Amqp.ReturnedMessage!>?
+CloudAMQP.Amqp.AmqpChannel.QueueBindAsync(string! queue, string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.QueueDeclareAsync(string! name = "", bool durable = true, bool exclusive = false, bool autoDelete = false, bool passive = false, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.QueueDeclareResult>!
+CloudAMQP.Amqp.AmqpChannel.QueueDeleteAsync(string! queue, bool ifUnused = false, bool ifEmpty = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
+CloudAMQP.Amqp.AmqpChannel.QueuePurgeAsync(string! queue, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
+CloudAMQP.Amqp.AmqpChannel.QueueUnbindAsync(string! queue, string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.TxCommitAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.TxRollbackAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.TxSelectAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.UnconfirmedCount.get -> int
+CloudAMQP.Amqp.AmqpChannel.WaitForConfirmsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+CloudAMQP.Amqp.AmqpClient
+CloudAMQP.Amqp.AmqpClient.AmqpClient(CloudAMQP.Amqp.ConnectionOptions! connectionOptions, CloudAMQP.Amqp.ClientOptions? options = null) -> void
+CloudAMQP.Amqp.AmqpClient.AmqpClient(string! uri, CloudAMQP.Amqp.ClientOptions? options = null) -> void
+CloudAMQP.Amqp.AmqpClient.BindAsync(string! queue, string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.BindExchangeAsync(string! destination, string! source, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.Codecs.get -> CloudAMQP.Amqp.MessageCodecs!
+CloudAMQP.Amqp.AmqpClient.Connection.get -> CloudAMQP.Amqp.AmqpConnection?
+CloudAMQP.Amqp.AmqpClient.DefaultExchange.get -> CloudAMQP.Amqp.AmqpExchange!
+CloudAMQP.Amqp.AmqpClient.DeleteExchangeAsync(string! exchange, bool ifUnused = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.DeleteQueueAsync(string! queue, bool ifUnused = false, bool ifEmpty = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
+CloudAMQP.Amqp.AmqpClient.DirectExchangeAsync(string! name = "amq.direct", CloudAMQP.Amqp.ExchangeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpClient.DisposeAsync() -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpClient.ExchangeAsync(string! name, string! type, CloudAMQP.Amqp.ExchangeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpClient.FanoutExchangeAsync(string! name = "amq.fanout", CloudAMQP.Amqp.ExchangeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpClient.GetAsync(string! queue, bool noAck = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Message?>!
+CloudAMQP.Amqp.AmqpClient.HeadersExchangeAsync(string! name = "amq.headers", CloudAMQP.Amqp.ExchangeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpClient.IsConnected.get -> bool
+CloudAMQP.Amqp.AmqpClient.IsStarted.get -> bool
+CloudAMQP.Amqp.AmqpClient.PublishAndForgetAsync<T>(T body, string! exchange, string! routingKey = "", CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.PublishAsync<T>(T body, string! exchange, string! routingKey = "", CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.PurgeQueueAsync(string! queue, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
+CloudAMQP.Amqp.AmqpClient.QueueAsync(string! name = "", CloudAMQP.Amqp.QueueOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpQueue!>!
+CloudAMQP.Amqp.AmqpClient.RpcCallAsync<T>(string! queue, T request, System.TimeSpan? timeout = null, CloudAMQP.Amqp.Properties? properties = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Message!>!
+CloudAMQP.Amqp.AmqpClient.RpcServerAsync<TRequest, TResponse>(string! queue, System.Func<TRequest?, System.Threading.Tasks.Task<TResponse>!>! handler, CloudAMQP.Amqp.SubscribeOptions? options = null, CloudAMQP.Amqp.QueueOptions? queueOptions = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Subscription!>!
+CloudAMQP.Amqp.AmqpClient.StartAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.StopAsync() -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.SubscribeAsync(string! queue, System.Func<CloudAMQP.Amqp.Message!, System.Threading.Tasks.Task!>! handler, CloudAMQP.Amqp.SubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Subscription!>!
+CloudAMQP.Amqp.AmqpClient.TopicExchangeAsync(string! name = "amq.topic", CloudAMQP.Amqp.ExchangeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpClient.UnbindAsync(string! queue, string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.UnbindExchangeAsync(string! destination, string! source, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpClient.WaitForConfirmsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+CloudAMQP.Amqp.AmqpConnection
+CloudAMQP.Amqp.AmqpConnection.Blocked -> System.Action<string!>?
+CloudAMQP.Amqp.AmqpConnection.ChannelMax.get -> int
+CloudAMQP.Amqp.AmqpConnection.CloseAsync(string! reason = "", ushort code = 200) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpConnection.Completion.get -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpConnection.DisposeAsync() -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpConnection.FrameMax.get -> int
+CloudAMQP.Amqp.AmqpConnection.Heartbeat.get -> int
+CloudAMQP.Amqp.AmqpConnection.IsBlocked.get -> bool
+CloudAMQP.Amqp.AmqpConnection.IsClosed.get -> bool
+CloudAMQP.Amqp.AmqpConnection.OpenChannelAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpChannel!>!
+CloudAMQP.Amqp.AmqpConnection.Options.get -> CloudAMQP.Amqp.ConnectionOptions!
+CloudAMQP.Amqp.AmqpConnection.ServerProperties.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>!
+CloudAMQP.Amqp.AmqpConnection.Unblocked -> System.Action?
+CloudAMQP.Amqp.AmqpConnection.UpdateSecretAsync(string! secret, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpConnection.WaitWhileBlockedAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpConsumer
+CloudAMQP.Amqp.AmqpConsumer.CancelAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpConsumer.Channel.get -> CloudAMQP.Amqp.AmqpChannel!
+CloudAMQP.Amqp.AmqpConsumer.Completion.get -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpConsumer.DisposeAsync() -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.AmqpConsumer.NoAck.get -> bool
+CloudAMQP.Amqp.AmqpConsumer.Queue.get -> string!
+CloudAMQP.Amqp.AmqpConsumer.ReadAllAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<CloudAMQP.Amqp.Message!>!
+CloudAMQP.Amqp.AmqpConsumer.Reader.get -> System.Threading.Channels.ChannelReader<CloudAMQP.Amqp.Message!>!
+CloudAMQP.Amqp.AmqpConsumer.Tag.get -> string!
+CloudAMQP.Amqp.AmqpException
+CloudAMQP.Amqp.AmqpException.AmqpException() -> void
+CloudAMQP.Amqp.AmqpException.AmqpException(string! message) -> void
+CloudAMQP.Amqp.AmqpException.AmqpException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.AmqpExchange
+CloudAMQP.Amqp.AmqpExchange.BindAsync(CloudAMQP.Amqp.AmqpExchange! source, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpExchange.BindAsync(string! source, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpExchange.Client.get -> CloudAMQP.Amqp.AmqpClient!
+CloudAMQP.Amqp.AmqpExchange.DeleteAsync(bool ifUnused = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpExchange.Name.get -> string!
+CloudAMQP.Amqp.AmqpExchange.PublishAndForgetAsync<T>(T body, string! routingKey = "", CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpExchange.PublishAsync<T>(T body, string! routingKey = "", CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpExchange.Type.get -> string!
+CloudAMQP.Amqp.AmqpExchange.UnbindAsync(string! source, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpExchange!>!
+CloudAMQP.Amqp.AmqpProtocolException
+CloudAMQP.Amqp.AmqpProtocolException.AmqpProtocolException() -> void
+CloudAMQP.Amqp.AmqpProtocolException.AmqpProtocolException(string! message) -> void
+CloudAMQP.Amqp.AmqpProtocolException.AmqpProtocolException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.AmqpQueue
+CloudAMQP.Amqp.AmqpQueue.BindAsync(CloudAMQP.Amqp.AmqpExchange! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpQueue!>!
+CloudAMQP.Amqp.AmqpQueue.BindAsync(string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpQueue!>!
+CloudAMQP.Amqp.AmqpQueue.Client.get -> CloudAMQP.Amqp.AmqpClient!
+CloudAMQP.Amqp.AmqpQueue.ConsumeAsync(ushort prefetch = 20, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<CloudAMQP.Amqp.Message!>!
+CloudAMQP.Amqp.AmqpQueue.DeleteAsync(bool ifUnused = false, bool ifEmpty = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
+CloudAMQP.Amqp.AmqpQueue.GetAsync(bool noAck = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Message?>!
+CloudAMQP.Amqp.AmqpQueue.Name.get -> string!
+CloudAMQP.Amqp.AmqpQueue.PublishAndForgetAsync<T>(T body, CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpQueue.PublishAsync<T>(T body, CloudAMQP.Amqp.Properties? properties = null, bool mandatory = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpQueue.PurgeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
+CloudAMQP.Amqp.AmqpQueue.SubscribeAsync(System.Func<CloudAMQP.Amqp.Message!, System.Threading.Tasks.Task!>! handler, CloudAMQP.Amqp.SubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Subscription!>!
+CloudAMQP.Amqp.AmqpQueue.UnbindAsync(CloudAMQP.Amqp.AmqpExchange! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpQueue!>!
+CloudAMQP.Amqp.AmqpQueue.UnbindAsync(string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpQueue!>!
+CloudAMQP.Amqp.ChannelClosedException
+CloudAMQP.Amqp.ChannelClosedException.ChannelClosedException() -> void
+CloudAMQP.Amqp.ChannelClosedException.ChannelClosedException(string! message) -> void
+CloudAMQP.Amqp.ChannelClosedException.ChannelClosedException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.ChannelClosedException.ChannelClosedException(ushort channelId, ushort replyCode, string! replyText, ushort classId, ushort methodId) -> void
+CloudAMQP.Amqp.ChannelClosedException.ChannelId.get -> ushort
+CloudAMQP.Amqp.ChannelClosedException.ClassId.get -> ushort
+CloudAMQP.Amqp.ChannelClosedException.MethodId.get -> ushort
+CloudAMQP.Amqp.ChannelClosedException.ReplyCode.get -> ushort
+CloudAMQP.Amqp.ChannelClosedException.ReplyText.get -> string!
+CloudAMQP.Amqp.ClientOptions
+CloudAMQP.Amqp.ClientOptions.<Clone>$() -> CloudAMQP.Amqp.ClientOptions!
+CloudAMQP.Amqp.ClientOptions.ClientOptions() -> void
+CloudAMQP.Amqp.ClientOptions.Codecs.get -> CloudAMQP.Amqp.MessageCodecs?
+CloudAMQP.Amqp.ClientOptions.Codecs.init -> void
+CloudAMQP.Amqp.ClientOptions.CredentialsProvider.get -> System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<CloudAMQP.Amqp.Credentials!>>?
+CloudAMQP.Amqp.ClientOptions.CredentialsProvider.init -> void
+CloudAMQP.Amqp.ClientOptions.Equals(CloudAMQP.Amqp.ClientOptions? other) -> bool
+CloudAMQP.Amqp.ClientOptions.Logger.get -> Microsoft.Extensions.Logging.ILogger?
+CloudAMQP.Amqp.ClientOptions.Logger.init -> void
+CloudAMQP.Amqp.ClientOptions.MaxReconnectDelay.get -> System.TimeSpan
+CloudAMQP.Amqp.ClientOptions.MaxReconnectDelay.init -> void
+CloudAMQP.Amqp.ClientOptions.MaxRetries.get -> int?
+CloudAMQP.Amqp.ClientOptions.MaxRetries.init -> void
+CloudAMQP.Amqp.ClientOptions.OnConnected.get -> System.Func<CloudAMQP.Amqp.AmqpClient!, System.Threading.Tasks.Task!>?
+CloudAMQP.Amqp.ClientOptions.OnConnected.init -> void
+CloudAMQP.Amqp.ClientOptions.OnFailed.get -> System.Action<System.Exception!>?
+CloudAMQP.Amqp.ClientOptions.OnFailed.init -> void
+CloudAMQP.Amqp.ClientOptions.ReconnectDelay.get -> System.TimeSpan
+CloudAMQP.Amqp.ClientOptions.ReconnectDelay.init -> void
+CloudAMQP.Amqp.ClientOptions.StopTimeout.get -> System.TimeSpan
+CloudAMQP.Amqp.ClientOptions.StopTimeout.init -> void
+CloudAMQP.Amqp.ConnectionClosedException
+CloudAMQP.Amqp.ConnectionClosedException.ClassId.get -> ushort
+CloudAMQP.Amqp.ConnectionClosedException.ConnectionClosedException() -> void
+CloudAMQP.Amqp.ConnectionClosedException.ConnectionClosedException(string! message) -> void
+CloudAMQP.Amqp.ConnectionClosedException.ConnectionClosedException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.ConnectionClosedException.ConnectionClosedException(ushort replyCode, string! replyText, ushort classId, ushort methodId) -> void
+CloudAMQP.Amqp.ConnectionClosedException.MethodId.get -> ushort
+CloudAMQP.Amqp.ConnectionClosedException.ReplyCode.get -> ushort
+CloudAMQP.Amqp.ConnectionClosedException.ReplyText.get -> string!
+CloudAMQP.Amqp.ConnectionOptions
+CloudAMQP.Amqp.ConnectionOptions.<Clone>$() -> CloudAMQP.Amqp.ConnectionOptions!
+CloudAMQP.Amqp.ConnectionOptions.CertificateValidation.get -> System.Net.Security.RemoteCertificateValidationCallback?
+CloudAMQP.Amqp.ConnectionOptions.CertificateValidation.init -> void
+CloudAMQP.Amqp.ConnectionOptions.ChannelMax.get -> int
+CloudAMQP.Amqp.ConnectionOptions.ChannelMax.init -> void
+CloudAMQP.Amqp.ConnectionOptions.ClientCertificates.get -> System.Security.Cryptography.X509Certificates.X509CertificateCollection?
+CloudAMQP.Amqp.ConnectionOptions.ClientCertificates.init -> void
+CloudAMQP.Amqp.ConnectionOptions.ConnectionName.get -> string?
+CloudAMQP.Amqp.ConnectionOptions.ConnectionName.init -> void
+CloudAMQP.Amqp.ConnectionOptions.ConnectionOptions() -> void
+CloudAMQP.Amqp.ConnectionOptions.ConnectTimeout.get -> System.TimeSpan
+CloudAMQP.Amqp.ConnectionOptions.ConnectTimeout.init -> void
+CloudAMQP.Amqp.ConnectionOptions.Equals(CloudAMQP.Amqp.ConnectionOptions? other) -> bool
+CloudAMQP.Amqp.ConnectionOptions.FrameMax.get -> int
+CloudAMQP.Amqp.ConnectionOptions.FrameMax.init -> void
+CloudAMQP.Amqp.ConnectionOptions.Heartbeat.get -> int?
+CloudAMQP.Amqp.ConnectionOptions.Heartbeat.init -> void
+CloudAMQP.Amqp.ConnectionOptions.Host.get -> string!
+CloudAMQP.Amqp.ConnectionOptions.Host.init -> void
+CloudAMQP.Amqp.ConnectionOptions.Keepalive.get -> (int Idle, int Interval, int Count)?
+CloudAMQP.Amqp.ConnectionOptions.Keepalive.init -> void
+CloudAMQP.Amqp.ConnectionOptions.MaxMessageSize.get -> int
+CloudAMQP.Amqp.ConnectionOptions.MaxMessageSize.init -> void
+CloudAMQP.Amqp.ConnectionOptions.MaxPendingWriteBytes.get -> int
+CloudAMQP.Amqp.ConnectionOptions.MaxPendingWriteBytes.init -> void
+CloudAMQP.Amqp.ConnectionOptions.Password.get -> string!
+CloudAMQP.Amqp.ConnectionOptions.Password.init -> void
+CloudAMQP.Amqp.ConnectionOptions.Port.get -> int
+CloudAMQP.Amqp.ConnectionOptions.Port.init -> void
+CloudAMQP.Amqp.ConnectionOptions.Tls.get -> bool
+CloudAMQP.Amqp.ConnectionOptions.Tls.init -> void
+CloudAMQP.Amqp.ConnectionOptions.User.get -> string!
+CloudAMQP.Amqp.ConnectionOptions.User.init -> void
+CloudAMQP.Amqp.ConnectionOptions.VerifyPeer.get -> bool
+CloudAMQP.Amqp.ConnectionOptions.VerifyPeer.init -> void
+CloudAMQP.Amqp.ConnectionOptions.VirtualHost.get -> string!
+CloudAMQP.Amqp.ConnectionOptions.VirtualHost.init -> void
+CloudAMQP.Amqp.ConsumerCancelledException
+CloudAMQP.Amqp.ConsumerCancelledException.ConsumerCancelledException() -> void
+CloudAMQP.Amqp.ConsumerCancelledException.ConsumerCancelledException(string! message) -> void
+CloudAMQP.Amqp.ConsumerCancelledException.ConsumerCancelledException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.Credentials
+CloudAMQP.Amqp.Credentials.<Clone>$() -> CloudAMQP.Amqp.Credentials!
+CloudAMQP.Amqp.Credentials.Credentials(string! User, string! Password, System.DateTimeOffset? ExpiresAt = null) -> void
+CloudAMQP.Amqp.Credentials.Deconstruct(out string! User, out string! Password, out System.DateTimeOffset? ExpiresAt) -> void
+CloudAMQP.Amqp.Credentials.Equals(CloudAMQP.Amqp.Credentials? other) -> bool
+CloudAMQP.Amqp.Credentials.ExpiresAt.get -> System.DateTimeOffset?
+CloudAMQP.Amqp.Credentials.ExpiresAt.init -> void
+CloudAMQP.Amqp.Credentials.Password.get -> string!
+CloudAMQP.Amqp.Credentials.Password.init -> void
+CloudAMQP.Amqp.Credentials.User.get -> string!
+CloudAMQP.Amqp.Credentials.User.init -> void
+CloudAMQP.Amqp.ExchangeOptions
+CloudAMQP.Amqp.ExchangeOptions.<Clone>$() -> CloudAMQP.Amqp.ExchangeOptions!
+CloudAMQP.Amqp.ExchangeOptions.Arguments.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+CloudAMQP.Amqp.ExchangeOptions.Arguments.init -> void
+CloudAMQP.Amqp.ExchangeOptions.AutoDelete.get -> bool
+CloudAMQP.Amqp.ExchangeOptions.AutoDelete.init -> void
+CloudAMQP.Amqp.ExchangeOptions.Durable.get -> bool
+CloudAMQP.Amqp.ExchangeOptions.Durable.init -> void
+CloudAMQP.Amqp.ExchangeOptions.Equals(CloudAMQP.Amqp.ExchangeOptions? other) -> bool
+CloudAMQP.Amqp.ExchangeOptions.ExchangeOptions() -> void
+CloudAMQP.Amqp.ExchangeOptions.Internal.get -> bool
+CloudAMQP.Amqp.ExchangeOptions.Internal.init -> void
+CloudAMQP.Amqp.GzipTransform
+CloudAMQP.Amqp.GzipTransform.CompressAll.get -> bool
+CloudAMQP.Amqp.GzipTransform.CompressAll.init -> void
+CloudAMQP.Amqp.GzipTransform.DecodeAsync(System.ReadOnlyMemory<byte> body, CloudAMQP.Amqp.MessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.GzipTransform.EncodeAsync(System.ReadOnlyMemory<byte> body, CloudAMQP.Amqp.MessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.GzipTransform.GzipTransform() -> void
+CloudAMQP.Amqp.GzipTransform.Level.get -> System.IO.Compression.CompressionLevel
+CloudAMQP.Amqp.GzipTransform.Level.init -> void
+CloudAMQP.Amqp.GzipTransform.MaxDecompressedBytes.get -> long
+CloudAMQP.Amqp.GzipTransform.MaxDecompressedBytes.init -> void
+CloudAMQP.Amqp.IEncryptionKeyProvider
+CloudAMQP.Amqp.IEncryptionKeyProvider.CurrentKeyId.get -> string!
+CloudAMQP.Amqp.IEncryptionKeyProvider.GetKeyAsync(string! keyId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.IMessageSerializer
+CloudAMQP.Amqp.IMessageSerializer.ContentType.get -> string!
+CloudAMQP.Amqp.IMessageSerializer.Deserialize<T>(System.ReadOnlyMemory<byte> body) -> T?
+CloudAMQP.Amqp.IMessageSerializer.Serialize<T>(T value, System.Buffers.IBufferWriter<byte>! output) -> void
+CloudAMQP.Amqp.IMessageTransform
+CloudAMQP.Amqp.IMessageTransform.DecodeAsync(System.ReadOnlyMemory<byte> body, CloudAMQP.Amqp.MessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.IMessageTransform.EncodeAsync(System.ReadOnlyMemory<byte> body, CloudAMQP.Amqp.MessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.JsonMessageSerializer
+CloudAMQP.Amqp.JsonMessageSerializer.ContentType.get -> string!
+CloudAMQP.Amqp.JsonMessageSerializer.Deserialize<T>(System.ReadOnlyMemory<byte> body) -> T?
+CloudAMQP.Amqp.JsonMessageSerializer.JsonMessageSerializer(System.Text.Json.JsonSerializerOptions? options = null) -> void
+CloudAMQP.Amqp.JsonMessageSerializer.Serialize<T>(T value, System.Buffers.IBufferWriter<byte>! output) -> void
+CloudAMQP.Amqp.Message
+CloudAMQP.Amqp.Message.AckAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.Message.Body.get -> System.ReadOnlyMemory<byte>
+CloudAMQP.Amqp.Message.BodyString.get -> string!
+CloudAMQP.Amqp.Message.Channel.get -> CloudAMQP.Amqp.AmqpChannel!
+CloudAMQP.Amqp.Message.ConsumerTag.get -> string?
+CloudAMQP.Amqp.Message.DeliveryTag.get -> ulong
+CloudAMQP.Amqp.Message.Exchange.get -> string!
+CloudAMQP.Amqp.Message.IsSettled.get -> bool
+CloudAMQP.Amqp.Message.MessageCount.get -> uint
+CloudAMQP.Amqp.Message.NackAsync(bool requeue = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.Message.NoAck.get -> bool
+CloudAMQP.Amqp.Message.Parse<T>() -> T?
+CloudAMQP.Amqp.Message.Properties.get -> CloudAMQP.Amqp.Properties!
+CloudAMQP.Amqp.Message.PropertiesError.get -> CloudAMQP.Amqp.MessageDecodeException?
+CloudAMQP.Amqp.Message.Redelivered.get -> bool
+CloudAMQP.Amqp.Message.RejectAsync(bool requeue = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.Message.RoutingKey.get -> string!
+CloudAMQP.Amqp.MessageCodecs
+CloudAMQP.Amqp.MessageCodecs.AddSerializer(CloudAMQP.Amqp.IMessageSerializer! serializer) -> CloudAMQP.Amqp.MessageCodecs!
+CloudAMQP.Amqp.MessageCodecs.AddTransform(CloudAMQP.Amqp.IMessageTransform! transform) -> CloudAMQP.Amqp.MessageCodecs!
+CloudAMQP.Amqp.MessageCodecs.DefaultContentType.get -> string!
+CloudAMQP.Amqp.MessageCodecs.DefaultContentType.set -> void
+CloudAMQP.Amqp.MessageCodecs.MessageCodecs() -> void
+CloudAMQP.Amqp.MessageCodecs.Transforms.get -> System.Collections.Generic.IReadOnlyList<CloudAMQP.Amqp.IMessageTransform!>!
+CloudAMQP.Amqp.MessageContext
+CloudAMQP.Amqp.MessageContext.<Clone>$() -> CloudAMQP.Amqp.MessageContext!
+CloudAMQP.Amqp.MessageContext.Deconstruct(out CloudAMQP.Amqp.Properties! Properties, out string! Exchange, out string! RoutingKey) -> void
+CloudAMQP.Amqp.MessageContext.Equals(CloudAMQP.Amqp.MessageContext? other) -> bool
+CloudAMQP.Amqp.MessageContext.Exchange.get -> string!
+CloudAMQP.Amqp.MessageContext.Exchange.init -> void
+CloudAMQP.Amqp.MessageContext.MessageContext(CloudAMQP.Amqp.Properties! Properties, string! Exchange, string! RoutingKey) -> void
+CloudAMQP.Amqp.MessageContext.Properties.get -> CloudAMQP.Amqp.Properties!
+CloudAMQP.Amqp.MessageContext.Properties.init -> void
+CloudAMQP.Amqp.MessageContext.RoutingKey.get -> string!
+CloudAMQP.Amqp.MessageContext.RoutingKey.init -> void
+CloudAMQP.Amqp.MessageContext.RpcQueue.get -> string?
+CloudAMQP.Amqp.MessageContext.RpcQueue.init -> void
+CloudAMQP.Amqp.MessageContext.RpcRole.get -> CloudAMQP.Amqp.RpcRole
+CloudAMQP.Amqp.MessageContext.RpcRole.init -> void
+CloudAMQP.Amqp.MessageDecodeException
+CloudAMQP.Amqp.MessageDecodeException.MessageDecodeException() -> void
+CloudAMQP.Amqp.MessageDecodeException.MessageDecodeException(string! message) -> void
+CloudAMQP.Amqp.MessageDecodeException.MessageDecodeException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.Properties
+CloudAMQP.Amqp.Properties.<Clone>$() -> CloudAMQP.Amqp.Properties!
+CloudAMQP.Amqp.Properties.AppId.get -> string?
+CloudAMQP.Amqp.Properties.AppId.set -> void
+CloudAMQP.Amqp.Properties.ContentEncoding.get -> string?
+CloudAMQP.Amqp.Properties.ContentEncoding.set -> void
+CloudAMQP.Amqp.Properties.ContentType.get -> string?
+CloudAMQP.Amqp.Properties.ContentType.set -> void
+CloudAMQP.Amqp.Properties.CorrelationId.get -> string?
+CloudAMQP.Amqp.Properties.CorrelationId.set -> void
+CloudAMQP.Amqp.Properties.DeliveryMode.get -> byte?
+CloudAMQP.Amqp.Properties.DeliveryMode.set -> void
+CloudAMQP.Amqp.Properties.Equals(CloudAMQP.Amqp.Properties? other) -> bool
+CloudAMQP.Amqp.Properties.Expiration.get -> string?
+CloudAMQP.Amqp.Properties.Expiration.set -> void
+CloudAMQP.Amqp.Properties.Headers.get -> System.Collections.Generic.IDictionary<string!, object?>?
+CloudAMQP.Amqp.Properties.Headers.set -> void
+CloudAMQP.Amqp.Properties.MessageId.get -> string?
+CloudAMQP.Amqp.Properties.MessageId.set -> void
+CloudAMQP.Amqp.Properties.Persistent.get -> bool
+CloudAMQP.Amqp.Properties.Persistent.set -> void
+CloudAMQP.Amqp.Properties.Priority.get -> byte?
+CloudAMQP.Amqp.Properties.Priority.set -> void
+CloudAMQP.Amqp.Properties.Properties() -> void
+CloudAMQP.Amqp.Properties.ReplyTo.get -> string?
+CloudAMQP.Amqp.Properties.ReplyTo.set -> void
+CloudAMQP.Amqp.Properties.Timestamp.get -> System.DateTimeOffset?
+CloudAMQP.Amqp.Properties.Timestamp.set -> void
+CloudAMQP.Amqp.Properties.Type.get -> string?
+CloudAMQP.Amqp.Properties.Type.set -> void
+CloudAMQP.Amqp.Properties.UserId.get -> string?
+CloudAMQP.Amqp.Properties.UserId.set -> void
+CloudAMQP.Amqp.PublishNackedException
+CloudAMQP.Amqp.PublishNackedException.PublishNackedException() -> void
+CloudAMQP.Amqp.PublishNackedException.PublishNackedException(string! message) -> void
+CloudAMQP.Amqp.PublishNackedException.PublishNackedException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.PublishOutcomeUnknownException
+CloudAMQP.Amqp.PublishOutcomeUnknownException.PublishOutcomeUnknownException() -> void
+CloudAMQP.Amqp.PublishOutcomeUnknownException.PublishOutcomeUnknownException(string! message) -> void
+CloudAMQP.Amqp.PublishOutcomeUnknownException.PublishOutcomeUnknownException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.PublishReturnedException
+CloudAMQP.Amqp.PublishReturnedException.Exchange.get -> string!
+CloudAMQP.Amqp.PublishReturnedException.PublishReturnedException() -> void
+CloudAMQP.Amqp.PublishReturnedException.PublishReturnedException(string! message) -> void
+CloudAMQP.Amqp.PublishReturnedException.PublishReturnedException(string! message, System.Exception! innerException) -> void
+CloudAMQP.Amqp.PublishReturnedException.PublishReturnedException(ushort replyCode, string! replyText, string! exchange, string! routingKey) -> void
+CloudAMQP.Amqp.PublishReturnedException.ReplyCode.get -> ushort
+CloudAMQP.Amqp.PublishReturnedException.ReplyText.get -> string!
+CloudAMQP.Amqp.PublishReturnedException.RoutingKey.get -> string!
+CloudAMQP.Amqp.QueueDeclareResult
+CloudAMQP.Amqp.QueueDeclareResult.ConsumerCount.get -> uint
+CloudAMQP.Amqp.QueueDeclareResult.ConsumerCount.init -> void
+CloudAMQP.Amqp.QueueDeclareResult.Deconstruct(out string! QueueName, out uint MessageCount, out uint ConsumerCount) -> void
+CloudAMQP.Amqp.QueueDeclareResult.Equals(CloudAMQP.Amqp.QueueDeclareResult other) -> bool
+CloudAMQP.Amqp.QueueDeclareResult.MessageCount.get -> uint
+CloudAMQP.Amqp.QueueDeclareResult.MessageCount.init -> void
+CloudAMQP.Amqp.QueueDeclareResult.QueueDeclareResult() -> void
+CloudAMQP.Amqp.QueueDeclareResult.QueueDeclareResult(string! QueueName, uint MessageCount, uint ConsumerCount) -> void
+CloudAMQP.Amqp.QueueDeclareResult.QueueName.get -> string!
+CloudAMQP.Amqp.QueueDeclareResult.QueueName.init -> void
+CloudAMQP.Amqp.QueueOptions
+CloudAMQP.Amqp.QueueOptions.<Clone>$() -> CloudAMQP.Amqp.QueueOptions!
+CloudAMQP.Amqp.QueueOptions.Arguments.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+CloudAMQP.Amqp.QueueOptions.Arguments.init -> void
+CloudAMQP.Amqp.QueueOptions.AutoDelete.get -> bool?
+CloudAMQP.Amqp.QueueOptions.AutoDelete.init -> void
+CloudAMQP.Amqp.QueueOptions.Durable.get -> bool?
+CloudAMQP.Amqp.QueueOptions.Durable.init -> void
+CloudAMQP.Amqp.QueueOptions.Equals(CloudAMQP.Amqp.QueueOptions? other) -> bool
+CloudAMQP.Amqp.QueueOptions.Exclusive.get -> bool?
+CloudAMQP.Amqp.QueueOptions.Exclusive.init -> void
+CloudAMQP.Amqp.QueueOptions.QueueOptions() -> void
+CloudAMQP.Amqp.ReturnedMessage
+CloudAMQP.Amqp.ReturnedMessage.Body.get -> System.ReadOnlyMemory<byte>
+CloudAMQP.Amqp.ReturnedMessage.BodyString.get -> string!
+CloudAMQP.Amqp.ReturnedMessage.Exchange.get -> string!
+CloudAMQP.Amqp.ReturnedMessage.Properties.get -> CloudAMQP.Amqp.Properties!
+CloudAMQP.Amqp.ReturnedMessage.PropertiesError.get -> CloudAMQP.Amqp.MessageDecodeException?
+CloudAMQP.Amqp.ReturnedMessage.ReplyCode.get -> ushort
+CloudAMQP.Amqp.ReturnedMessage.ReplyText.get -> string!
+CloudAMQP.Amqp.ReturnedMessage.RoutingKey.get -> string!
+CloudAMQP.Amqp.RpcRole
+CloudAMQP.Amqp.RpcRole.None = 0 -> CloudAMQP.Amqp.RpcRole
+CloudAMQP.Amqp.RpcRole.Reply = 2 -> CloudAMQP.Amqp.RpcRole
+CloudAMQP.Amqp.RpcRole.Request = 1 -> CloudAMQP.Amqp.RpcRole
+CloudAMQP.Amqp.StaticKeyRing
+CloudAMQP.Amqp.StaticKeyRing.Add(string! keyId, System.ReadOnlyMemory<byte> key) -> CloudAMQP.Amqp.StaticKeyRing!
+CloudAMQP.Amqp.StaticKeyRing.CurrentKeyId.get -> string!
+CloudAMQP.Amqp.StaticKeyRing.CurrentKeyId.set -> void
+CloudAMQP.Amqp.StaticKeyRing.GetKeyAsync(string! keyId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+CloudAMQP.Amqp.StaticKeyRing.StaticKeyRing(string! keyId, System.ReadOnlyMemory<byte> key) -> void
+CloudAMQP.Amqp.SubscribeOptions
+CloudAMQP.Amqp.SubscribeOptions.<Clone>$() -> CloudAMQP.Amqp.SubscribeOptions!
+CloudAMQP.Amqp.SubscribeOptions.Arguments.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+CloudAMQP.Amqp.SubscribeOptions.Arguments.init -> void
+CloudAMQP.Amqp.SubscribeOptions.ConsumerTag.get -> string!
+CloudAMQP.Amqp.SubscribeOptions.ConsumerTag.init -> void
+CloudAMQP.Amqp.SubscribeOptions.Equals(CloudAMQP.Amqp.SubscribeOptions? other) -> bool
+CloudAMQP.Amqp.SubscribeOptions.Exclusive.get -> bool
+CloudAMQP.Amqp.SubscribeOptions.Exclusive.init -> void
+CloudAMQP.Amqp.SubscribeOptions.NoAck.get -> bool
+CloudAMQP.Amqp.SubscribeOptions.NoAck.init -> void
+CloudAMQP.Amqp.SubscribeOptions.OnError.get -> System.Action<CloudAMQP.Amqp.Message!, System.Exception!>?
+CloudAMQP.Amqp.SubscribeOptions.OnError.init -> void
+CloudAMQP.Amqp.SubscribeOptions.Prefetch.get -> ushort
+CloudAMQP.Amqp.SubscribeOptions.Prefetch.init -> void
+CloudAMQP.Amqp.SubscribeOptions.RequeueOnReject.get -> bool
+CloudAMQP.Amqp.SubscribeOptions.RequeueOnReject.init -> void
+CloudAMQP.Amqp.SubscribeOptions.SubscribeOptions() -> void
+CloudAMQP.Amqp.SubscribeOptions.Workers.get -> int
+CloudAMQP.Amqp.SubscribeOptions.Workers.init -> void
+CloudAMQP.Amqp.Subscription
+CloudAMQP.Amqp.Subscription.CancelAsync() -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.Subscription.Completion.get -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.Subscription.ConsumerTag.get -> string?
+CloudAMQP.Amqp.Subscription.DisposeAsync() -> System.Threading.Tasks.ValueTask
+CloudAMQP.Amqp.Subscription.IsStopped.get -> bool
+CloudAMQP.Amqp.Subscription.Queue.get -> CloudAMQP.Amqp.AmqpQueue!
+CloudAMQP.Amqp.TextMessageSerializer
+CloudAMQP.Amqp.TextMessageSerializer.ContentType.get -> string!
+CloudAMQP.Amqp.TextMessageSerializer.Deserialize<T>(System.ReadOnlyMemory<byte> body) -> T?
+CloudAMQP.Amqp.TextMessageSerializer.Serialize<T>(T value, System.Buffers.IBufferWriter<byte>! output) -> void
+CloudAMQP.Amqp.TextMessageSerializer.TextMessageSerializer() -> void
+CloudAMQP.Amqp.TlsAuthenticationException
+CloudAMQP.Amqp.TlsAuthenticationException.TlsAuthenticationException() -> void
+CloudAMQP.Amqp.TlsAuthenticationException.TlsAuthenticationException(string! message) -> void
+CloudAMQP.Amqp.TlsAuthenticationException.TlsAuthenticationException(string! message, System.Exception! innerException) -> void
+const CloudAMQP.Amqp.AesGcmEncryption.Algorithm = "aes-256-gcm" -> string!
+const CloudAMQP.Amqp.AesGcmEncryption.AlgorithmHeader = "x-encryption" -> string!
+const CloudAMQP.Amqp.AesGcmEncryption.KeyIdHeader = "x-encryption-key-id" -> string!
+override CloudAMQP.Amqp.AmqpChannel.ToString() -> string!
+override CloudAMQP.Amqp.AmqpExchange.ToString() -> string!
+override CloudAMQP.Amqp.AmqpQueue.ToString() -> string!
+override CloudAMQP.Amqp.ClientOptions.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.ClientOptions.GetHashCode() -> int
+override CloudAMQP.Amqp.ClientOptions.ToString() -> string!
+override CloudAMQP.Amqp.ConnectionOptions.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.ConnectionOptions.GetHashCode() -> int
+override CloudAMQP.Amqp.ConnectionOptions.ToString() -> string!
+override CloudAMQP.Amqp.Credentials.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.Credentials.GetHashCode() -> int
+override CloudAMQP.Amqp.Credentials.ToString() -> string!
+override CloudAMQP.Amqp.ExchangeOptions.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.ExchangeOptions.GetHashCode() -> int
+override CloudAMQP.Amqp.ExchangeOptions.ToString() -> string!
+override CloudAMQP.Amqp.MessageContext.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.MessageContext.GetHashCode() -> int
+override CloudAMQP.Amqp.MessageContext.ToString() -> string!
+override CloudAMQP.Amqp.Properties.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.Properties.GetHashCode() -> int
+override CloudAMQP.Amqp.Properties.ToString() -> string!
+override CloudAMQP.Amqp.QueueDeclareResult.GetHashCode() -> int
+override CloudAMQP.Amqp.QueueOptions.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.QueueOptions.GetHashCode() -> int
+override CloudAMQP.Amqp.QueueOptions.ToString() -> string!
+override CloudAMQP.Amqp.SubscribeOptions.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.SubscribeOptions.GetHashCode() -> int
+override CloudAMQP.Amqp.SubscribeOptions.ToString() -> string!
+static CloudAMQP.Amqp.AmqpConnection.ConnectAsync(CloudAMQP.Amqp.ConnectionOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpConnection!>!
+static CloudAMQP.Amqp.AmqpConnection.ConnectAsync(string! uri, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpConnection!>!
+static CloudAMQP.Amqp.ClientOptions.operator !=(CloudAMQP.Amqp.ClientOptions? left, CloudAMQP.Amqp.ClientOptions? right) -> bool
+static CloudAMQP.Amqp.ClientOptions.operator ==(CloudAMQP.Amqp.ClientOptions? left, CloudAMQP.Amqp.ClientOptions? right) -> bool
+static CloudAMQP.Amqp.ConnectionOptions.operator !=(CloudAMQP.Amqp.ConnectionOptions? left, CloudAMQP.Amqp.ConnectionOptions? right) -> bool
+static CloudAMQP.Amqp.ConnectionOptions.operator ==(CloudAMQP.Amqp.ConnectionOptions? left, CloudAMQP.Amqp.ConnectionOptions? right) -> bool
+static CloudAMQP.Amqp.ConnectionOptions.Parse(string! uri) -> CloudAMQP.Amqp.ConnectionOptions!
+static CloudAMQP.Amqp.Credentials.operator !=(CloudAMQP.Amqp.Credentials? left, CloudAMQP.Amqp.Credentials? right) -> bool
+static CloudAMQP.Amqp.Credentials.operator ==(CloudAMQP.Amqp.Credentials? left, CloudAMQP.Amqp.Credentials? right) -> bool
+static CloudAMQP.Amqp.ExchangeOptions.operator !=(CloudAMQP.Amqp.ExchangeOptions? left, CloudAMQP.Amqp.ExchangeOptions? right) -> bool
+static CloudAMQP.Amqp.ExchangeOptions.operator ==(CloudAMQP.Amqp.ExchangeOptions? left, CloudAMQP.Amqp.ExchangeOptions? right) -> bool
+static CloudAMQP.Amqp.MessageContext.operator !=(CloudAMQP.Amqp.MessageContext? left, CloudAMQP.Amqp.MessageContext? right) -> bool
+static CloudAMQP.Amqp.MessageContext.operator ==(CloudAMQP.Amqp.MessageContext? left, CloudAMQP.Amqp.MessageContext? right) -> bool
+static CloudAMQP.Amqp.Properties.operator !=(CloudAMQP.Amqp.Properties? left, CloudAMQP.Amqp.Properties? right) -> bool
+static CloudAMQP.Amqp.Properties.operator ==(CloudAMQP.Amqp.Properties? left, CloudAMQP.Amqp.Properties? right) -> bool
+static CloudAMQP.Amqp.QueueDeclareResult.operator !=(CloudAMQP.Amqp.QueueDeclareResult left, CloudAMQP.Amqp.QueueDeclareResult right) -> bool
+static CloudAMQP.Amqp.QueueDeclareResult.operator ==(CloudAMQP.Amqp.QueueDeclareResult left, CloudAMQP.Amqp.QueueDeclareResult right) -> bool
+static CloudAMQP.Amqp.QueueOptions.operator !=(CloudAMQP.Amqp.QueueOptions? left, CloudAMQP.Amqp.QueueOptions? right) -> bool
+static CloudAMQP.Amqp.QueueOptions.operator ==(CloudAMQP.Amqp.QueueOptions? left, CloudAMQP.Amqp.QueueOptions? right) -> bool
+static CloudAMQP.Amqp.SubscribeOptions.operator !=(CloudAMQP.Amqp.SubscribeOptions? left, CloudAMQP.Amqp.SubscribeOptions? right) -> bool
+static CloudAMQP.Amqp.SubscribeOptions.operator ==(CloudAMQP.Amqp.SubscribeOptions? left, CloudAMQP.Amqp.SubscribeOptions? right) -> bool
+~override CloudAMQP.Amqp.QueueDeclareResult.Equals(object obj) -> bool
+~override CloudAMQP.Amqp.QueueDeclareResult.ToString() -> string

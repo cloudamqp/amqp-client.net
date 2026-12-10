@@ -21,4 +21,7 @@
     <!-- 10.0.x, not 11, so .NET 10 LTS apps aren't pushed to newer Microsoft.Extensions packages -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+  </ItemGroup>
 </Project>
