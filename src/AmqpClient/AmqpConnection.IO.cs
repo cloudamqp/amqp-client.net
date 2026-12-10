@@ -407,7 +407,7 @@ public sealed partial class AmqpConnection
     /// </summary>
     private async Task HeartbeatLoopAsync()
     {
-        long intervalMs = Heartbeat * 1000L;
+        long intervalMs = (long)Heartbeat.TotalMilliseconds;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(intervalMs / 2));
         Task heartbeat = Task.CompletedTask;
         try
@@ -419,7 +419,7 @@ public sealed partial class AmqpConnection
                 {
                     Shutdown(
                         new ConnectionClosedException(
-                            $"No data from {_options.Host} for {2 * Heartbeat}s (missed heartbeats)"
+                            $"No data from {_options.Host} for {2 * Heartbeat.TotalSeconds}s (missed heartbeats)"
                         )
                     );
                     return;
@@ -633,12 +633,14 @@ public sealed partial class AmqpConnection
             _options.ChannelMax
         );
         FrameMax = NegotiateValue(frameMax, _options.FrameMax);
-        Heartbeat = _options.Heartbeat switch
-        {
-            null => heartbeat,
-            0 => 0,
-            int wanted => NegotiateValue(heartbeat, wanted),
-        };
+        Heartbeat = TimeSpan.FromSeconds(
+            _options.Heartbeat?.TotalSeconds switch
+            {
+                null => heartbeat,
+                0 => 0,
+                double wanted => NegotiateValue(heartbeat, (int)wanted),
+            }
+        );
     }
 
     /// <summary>The smaller value, where 0 means no limit.</summary>
@@ -653,7 +655,7 @@ public sealed partial class AmqpConnection
         var w = new WireWriter(FrameWriter.BeginMethod(output, 0, Method.ConnectionTuneOk, 8));
         w.WriteUInt16((ushort)ChannelMax);
         w.WriteUInt32((uint)FrameMax);
-        w.WriteUInt16((ushort)Heartbeat);
+        w.WriteUInt16((ushort)Heartbeat.TotalSeconds);
         FrameWriter.Finish(output, 8);
         int size =
             WireWriter.ShortStringSize(_options.VirtualHost, nameof(_options.VirtualHost)) + 2;

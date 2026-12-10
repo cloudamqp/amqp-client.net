@@ -384,7 +384,7 @@ A `Message` from the low-level API has no client. In such an app, its `Parse<T>`
 await using AmqpConnection conn = await AmqpConnection.ConnectAsync("amqp://localhost");
 AmqpChannel ch = await conn.OpenChannelAsync();
 
-QueueDeclareResult q = await ch.QueueDeclareAsync("", durable: false, exclusive: true);
+QueueDeclareResult q = await ch.QueueDeclareAsync();
 await ch.BasicPublishConfirmAsync("hello"u8.ToArray(), exchange: "", routingKey: q.QueueName);
 
 Message? msg = await ch.BasicGetAsync(q.QueueName, noAck: true);
@@ -394,6 +394,10 @@ AmqpConsumer consumer = await ch.BasicConsumeAsync(q.QueueName);
 await foreach (Message m in consumer.ReadAllAsync())
     await m.AckAsync();
 ```
+
+Where you do not give `durable`, `exclusive` or `autoDelete`, `QueueDeclareAsync` follows the name, like `QueueOptions` of the high-level client. A queue with a name is durable, not exclusive and not auto-delete. A queue that the broker names (an empty name) is not durable, exclusive and auto-delete, so it goes away with its connection. A value that you give always wins.
+
+`CloseAsync` waits for the broker's close-ok: a connection at most 5 seconds, a channel at most 30 seconds. Its `CancellationToken` ends the wait earlier, and the connection or the channel is closed anyway. A connection then closes its socket at once and `CloseAsync` returns. A channel throws `OperationCanceledException`, as it throws `TimeoutException` after the 30 seconds, and its ID is not used again on that connection. If the cancel comes while the write buffer is full, channel.close is not sent, and the broker keeps the channel until the connection closes.
 
 After a cancel, `AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer. When the channel or the connection closes, also after a cancel, the consumer drops the buffered messages that need an ack, because the broker delivers them again, and `Completion` ends immediately: it fails with the close, or ends as the cancel did if the consumer was already cancelled. A no-ack consumer keeps its buffered messages.
 
@@ -429,7 +433,7 @@ A handler that blocks holds up the later events of the connection, and the confi
 
 ## Connection URI
 
-`amqp://user:password@host:port/vhost?option=value`. Use `amqps://` for TLS.
+`amqp://user:password@host:port/vhost?option=value`. Use `amqps://` for TLS. Without a port, the client uses 5672, or 5671 with TLS.
 
 | Parameter | Default | Description |
 |---|---|---|
@@ -448,6 +452,18 @@ To set client certificates and other options, use `ConnectionOptions`:
 
 ```csharp
 var options = ConnectionOptions.Parse("amqps://broker.example.com") with { ClientCertificates = certs };
+```
+
+In `ConnectionOptions`, the times are `TimeSpan` values in whole seconds. `Heartbeat` is null for the value from the broker and `TimeSpan.Zero` for no heartbeats. `Keepalive` is a `TcpKeepalive(idle, interval, count)`, or null to turn it off. `Port` follows `Tls` until you set it: `new ConnectionOptions { Host = "broker.example.com", Tls = true }` connects to port 5671, and a port that you set stays when `Tls` changes.
+
+```csharp
+var options = new ConnectionOptions
+{
+    Host = "broker.example.com",
+    Tls = true,
+    Heartbeat = TimeSpan.FromSeconds(30),
+    Keepalive = new TcpKeepalive(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(5), 3),
+};
 ```
 
 ## Performance

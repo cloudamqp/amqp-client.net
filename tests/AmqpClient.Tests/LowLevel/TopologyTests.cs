@@ -24,6 +24,62 @@ public class TopologyTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Queue_without_a_name_is_temporary_by_default()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+
+        QueueDeclareResult q = await ch.QueueDeclareAsync(cancellationToken: Ct);
+
+        JsonElement queue = await Management.GetQueueAsync(q.QueueName, Ct);
+        Assert.False(queue.GetProperty("durable").GetBoolean());
+        Assert.True(queue.GetProperty("exclusive").GetBoolean());
+        Assert.True(queue.GetProperty("auto_delete").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Queue_with_a_name_is_durable_by_default()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string name = Broker.Name("durable");
+
+        await ch.QueueDeclareAsync(name, cancellationToken: Ct);
+
+        JsonElement queue = await Management.GetQueueAsync(name, Ct);
+        await ch.QueueDeleteAsync(name, cancellationToken: Ct);
+        Assert.True(queue.GetProperty("durable").GetBoolean());
+        Assert.False(queue.GetProperty("exclusive").GetBoolean());
+        Assert.False(queue.GetProperty("auto_delete").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Queue_flags_that_are_given_win_over_the_defaults()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string name = Broker.Name("temporary");
+
+        QueueDeclareResult kept = await ch.QueueDeclareAsync(
+            "",
+            true,
+            false,
+            false,
+            false,
+            null,
+            Ct
+        );
+        await ch.QueueDeclareAsync(name, false, true, true, cancellationToken: Ct);
+
+        JsonElement durable = await Management.GetQueueAsync(kept.QueueName, Ct);
+        await ch.QueueDeleteAsync(kept.QueueName, cancellationToken: Ct);
+        JsonElement temporary = await Management.GetQueueAsync(name, Ct);
+        Assert.True(durable.GetProperty("durable").GetBoolean());
+        Assert.False(durable.GetProperty("exclusive").GetBoolean());
+        Assert.False(durable.GetProperty("auto_delete").GetBoolean());
+        Assert.False(temporary.GetProperty("durable").GetBoolean());
+        Assert.True(temporary.GetProperty("exclusive").GetBoolean());
+        Assert.True(temporary.GetProperty("auto_delete").GetBoolean());
+    }
+
+    [Fact]
     public async Task Passive_declare_reports_message_and_consumer_counts()
     {
         AmqpChannel ch = await OpenChannelAsync();

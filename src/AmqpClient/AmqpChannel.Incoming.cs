@@ -234,7 +234,8 @@ public sealed partial class AmqpChannel
                     Reason,
                     540,
                     Method.ChannelFlow,
-                    new ChannelClosedException(Id, 540, Reason, 20, 20)
+                    new ChannelClosedException(Id, 540, Reason, 20, 20),
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }

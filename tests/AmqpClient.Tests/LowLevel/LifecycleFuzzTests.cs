@@ -375,7 +375,7 @@ public class LifecycleFuzzTests
                 return Task.CompletedTask;
             return Begin(new Op(_nextId++, "close", ch, null), Ends.Close, async _ =>
             {
-                await ch.CloseAsync();
+                await ch.CloseAsync(cancellationToken: CancellationToken.None);
                 if (!ch.IsClosed)
                     Fail($"ch {ch.Id} is not closed after CloseAsync");
             });
@@ -420,7 +420,7 @@ public class LifecycleFuzzTests
             Begin(new Op(_nextId++, "connection close", null, null), Ends.Succeeds, _ =>
             {
                 _broker.ClientCloses(_conn.CloseTimeout);
-                return _conn.CloseAsync();
+                return _conn.CloseAsync(cancellationToken: CancellationToken.None);
             });
 
         // ---- Broker actions ----

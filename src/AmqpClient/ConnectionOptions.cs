@@ -11,11 +11,20 @@ namespace CloudAMQP.Amqp;
 /// </summary>
 public sealed record ConnectionOptions
 {
+    private readonly int? _port;
+
     /// <summary>Broker host name.</summary>
     public string Host { get; init; } = "localhost";
 
-    /// <summary>Broker port. The default is 5672, or 5671 with TLS.</summary>
-    public int Port { get; init; } = 5672;
+    /// <summary>
+    /// Broker port. When not set, it is 5671 with <see cref="Tls"/> and 5672 without, also when
+    /// <see cref="Tls"/> changes later in a <c>with</c> expression. A port that is set stays.
+    /// </summary>
+    public int Port
+    {
+        get => _port ?? (Tls ? 5671 : 5672);
+        init => _port = value;
+    }
 
     /// <summary>Use TLS. Set by the <c>amqps</c> scheme.</summary>
     public bool Tls { get; init; }
@@ -30,9 +39,10 @@ public sealed record ConnectionOptions
     public string VirtualHost { get; init; } = "/";
 
     /// <summary>
-    /// Heartbeat interval in seconds. Null uses the broker's value, 0 turns heartbeats off.
+    /// Heartbeat interval. Null uses the broker's value, zero turns heartbeats off. Must be whole
+    /// seconds, at most 65535.
     /// </summary>
-    public int? Heartbeat { get; init; }
+    public TimeSpan? Heartbeat { get; init; }
 
     /// <summary>Maximum frame size in bytes. The broker can lower it. Minimum 4096.</summary>
     public int FrameMax { get; init; } = 131_072;
@@ -64,10 +74,11 @@ public sealed record ConnectionOptions
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// TCP keepalive idle time, probe interval and probe count. Null turns keepalive off. Idle
-    /// time and interval are 1 to 32767 seconds, the count is 1 to 127.
+    /// TCP keepalive. Null turns it off. The default is 60 seconds idle, 10 seconds between probes
+    /// and 3 probes.
     /// </summary>
-    public (int Idle, int Interval, int Count)? Keepalive { get; init; } = (60, 10, 3);
+    public TcpKeepalive? Keepalive { get; init; } =
+        new(TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10), 3);
 
     /// <summary>
     /// Bytes of written but unsent frames before publishers wait. Limits memory when the broker or
@@ -85,10 +96,10 @@ public sealed record ConnectionOptions
 
     /// <summary>Parses an <c>amqp://</c> or <c>amqps://</c> URI.</summary>
     /// <remarks>
-    /// Query parameters: <c>heartbeat</c>, <c>frame_max</c>, <c>channel_max</c>,
+    /// Query parameters: <c>heartbeat</c> (seconds), <c>frame_max</c>, <c>channel_max</c>,
     /// <c>connection_name</c> (or <c>name</c>), <c>verify_peer</c>, <c>connect_timeout</c>
-    /// (seconds), <c>keepalive</c> (<c>idle:interval:count</c>) and <c>max_message_size</c>
-    /// (bytes).
+    /// (seconds), <c>keepalive</c> (<c>idle:interval:count</c>, times in seconds) and
+    /// <c>max_message_size</c> (bytes).
     /// </remarks>
     public static ConnectionOptions Parse(string uri)
     {
@@ -108,8 +119,9 @@ public sealed record ConnectionOptions
         {
             Tls = tls,
             Host = string.IsNullOrEmpty(parsed.Host) ? "localhost" : parsed.IdnHost,
-            Port = parsed.IsDefaultPort || parsed.Port < 0 ? (tls ? 5671 : 5672) : parsed.Port,
         };
+        if (!parsed.IsDefaultPort && parsed.Port >= 0)
+            options = options with { Port = parsed.Port };
         options = WithUserInfo(options, parsed.UserInfo);
         string path = parsed.AbsolutePath;
         if (path.Length > 1)
@@ -144,7 +156,10 @@ public sealed record ConnectionOptions
             string value = eq < 0 ? "" : Uri.UnescapeDataString(pair[(eq + 1)..]);
             options = key switch
             {
-                "heartbeat" => options with { Heartbeat = ParseInt(key, value) },
+                "heartbeat" => options with
+                {
+                    Heartbeat = TimeSpan.FromSeconds(ParseInt(key, value)),
+                },
                 "frame_max" => options with { FrameMax = ParseInt(key, value) },
                 "channel_max" => options with { ChannelMax = ParseInt(key, value) },
                 "connection_name" or "name" => options with { ConnectionName = value },
@@ -178,7 +193,7 @@ public sealed record ConnectionOptions
                 $"Invalid value '{value}' for URI parameter {key}, expected positive seconds"
             );
 
-    private static (int, int, int)? ParseKeepalive(string value)
+    private static TcpKeepalive? ParseKeepalive(string value)
     {
         if (value is "" or "0" or "false")
             return null;
@@ -187,9 +202,9 @@ public sealed record ConnectionOptions
             throw new ArgumentException(
                 $"Invalid keepalive '{value}', expected idle:interval:count"
             );
-        return (
-            ParseInt("keepalive", parts[0]),
-            ParseInt("keepalive", parts[1]),
+        return new TcpKeepalive(
+            TimeSpan.FromSeconds(ParseInt("keepalive", parts[0])),
+            TimeSpan.FromSeconds(ParseInt("keepalive", parts[1])),
             ParseInt("keepalive", parts[2])
         );
     }
@@ -204,20 +219,32 @@ public sealed record ConnectionOptions
                 ChannelMax,
                 "Must be 1 to 65535"
             );
-        if (Heartbeat is < 0 or > ushort.MaxValue)
+        if (
+            Heartbeat is { } heartbeat
+            && (
+                heartbeat.Ticks % TimeSpan.TicksPerSecond != 0
+                || heartbeat.TotalSeconds is < 0 or > ushort.MaxValue
+            )
+        )
             throw new ArgumentOutOfRangeException(
                 nameof(Heartbeat),
                 Heartbeat,
-                "Must be 0 to 65535"
+                "Must be whole seconds, 0 to 65535"
             );
         if (
             Keepalive is var (idle, interval, count)
-            && (idle is < 1 or > 32767 || interval is < 1 or > 32767 || count is < 1 or > 127)
+            && (
+                idle.Ticks % TimeSpan.TicksPerSecond != 0
+                || idle.TotalSeconds is < 1 or > 32767
+                || interval.Ticks % TimeSpan.TicksPerSecond != 0
+                || interval.TotalSeconds is < 1 or > 32767
+                || count is < 1 or > 127
+            )
         )
             throw new ArgumentOutOfRangeException(
                 nameof(Keepalive),
                 Keepalive,
-                "Idle and interval must be 1 to 32767 seconds, count 1 to 127"
+                "Idle and interval must be whole seconds, 1 to 32767, count 1 to 127"
             );
         if (ConnectTimeout <= TimeSpan.Zero || ConnectTimeout.TotalMilliseconds > uint.MaxValue - 1)
             throw new ArgumentOutOfRangeException(
@@ -254,3 +281,11 @@ public sealed record ConnectionOptions
 
     private string UriHost => Host.Contains(':', StringComparison.Ordinal) ? $"[{Host}]" : Host;
 }
+
+/// <summary>TCP keepalive settings of a connection.</summary>
+/// <param name="Idle">
+/// Time without data before the first probe. Whole seconds, 1 to 32767.
+/// </param>
+/// <param name="Interval">Time between probes. Whole seconds, 1 to 32767.</param>
+/// <param name="Count">Probes without an answer before the connection fails. 1 to 127.</param>
+public sealed record TcpKeepalive(TimeSpan Idle, TimeSpan Interval, int Count);

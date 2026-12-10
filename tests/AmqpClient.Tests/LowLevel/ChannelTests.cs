@@ -39,7 +39,7 @@ public class ChannelTests : LowLevelTest
         AmqpChannel first = await conn.OpenChannelAsync(Ct);
         AmqpChannel second = await conn.OpenChannelAsync(Ct);
 
-        await Within(first.CloseAsync());
+        await Within(first.CloseAsync(cancellationToken: Ct));
         AmqpChannel third = await conn.OpenChannelAsync(Ct);
 
         Assert.Equal(first.Id, third.Id);
@@ -75,7 +75,7 @@ public class ChannelTests : LowLevelTest
         await Assert.ThrowsAsync<ChannelClosedException>(() =>
             ch.BasicConsumeAsync("q", cancellationToken: Ct)
         );
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
 
         AmqpChannel next = await conn.OpenChannelAsync(Ct);
         await TempQueueAsync(next);
@@ -94,8 +94,8 @@ public class ChannelTests : LowLevelTest
             closed.TrySetResult(reason);
         };
 
-        await Within(ch.CloseAsync());
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
+        await Within(ch.CloseAsync(cancellationToken: Ct));
         await Within(ch.DisposeAsync());
 
         Assert.IsType<ChannelClosedException>(await Within(closed.Task));
@@ -125,7 +125,7 @@ public class ChannelTests : LowLevelTest
             _ => () => ch.BasicQosAsync(1, cancellationToken: Ct),
         };
         proxy.FreezeReplies();
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
 
         var during = await Assert.ThrowsAsync<ChannelClosedException>(() => Within(send()));
         proxy.Unfreeze();
@@ -144,8 +144,8 @@ public class ChannelTests : LowLevelTest
         AmqpConnection conn = await broker.ConnectAsync(Ct);
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
 
-        Task first = ch.CloseAsync();
-        Task second = ch.CloseAsync();
+        Task first = ch.CloseAsync(cancellationToken: Ct);
+        Task second = ch.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
         Assert.False(second.IsCompleted);
         await broker.SendAsync(ch.Id, Method.ChannelCloseOk, [], Ct);
@@ -156,6 +156,73 @@ public class ChannelTests : LowLevelTest
         AmqpChannel next = await broker.OpenChannelAsync(Ct);
         Assert.Equal(ch.Id, next.Id);
         Assert.False(conn.IsClosed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_close_with_a_cancelled_token_closes_the_channel_and_keeps_its_id(
+        bool before
+    )
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        if (before)
+            await cts.CancelAsync();
+
+        Task closing = ch.CloseAsync(cancellationToken: cts.Token);
+        Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
+        if (!before)
+        {
+            Assert.False(closing.IsCompleted);
+            await cts.CancelAsync();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(closing));
+
+        Assert.True(ch.IsClosed);
+        AmqpChannel other = await broker.OpenChannelAsync(Ct);
+        Assert.NotEqual(ch.Id, other.Id);
+        Assert.False(conn.IsClosed);
+    }
+
+    [Theory]
+    [InlineData("", null, null, null, false, 0b1100)]
+    [InlineData("q", null, null, null, false, 0b0010)]
+    [InlineData("q", null, null, null, true, 0b0011)]
+    [InlineData("", true, false, false, false, 0b0010)]
+    [InlineData("q", false, true, true, false, 0b1100)]
+    [InlineData("", null, false, null, false, 0b1000)]
+    [InlineData("q", null, true, null, false, 0b0110)]
+    public async Task Queue_declare_flags_follow_the_name_unless_they_are_given(
+        string name,
+        bool? durable,
+        bool? exclusive,
+        bool? autoDelete,
+        bool passive,
+        byte expected
+    )
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+
+        Task declare = ch.QueueDeclareAsync(
+            name,
+            durable,
+            exclusive,
+            autoDelete,
+            passive,
+            cancellationToken: Ct
+        );
+        FakeBroker.Frame frame = await broker.ReadAsync(Ct);
+        byte[] ok = [.. FakeBroker.ShortString("q"), .. FakeBroker.U32(0), .. FakeBroker.U32(0)];
+        await broker.SendAsync(ch.Id, Method.QueueDeclareOk, ok, Ct);
+        await Within(declare);
+
+        Assert.Equal(Method.QueueDeclare, frame.Method);
+        Assert.Equal(expected, frame.Payload[4 + 2 + 1 + name.Length]);
     }
 
     [Fact]
@@ -169,7 +236,7 @@ public class ChannelTests : LowLevelTest
         await broker.SendAsync(ch.Id, Method.BasicConsumeOk, [1, (byte)'t'], Ct);
         AmqpConsumer consumer = await Within(consume);
 
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
         await broker.SendAsync(ch.Id, Method.BasicCancel, [1, (byte)'t', 0], Ct);
         await broker.SendAsync(ch.Id, Method.ChannelCloseOk, [], Ct);
@@ -195,7 +262,7 @@ public class ChannelTests : LowLevelTest
         );
         await Wait.UntilAsync(() => proxy.Forwarded > forwarded, "the declare to be forwarded");
         proxy.FreezeRequests();
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
 
         proxy.UnfreezeReplies();
         var e = await Assert.ThrowsAsync<ChannelClosedException>(() => Within(declare));
@@ -223,7 +290,7 @@ public class ChannelTests : LowLevelTest
         await broker.ConnectAsync(Ct);
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
 
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
         await broker.SendAsync(ch.Id, Method.ChannelClose, NotFound, Ct);
         Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
@@ -272,7 +339,7 @@ public class ChannelTests : LowLevelTest
         await broker.ConnectAsync(Ct);
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
 
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
         await broker.SendAsync(ch.Id, Method.ChannelClose, NotFound, Ct);
         Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Ct)).Method);
@@ -365,7 +432,7 @@ public class ChannelTests : LowLevelTest
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
         ch.CloseTimeout = TimeSpan.FromMilliseconds(100);
 
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
         await Assert.ThrowsAsync<TimeoutException>(() => Within(closing));
 
@@ -423,7 +490,7 @@ public class ChannelTests : LowLevelTest
 
         Task qos = ch.BasicQosAsync(1, cancellationToken: cts.Token);
         Assert.Equal(Method.BasicQos, (await broker.ReadAsync(Ct)).Method);
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ChannelClose, (await broker.ReadAsync(Ct)).Method);
         await cts.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(qos));
@@ -445,7 +512,7 @@ public class ChannelTests : LowLevelTest
             cancellationToken: Ct
         );
         proxy.FreezeReplies();
-        Task closing = ch.CloseAsync();
+        Task closing = ch.CloseAsync(cancellationToken: Ct);
 
         await Within(consumer.DisposeAsync());
         proxy.Unfreeze();
@@ -480,7 +547,7 @@ public class ChannelTests : LowLevelTest
             await PublishConfirmedAsync(setup, "", queue);
         AmqpChannel old = await conn.OpenChannelAsync(Ct);
         Message stale = (await old.BasicGetAsync(queue, cancellationToken: Ct))!;
-        await Within(old.CloseAsync());
+        await Within(old.CloseAsync(cancellationToken: Ct));
 
         AmqpChannel reused = await conn.OpenChannelAsync(Ct);
         Assert.Equal(old.Id, reused.Id);
@@ -539,7 +606,7 @@ public class ChannelTests : LowLevelTest
         await conn.OpenChannelAsync(Ct);
 
         await Assert.ThrowsAsync<AmqpException>(() => conn.OpenChannelAsync(Ct));
-        await Within(first.CloseAsync());
+        await Within(first.CloseAsync(cancellationToken: Ct));
         AmqpChannel reopened = await conn.OpenChannelAsync(Ct);
 
         Assert.Equal(2, conn.ChannelMax);
