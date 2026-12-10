@@ -41,6 +41,17 @@ dotnet pack -c Release                                           # validates the
 
 CI runs the tests against LavinMQ on Linux and macOS, and against RabbitMQ 4.4 on Linux and Windows.
 
+## API reference
+
+The API reference comes from the XML doc comments. To build it and look at it locally:
+
+```sh
+cp README.md docs/index.md
+dotnet docfx docs/docfx.json --warningsAsErrors --serve
+```
+
+A `v*` tag publishes it to https://cloudamqp.github.io/amqp-client.net/. To publish it again, run the Documentation workflow by hand on the tag of the last release.
+
 ## Public API
 
 Both projects under `src` list their public API in `PublicAPI.Shipped.txt` (the last release) and `PublicAPI.Unshipped.txt` (changes since then). A public member that is not listed fails the build with RS0016, and a listed member that no longer exists fails it with RS0017.
