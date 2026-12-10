@@ -521,7 +521,8 @@ What you receive:
 - A number keeps its width and sign. A header that one publisher sends as `int` and another as `long` arrives with 2 different types, so use `Convert.ToInt64(value)` and not a cast if you do not control the publisher.
 - Tables and arrays are new objects on each message, also when they are nested. For example, `x-death` is an `object?[]` of `Dictionary<string, object?>`.
 - A timestamp has whole seconds and is in UTC. A value outside the range of `DateTimeOffset` becomes the nearest value in that range.
-- A value with another type tag cannot be decoded, and neither can a decimal with a scale over 28. The headers of that message are then null and `PropertiesError` is set (see "Low-level API"). LavinMQ passes on the tags `L` (signed 64-bit integer) and `U` (signed 16-bit integer) from another publisher as they are, and the client cannot decode them. RabbitMQ changes `L` to `l`, and closes the connection of a publisher that sends `U`.
+- The client also reads the tag `L` as a `long` and the tag `U` as a `short`, and never sends them. py-amqp sends `L` for an integer outside the 32-bit range. LavinMQ passes both tags on as they are. RabbitMQ changes `L` to `l`, and closes the connection of a publisher that sends `U`.
+- A value with another type tag cannot be decoded, and neither can a decimal with a scale over 28. The headers of that message are then null and `PropertiesError` is set (see "Low-level API").
 
 What you can send:
 
