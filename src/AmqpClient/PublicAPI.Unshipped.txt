@@ -17,7 +17,7 @@ CloudAMQP.Amqp.AmqpChannel.BasicPublishConfirmAsync(System.ReadOnlyMemory<byte> 
 CloudAMQP.Amqp.AmqpChannel.BasicQosAsync(ushort prefetchCount, uint prefetchSize = 0, bool global = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 CloudAMQP.Amqp.AmqpChannel.BasicRecoverAsync(bool requeue = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 CloudAMQP.Amqp.AmqpChannel.BasicRejectAsync(ulong deliveryTag, bool requeue = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
-CloudAMQP.Amqp.AmqpChannel.CloseAsync(string! reason = "", ushort code = 200) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpChannel.CloseAsync(string! reason = "", ushort code = 200, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 CloudAMQP.Amqp.AmqpChannel.Closed -> System.Func<CloudAMQP.Amqp.AmqpChannel!, System.Exception!, System.Threading.CancellationToken, System.Threading.Tasks.Task!>?
 CloudAMQP.Amqp.AmqpChannel.CloseReason.get -> System.Exception?
 CloudAMQP.Amqp.AmqpChannel.ConfirmMode.get -> bool
@@ -32,7 +32,7 @@ CloudAMQP.Amqp.AmqpChannel.Id.get -> ushort
 CloudAMQP.Amqp.AmqpChannel.IsClosed.get -> bool
 CloudAMQP.Amqp.AmqpChannel.MessageReturned -> System.Func<CloudAMQP.Amqp.ReturnedMessage!, System.Threading.CancellationToken, System.Threading.Tasks.Task!>?
 CloudAMQP.Amqp.AmqpChannel.QueueBindAsync(string! queue, string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-CloudAMQP.Amqp.AmqpChannel.QueueDeclareAsync(string! name = "", bool durable = true, bool exclusive = false, bool autoDelete = false, bool passive = false, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.QueueDeclareResult>!
+CloudAMQP.Amqp.AmqpChannel.QueueDeclareAsync(string! name = "", bool? durable = null, bool? exclusive = null, bool? autoDelete = null, bool passive = false, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.QueueDeclareResult>!
 CloudAMQP.Amqp.AmqpChannel.QueueDeleteAsync(string! queue, bool ifUnused = false, bool ifEmpty = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
 CloudAMQP.Amqp.AmqpChannel.QueuePurgeAsync(string! queue, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
 CloudAMQP.Amqp.AmqpChannel.QueueUnbindAsync(string! queue, string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -75,11 +75,11 @@ CloudAMQP.Amqp.AmqpClient.WaitForConfirmsAsync(System.Threading.CancellationToke
 CloudAMQP.Amqp.AmqpConnection
 CloudAMQP.Amqp.AmqpConnection.Blocked -> System.Func<string!, System.Threading.CancellationToken, System.Threading.Tasks.Task!>?
 CloudAMQP.Amqp.AmqpConnection.ChannelMax.get -> int
-CloudAMQP.Amqp.AmqpConnection.CloseAsync(string! reason = "", ushort code = 200) -> System.Threading.Tasks.Task!
+CloudAMQP.Amqp.AmqpConnection.CloseAsync(string! reason = "", ushort code = 200, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 CloudAMQP.Amqp.AmqpConnection.Completion.get -> System.Threading.Tasks.Task!
 CloudAMQP.Amqp.AmqpConnection.DisposeAsync() -> System.Threading.Tasks.ValueTask
 CloudAMQP.Amqp.AmqpConnection.FrameMax.get -> int
-CloudAMQP.Amqp.AmqpConnection.Heartbeat.get -> int
+CloudAMQP.Amqp.AmqpConnection.Heartbeat.get -> System.TimeSpan
 CloudAMQP.Amqp.AmqpConnection.IsBlocked.get -> bool
 CloudAMQP.Amqp.AmqpConnection.IsClosed.get -> bool
 CloudAMQP.Amqp.AmqpConnection.OpenChannelAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpChannel!>!
@@ -187,11 +187,11 @@ CloudAMQP.Amqp.ConnectionOptions.ConnectTimeout.init -> void
 CloudAMQP.Amqp.ConnectionOptions.Equals(CloudAMQP.Amqp.ConnectionOptions? other) -> bool
 CloudAMQP.Amqp.ConnectionOptions.FrameMax.get -> int
 CloudAMQP.Amqp.ConnectionOptions.FrameMax.init -> void
-CloudAMQP.Amqp.ConnectionOptions.Heartbeat.get -> int?
+CloudAMQP.Amqp.ConnectionOptions.Heartbeat.get -> System.TimeSpan?
 CloudAMQP.Amqp.ConnectionOptions.Heartbeat.init -> void
 CloudAMQP.Amqp.ConnectionOptions.Host.get -> string!
 CloudAMQP.Amqp.ConnectionOptions.Host.init -> void
-CloudAMQP.Amqp.ConnectionOptions.Keepalive.get -> (int Idle, int Interval, int Count)?
+CloudAMQP.Amqp.ConnectionOptions.Keepalive.get -> CloudAMQP.Amqp.TcpKeepalive?
 CloudAMQP.Amqp.ConnectionOptions.Keepalive.init -> void
 CloudAMQP.Amqp.ConnectionOptions.Logger.get -> Microsoft.Extensions.Logging.ILogger?
 CloudAMQP.Amqp.ConnectionOptions.Logger.init -> void
@@ -425,6 +425,17 @@ CloudAMQP.Amqp.Subscription.ConsumerTag.get -> string?
 CloudAMQP.Amqp.Subscription.DisposeAsync() -> System.Threading.Tasks.ValueTask
 CloudAMQP.Amqp.Subscription.IsStopped.get -> bool
 CloudAMQP.Amqp.Subscription.Queue.get -> CloudAMQP.Amqp.AmqpQueue!
+CloudAMQP.Amqp.TcpKeepalive
+CloudAMQP.Amqp.TcpKeepalive.<Clone>$() -> CloudAMQP.Amqp.TcpKeepalive!
+CloudAMQP.Amqp.TcpKeepalive.Count.get -> int
+CloudAMQP.Amqp.TcpKeepalive.Count.init -> void
+CloudAMQP.Amqp.TcpKeepalive.Deconstruct(out System.TimeSpan Idle, out System.TimeSpan Interval, out int Count) -> void
+CloudAMQP.Amqp.TcpKeepalive.Equals(CloudAMQP.Amqp.TcpKeepalive? other) -> bool
+CloudAMQP.Amqp.TcpKeepalive.Idle.get -> System.TimeSpan
+CloudAMQP.Amqp.TcpKeepalive.Idle.init -> void
+CloudAMQP.Amqp.TcpKeepalive.Interval.get -> System.TimeSpan
+CloudAMQP.Amqp.TcpKeepalive.Interval.init -> void
+CloudAMQP.Amqp.TcpKeepalive.TcpKeepalive(System.TimeSpan Idle, System.TimeSpan Interval, int Count) -> void
 CloudAMQP.Amqp.TextMessageSerializer
 CloudAMQP.Amqp.TextMessageSerializer.ContentType.get -> string!
 CloudAMQP.Amqp.TextMessageSerializer.Deserialize<T>(System.ReadOnlyMemory<byte> body) -> T?
@@ -465,6 +476,9 @@ override CloudAMQP.Amqp.QueueOptions.ToString() -> string!
 override CloudAMQP.Amqp.SubscribeOptions.Equals(object? obj) -> bool
 override CloudAMQP.Amqp.SubscribeOptions.GetHashCode() -> int
 override CloudAMQP.Amqp.SubscribeOptions.ToString() -> string!
+override CloudAMQP.Amqp.TcpKeepalive.Equals(object? obj) -> bool
+override CloudAMQP.Amqp.TcpKeepalive.GetHashCode() -> int
+override CloudAMQP.Amqp.TcpKeepalive.ToString() -> string!
 static CloudAMQP.Amqp.AmqpConnection.ConnectAsync(CloudAMQP.Amqp.ConnectionOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpConnection!>!
 static CloudAMQP.Amqp.AmqpConnection.ConnectAsync(string! uri, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpConnection!>!
 static CloudAMQP.Amqp.ClientOptions.operator !=(CloudAMQP.Amqp.ClientOptions? left, CloudAMQP.Amqp.ClientOptions? right) -> bool
@@ -486,5 +500,7 @@ static CloudAMQP.Amqp.QueueOptions.operator !=(CloudAMQP.Amqp.QueueOptions? left
 static CloudAMQP.Amqp.QueueOptions.operator ==(CloudAMQP.Amqp.QueueOptions? left, CloudAMQP.Amqp.QueueOptions? right) -> bool
 static CloudAMQP.Amqp.SubscribeOptions.operator !=(CloudAMQP.Amqp.SubscribeOptions? left, CloudAMQP.Amqp.SubscribeOptions? right) -> bool
 static CloudAMQP.Amqp.SubscribeOptions.operator ==(CloudAMQP.Amqp.SubscribeOptions? left, CloudAMQP.Amqp.SubscribeOptions? right) -> bool
+static CloudAMQP.Amqp.TcpKeepalive.operator !=(CloudAMQP.Amqp.TcpKeepalive? left, CloudAMQP.Amqp.TcpKeepalive? right) -> bool
+static CloudAMQP.Amqp.TcpKeepalive.operator ==(CloudAMQP.Amqp.TcpKeepalive? left, CloudAMQP.Amqp.TcpKeepalive? right) -> bool
 ~override CloudAMQP.Amqp.QueueDeclareResult.Equals(object obj) -> bool
 ~override CloudAMQP.Amqp.QueueDeclareResult.ToString() -> string

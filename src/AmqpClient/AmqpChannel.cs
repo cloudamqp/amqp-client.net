@@ -114,16 +114,33 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// the close-ok too. A call while the connection closes sends nothing and returns once the
     /// connection is closed.
     /// </summary>
+    /// <param name="reason">Reply text of channel.close.</param>
+    /// <param name="code">Reply code of channel.close.</param>
+    /// <param name="cancellationToken">
+    /// Ends the wait of the caller: for room in the write buffer and for close-ok. The channel is
+    /// closed anyway.
+    /// </param>
     /// <exception cref="TimeoutException">
     /// The broker did not answer within 30 seconds. The channel is closed anyway, and its ID is
     /// not used again on this connection.
     /// </exception>
-    public Task CloseAsync(string reason = "", ushort code = 200) =>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was cancelled before the broker answered. The channel
+    /// is closed anyway. If channel.close is sent already, the ID is not used again on this
+    /// connection. If the close waited for room in the write buffer, channel.close is sent when
+    /// the buffer has room, and the ID is free again after the broker's close-ok.
+    /// </exception>
+    public Task CloseAsync(
+        string reason = "",
+        ushort code = 200,
+        CancellationToken cancellationToken = default
+    ) =>
         CloseCoreAsync(
             reason,
             code,
             0,
-            new ChannelClosedException($"Channel {Id} closed by the client")
+            new ChannelClosedException($"Channel {Id} closed by the client"),
+            cancellationToken
         );
 
     /// <summary>
@@ -134,7 +151,8 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         string reason,
         ushort code,
         uint method,
-        ChannelClosedException closing
+        ChannelClosedException closing,
+        CancellationToken cancellationToken
     )
     {
         if (IsClosed)
@@ -160,14 +178,20 @@ public sealed partial class AmqpChannel : IAsyncDisposable
                         FrameWriter.Finish(output, s.size);
                         Volatile.Write(ref ch._closing, s.closing);
                     },
-                    CancellationToken.None
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
-            await _closeOk.Task.WaitAsync(CloseTimeout).ConfigureAwait(false);
+            await _closeOk.Task.WaitAsync(CloseTimeout, cancellationToken).ConfigureAwait(false);
         }
         catch (ConnectionClosedException)
         {
-            await _closeOk.Task.WaitAsync(CloseTimeout).ConfigureAwait(false);
+            await _closeOk.Task.WaitAsync(CloseTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref _closing) is null)
+        {
+            if (OnClosed(closing))
+                _ = AbortAsync(closing, reason, code);
+            throw;
         }
         finally
         {
@@ -302,12 +326,16 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     /// <summary>
     /// Declares a queue. An empty name makes the broker assign one; read it from the result.
+    /// When <paramref name="durable"/>, <paramref name="exclusive"/> or
+    /// <paramref name="autoDelete"/> is null, it follows the name, like <see cref="QueueOptions"/>:
+    /// a queue with a name is durable, not exclusive and not auto-delete, and a queue that the
+    /// broker names is not durable, exclusive and auto-delete.
     /// </summary>
     public async Task<QueueDeclareResult> QueueDeclareAsync(
         string name = "",
-        bool durable = true,
-        bool exclusive = false,
-        bool autoDelete = false,
+        bool? durable = null,
+        bool? exclusive = null,
+        bool? autoDelete = null,
         bool passive = false,
         IReadOnlyDictionary<string, object?>? arguments = null,
         CancellationToken cancellationToken = default
@@ -315,7 +343,13 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(name);
         int size = 2 + Ss(name, nameof(name)) + 1 + FieldTable.Size(arguments);
-        byte bits = Bits(passive, durable, exclusive, autoDelete);
+        bool serverNamed = name.Length == 0;
+        byte bits = Bits(
+            passive,
+            durable ?? !serverNamed,
+            exclusive ?? serverNamed,
+            autoDelete ?? serverNamed
+        );
         object? result = await CallAsync(
                 Method.QueueDeclare,
                 size,

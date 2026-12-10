@@ -323,28 +323,29 @@ public sealed partial class AmqpChannel
         var closing = new ChannelClosedException($"Channel {Id}: {reason}");
         if (!OnClosed(closing))
             return;
-        _ = AbortAsync(closing);
+        _ = AbortAsync(closing, "", 200);
     }
 
-    private async Task AbortAsync(ChannelClosedException closing)
+    private async Task AbortAsync(ChannelClosedException closing, string reason, ushort code)
     {
+        int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
         try
         {
             await Connection
                 .WriteAsync(
-                    (channel: this, closing),
+                    (channel: this, closing, reason, code, size),
                     static (output, s) =>
                     {
                         AmqpChannel ch = s.channel;
                         if (ch._closing is not null || Volatile.Read(ref ch._closedByBroker))
                             return;
                         var w = new WireWriter(
-                            FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, 2 + 1 + 4)
+                            FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, s.size)
                         );
-                        w.WriteUInt16(200);
-                        w.WriteShortString("");
+                        w.WriteUInt16(s.code);
+                        w.WriteShortString(s.reason);
                         w.WriteUInt32(0);
-                        FrameWriter.Finish(output, 7);
+                        FrameWriter.Finish(output, s.size);
                         Volatile.Write(ref ch._closing, s.closing);
                     },
                     CancellationToken.None

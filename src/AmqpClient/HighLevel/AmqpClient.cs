@@ -247,7 +247,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
         }
         catch
         {
-            await connection.CloseAsync().ConfigureAwait(false);
+            await connection
+                .CloseAsync(cancellationToken: CancellationToken.None)
+                .ConfigureAwait(false);
             throw;
         }
         lock (_lock)

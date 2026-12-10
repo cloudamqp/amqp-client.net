@@ -138,9 +138,9 @@ public class ConnectionTests : LowLevelTest
     [Fact]
     public async Task Heartbeat_zero_turns_heartbeats_off()
     {
-        AmqpConnection conn = await ConnectAsync(Options with { Heartbeat = 0 });
+        AmqpConnection conn = await ConnectAsync(Options with { Heartbeat = TimeSpan.Zero });
 
-        Assert.Equal(0, conn.Heartbeat);
+        Assert.Equal(TimeSpan.Zero, conn.Heartbeat);
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public class ConnectionTests : LowLevelTest
     {
         AmqpConnection conn = await ConnectAsync(Options with { Heartbeat = null });
 
-        Assert.True(conn.Heartbeat > 0, $"Heartbeat {conn.Heartbeat}");
+        Assert.True(conn.Heartbeat > TimeSpan.Zero, $"Heartbeat {conn.Heartbeat}");
     }
 
     [Fact]
@@ -160,13 +160,18 @@ public class ConnectionTests : LowLevelTest
         AmqpConnection low = await ConnectAsync(
             Options with
             {
-                Heartbeat = 7,
+                Heartbeat = TimeSpan.FromSeconds(7),
                 ConnectionName = name,
             }
         );
-        AmqpConnection high = await ConnectAsync(Options with { Heartbeat = ushort.MaxValue });
+        AmqpConnection high = await ConnectAsync(
+            Options with
+            {
+                Heartbeat = TimeSpan.FromSeconds(ushort.MaxValue),
+            }
+        );
 
-        Assert.Equal(7, low.Heartbeat);
+        Assert.Equal(TimeSpan.FromSeconds(7), low.Heartbeat);
         Assert.Equal(brokerDefault.Heartbeat, high.Heartbeat);
         var info = await Management.WaitForConnectionAsync(name, Ct);
         Assert.Equal(7, info.GetProperty("timeout").GetInt32());
@@ -300,7 +305,7 @@ public class ConnectionTests : LowLevelTest
     {
         await using var broker = new FakeBroker();
         AmqpConnection conn = await broker.ConnectAsync(Ct);
-        Task close = conn.CloseAsync();
+        Task close = conn.CloseAsync(cancellationToken: Ct);
         await broker.ReadAsync(Ct); // connection.close
 
         await broker.SendCloseAsync(Ct);
@@ -315,9 +320,14 @@ public class ConnectionTests : LowLevelTest
         AmqpConnection conn = await ConnectAsync();
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
 
-        await Within(conn.CloseAsync());
-        await Within(conn.CloseAsync());
-        await Within(Task.WhenAll(conn.CloseAsync(), conn.CloseAsync()));
+        await Within(conn.CloseAsync(cancellationToken: Ct));
+        await Within(conn.CloseAsync(cancellationToken: Ct));
+        await Within(
+            Task.WhenAll(
+                conn.CloseAsync(cancellationToken: Ct),
+                conn.CloseAsync(cancellationToken: Ct)
+            )
+        );
 
         Assert.True(conn.IsClosed);
         Assert.True(conn.Completion.IsCompletedSuccessfully);
@@ -328,12 +338,40 @@ public class ConnectionTests : LowLevelTest
         );
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CloseAsync_with_a_cancelled_token_closes_without_the_close_ok(bool before)
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        conn.CloseTimeout = TimeSpan.FromMinutes(1);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        if (before)
+            await cts.CancelAsync();
+
+        Task close = conn.CloseAsync(cancellationToken: cts.Token);
+        if (!before)
+        {
+            Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
+            Assert.False(close.IsCompleted);
+            await cts.CancelAsync();
+        }
+        await Within(close);
+
+        Assert.True(conn.IsClosed);
+        await Within(conn.Completion);
+        await Assert.ThrowsAsync<ConnectionClosedException>(() => conn.OpenChannelAsync(Ct));
+    }
+
     [Fact]
     public async Task Concurrent_CloseAsync_calls_all_complete()
     {
         AmqpConnection conn = await ConnectAsync();
 
-        await Within(Task.WhenAll(Enumerable.Range(0, 8).Select(_ => conn.CloseAsync())));
+        await Within(
+            Task.WhenAll(Enumerable.Range(0, 8).Select(_ => conn.CloseAsync(cancellationToken: Ct)))
+        );
 
         Assert.True(conn.Completion.IsCompletedSuccessfully);
     }
@@ -344,14 +382,14 @@ public class ConnectionTests : LowLevelTest
         await using var broker = new FakeBroker();
         AmqpConnection conn = await broker.ConnectAsync(Ct);
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
-        Task close = conn.CloseAsync();
+        Task close = conn.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
         Task<byte[]> rest = broker.ReadToEndAsync(Ct);
 
         Task open = conn.OpenChannelAsync(Ct);
         Task qos = ch.BasicQosAsync(1, cancellationToken: Ct);
-        Task second = conn.CloseAsync();
-        Task closeChannel = ch.CloseAsync();
+        Task second = conn.CloseAsync(cancellationToken: Ct);
+        Task closeChannel = ch.CloseAsync(cancellationToken: Ct);
         await Task.Delay(300, Ct); // Time for anything sent to arrive
         Assert.False(second.IsCompleted);
         Assert.False(closeChannel.IsCompleted);
@@ -374,7 +412,7 @@ public class ConnectionTests : LowLevelTest
         await using var broker = new FakeBroker();
         AmqpConnection conn = await broker.ConnectAsync(Ct);
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
-        Task close = conn.CloseAsync();
+        Task close = conn.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
         Task<byte[]> rest = broker.ReadToEndAsync(Ct);
         await Assert.ThrowsAsync<ConnectionClosedException>(() =>
@@ -457,9 +495,11 @@ public class ConnectionTests : LowLevelTest
         await using var broker = new FakeBroker();
         AmqpConnection conn = await broker.ConnectAsync(Ct);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => conn.CloseAsync(new string('x', 256)));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            conn.CloseAsync(new string('x', 256), cancellationToken: Ct)
+        );
 
-        Task close = conn.CloseAsync();
+        Task close = conn.CloseAsync(cancellationToken: Ct);
         Assert.Equal(Method.ConnectionClose, (await broker.ReadAsync(Ct)).Method);
         await broker.SendAsync(0, Method.ConnectionCloseOk, [], Ct);
         await Within(close);
@@ -900,7 +940,7 @@ public class ConnectionTests : LowLevelTest
 
         await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
         Assert.False(await Within(waiting.Task), "The token was cancelled before the close");
-        await Within(conn.CloseAsync());
+        await Within(conn.CloseAsync(cancellationToken: Ct));
 
         Assert.True(
             await Within(closed.Task),
@@ -932,7 +972,7 @@ public class ConnectionTests : LowLevelTest
 
         await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
         await Within(registered.Task);
-        await Within(conn.CloseAsync());
+        await Within(conn.CloseAsync(cancellationToken: Ct));
 
         await Within(conn.Completion);
         await Within(logged.Task);

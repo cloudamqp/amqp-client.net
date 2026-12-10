@@ -254,7 +254,7 @@ public class TelemetryTests
         Activity process = await recorder.SpanAsync($"process {queue.Name}");
 
         Assert.Equal(default, process.ParentSpanId);
-        await channel.CloseAsync();
+        await channel.CloseAsync(cancellationToken: Wait.Ct);
     }
 
     [Fact]

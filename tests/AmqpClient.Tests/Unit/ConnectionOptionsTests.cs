@@ -21,7 +21,10 @@ public class ConnectionOptionsTests
         Assert.Null(o.ConnectionName);
         Assert.True(o.VerifyPeer);
         Assert.Equal(TimeSpan.FromSeconds(30), o.ConnectTimeout);
-        Assert.Equal((60, 10, 3), o.Keepalive);
+        Assert.Equal(
+            new TcpKeepalive(TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10), 3),
+            o.Keepalive
+        );
         Assert.Equal(128 * 1024 * 1024, o.MaxMessageSize);
     }
 
@@ -31,6 +34,36 @@ public class ConnectionOptionsTests
         var o = ConnectionOptions.Parse("amqps://host");
         Assert.True(o.Tls);
         Assert.Equal(5671, o.Port);
+    }
+
+    [Fact]
+    public void Port_follows_tls_when_it_is_not_set()
+    {
+        var tls = new ConnectionOptions { Tls = true };
+        Assert.Equal(5672, new ConnectionOptions().Port);
+        Assert.Equal(5671, tls.Port);
+        Assert.Equal(5671, (new ConnectionOptions() with { Tls = true }).Port);
+        Assert.Equal(5671, (ConnectionOptions.Parse("amqp://host") with { Tls = true }).Port);
+        Assert.Equal(5672, (ConnectionOptions.Parse("amqps://host") with { Tls = false }).Port);
+        Assert.Equal("amqps://guest@localhost:5671/%2F", tls.ToString());
+        Assert.Equal(tls, ConnectionOptions.Parse("amqps://localhost"));
+        Assert.Equal(tls, ConnectionOptions.Parse("amqp://localhost") with { Tls = true });
+    }
+
+    [Fact]
+    public void Port_that_is_set_stays_when_tls_changes()
+    {
+        Assert.Equal(5672, new ConnectionOptions { Port = 5672, Tls = true }.Port);
+        Assert.Equal(1234, (new ConnectionOptions { Port = 1234 } with { Tls = true }).Port);
+        Assert.Equal(5672, (ConnectionOptions.Parse("amqp://host:5672") with { Tls = true }).Port);
+        Assert.Equal(
+            5671,
+            (ConnectionOptions.Parse("amqps://host:5671") with { Tls = false }).Port
+        );
+        ConnectionOptions roundTrip = ConnectionOptions.Parse(
+            new ConnectionOptions { Tls = true }.ToString()
+        );
+        Assert.Equal((true, 5671), (roundTrip.Tls, roundTrip.Port));
     }
 
     [Theory]
@@ -79,13 +112,16 @@ public class ConnectionOptionsTests
                 + "&verify_peer=false&connect_timeout=2.5&keepalive=30:5:4&max_message_size=4096"
                 + "&unknown=1"
         );
-        Assert.Equal(15, o.Heartbeat);
+        Assert.Equal(TimeSpan.FromSeconds(15), o.Heartbeat);
         Assert.Equal(8192, o.FrameMax);
         Assert.Equal(100, o.ChannelMax);
         Assert.Equal("my app", o.ConnectionName);
         Assert.False(o.VerifyPeer);
         Assert.Equal(TimeSpan.FromSeconds(2.5), o.ConnectTimeout);
-        Assert.Equal((30, 5, 4), o.Keepalive);
+        Assert.Equal(
+            new TcpKeepalive(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(5), 4),
+            o.Keepalive
+        );
         Assert.Equal(4096, o.MaxMessageSize);
     }
 
@@ -206,14 +242,20 @@ public class ConnectionOptionsTests
             {
                 FrameMax = 4096,
                 ChannelMax = 1,
-                Heartbeat = 0,
+                Heartbeat = TimeSpan.Zero,
             }
         ).Validate();
-        (new ConnectionOptions() with { ChannelMax = 65535, Heartbeat = 65535 }).Validate();
         (
             new ConnectionOptions() with
             {
-                Keepalive = (1, 1, 1),
+                ChannelMax = 65535,
+                Heartbeat = TimeSpan.FromSeconds(65535),
+            }
+        ).Validate();
+        (
+            new ConnectionOptions() with
+            {
+                Keepalive = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 1),
                 ConnectTimeout = TimeSpan.FromTicks(1),
                 MaxPendingWriteBytes = 1,
                 MaxMessageSize = 1,
@@ -222,7 +264,7 @@ public class ConnectionOptionsTests
         (
             new ConnectionOptions() with
             {
-                Keepalive = (32767, 32767, 127),
+                Keepalive = new(TimeSpan.FromSeconds(32767), TimeSpan.FromSeconds(32767), 127),
                 ConnectTimeout = TimeSpan.FromMilliseconds(4294967294d),
                 MaxPendingWriteBytes = int.MaxValue,
                 MaxMessageSize = Array.MaxLength,
@@ -237,10 +279,12 @@ public class ConnectionOptionsTests
     [InlineData(131072, 65536, 60, nameof(ConnectionOptions.ChannelMax))]
     [InlineData(131072, 2048, -1, nameof(ConnectionOptions.Heartbeat))]
     [InlineData(131072, 2048, 65536, nameof(ConnectionOptions.Heartbeat))]
+    [InlineData(131072, 2048, 1.5, nameof(ConnectionOptions.Heartbeat))]
+    [InlineData(131072, 2048, 0.001, nameof(ConnectionOptions.Heartbeat))]
     public void Validate_rejects_out_of_range_values(
         int frameMax,
         int channelMax,
-        int heartbeat,
+        double heartbeat,
         string param
     )
     {
@@ -248,7 +292,7 @@ public class ConnectionOptionsTests
         {
             FrameMax = frameMax,
             ChannelMax = channelMax,
-            Heartbeat = heartbeat,
+            Heartbeat = TimeSpan.FromSeconds(heartbeat),
         };
         var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
         Assert.Equal(param, error.ParamName);
@@ -262,9 +306,14 @@ public class ConnectionOptionsTests
     [InlineData(32768, 10, 3)]
     [InlineData(60, 32768, 3)]
     [InlineData(60, 10, 128)]
-    public void Validate_rejects_a_keepalive_out_of_range(int idle, int interval, int count)
+    [InlineData(60.5, 10, 3)]
+    [InlineData(60, 1.5, 3)]
+    public void Validate_rejects_a_keepalive_out_of_range(double idle, double interval, int count)
     {
-        var o = new ConnectionOptions { Keepalive = (idle, interval, count) };
+        var o = new ConnectionOptions
+        {
+            Keepalive = new(TimeSpan.FromSeconds(idle), TimeSpan.FromSeconds(interval), count),
+        };
         var error = Assert.Throws<ArgumentOutOfRangeException>(o.Validate);
         Assert.Equal(nameof(ConnectionOptions.Keepalive), error.ParamName);
     }

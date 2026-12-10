@@ -92,8 +92,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// <summary>Negotiated maximum channel ID.</summary>
     public int ChannelMax { get; private set; }
 
-    /// <summary>Negotiated heartbeat interval in seconds. 0 means off.</summary>
-    public int Heartbeat { get; private set; }
+    /// <summary>Negotiated heartbeat interval. Zero means off.</summary>
+    public TimeSpan Heartbeat { get; private set; }
 
     /// <summary>The settings this connection uses.</summary>
     public ConnectionOptions Options => _options;
@@ -238,11 +238,15 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         try
         {
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, idle);
+            socket.SetSocketOption(
+                SocketOptionLevel.Tcp,
+                SocketOptionName.TcpKeepAliveTime,
+                (int)idle.TotalSeconds
+            );
             socket.SetSocketOption(
                 SocketOptionLevel.Tcp,
                 SocketOptionName.TcpKeepAliveInterval,
-                interval
+                (int)interval.TotalSeconds
             );
             socket.SetSocketOption(
                 SocketOptionLevel.Tcp,
@@ -328,7 +332,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         _eventLoop = Task.Run(EventLoopAsync);
         _readLoop = Task.Run(ReadLoopAsync);
         _writeLoop = Task.Run(WriteLoopAsync);
-        if (Heartbeat > 0)
+        if (Heartbeat > TimeSpan.Zero)
             _heartbeatLoop = Task.Run(HeartbeatLoopAsync);
     }
 
@@ -464,7 +468,18 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// <see cref="ConnectionClosedException"/>. A second call during the close sends nothing and
     /// waits for the close-ok too.
     /// </summary>
-    public async Task CloseAsync(string reason = "", ushort code = 200)
+    /// <param name="reason">Reply text of connection.close.</param>
+    /// <param name="code">Reply code of connection.close.</param>
+    /// <param name="cancellationToken">
+    /// Ends the wait for the broker early, like the time limit: the socket closes at once and the
+    /// call returns with the connection closed. It does not throw
+    /// <see cref="OperationCanceledException"/>.
+    /// </param>
+    public async Task CloseAsync(
+        string reason = "",
+        ushort code = 200,
+        CancellationToken cancellationToken = default
+    )
     {
         if (IsClosed)
         {
@@ -474,7 +489,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
             return;
         }
         int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
-        using var timeout = new CancellationTokenSource(CloseTimeout);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(CloseTimeout);
         try
         {
             if (Interlocked.Exchange(ref _closeStarted, 1) == 1)
