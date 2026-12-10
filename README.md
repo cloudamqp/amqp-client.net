@@ -119,7 +119,7 @@ await foreach (Message msg in queue.ConsumeAsync(options, cancellationToken))
 
 When the loop stops, the client cancels the consumer. The broker requeues the unacked messages.
 
-`ConsumeAsync` takes the same `SubscribeOptions` as `SubscribeAsync`: `Prefetch` (20 by default), `ConsumerTag`, `Exclusive`, `NoAck` and `Arguments`. The options for a handler do not apply: a `Workers` other than 1 and an `OnError` throw `ArgumentException`, and `RequeueOnReject` is not used, because you settle each message yourself.
+`ConsumeAsync` takes the same `SubscribeOptions` as `SubscribeAsync`: `Prefetch` (20 by default), `ConsumerTag`, `Exclusive`, `NoAck` and `Arguments`. With `NoAck`, `Prefetch` does not apply: the broker sends all messages at once, and the ones that the loop has not read are lost when the loop ends. The options for a handler do not apply: a `Workers` other than 1 and an `OnError` throw `ArgumentException`, and `RequeueOnReject` is not used, because you settle each message yourself.
 
 ### Handler errors
 

@@ -107,8 +107,9 @@ public sealed class AmqpQueue
     /// <see cref="SubscribeOptions.Prefetch"/>, <see cref="SubscribeOptions.ConsumerTag"/>,
     /// <see cref="SubscribeOptions.Exclusive"/>, <see cref="SubscribeOptions.NoAck"/> and
     /// <see cref="SubscribeOptions.Arguments"/>, for example <c>x-stream-offset</c>, apply as for
-    /// <see cref="SubscribeAsync"/>. With <see cref="SubscribeOptions.NoAck"/>, the messages that
-    /// the client has received and the loop has not read are lost when the loop ends.
+    /// <see cref="SubscribeAsync"/>. With <see cref="SubscribeOptions.NoAck"/>,
+    /// <see cref="SubscribeOptions.Prefetch"/> does not apply: the broker sends all messages at
+    /// once, and the ones that the loop has not read are lost when the loop ends.
     /// <see cref="SubscribeOptions.RequeueOnReject"/> is not used, because you settle each message.
     /// </param>
     /// <param name="cancellationToken">
