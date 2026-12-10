@@ -1,0 +1,23 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/docfx/main/schemas/docfx.schema.json",
+  "metadata": [
+    {
+      "src": [{ "src": "../src", "files": ["**/*.csproj"] }],
+      "dest": "api",
+      "properties": { "Configuration": "Release" }
+    }
+  ],
+  "build": {
+    "content": [
+      { "files": ["api/*.yml", "api/index.md", "toc.yml", "index.md"] }
+    ],
+    "output": "_site",
+    "template": ["default", "modern"],
+    "globalMetadata": {
+      "_appName": "CloudAMQP.AmqpClient",
+      "_appTitle": "CloudAMQP.AmqpClient",
+      "_enableSearch": true,
+      "_gitContribute": { "repo": "https://github.com/cloudamqp/amqp-client.net", "branch": "main" }
+    }
+  }
+}

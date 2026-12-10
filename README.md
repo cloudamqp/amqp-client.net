@@ -4,6 +4,8 @@ AMQP 0-9-1 client for .NET 10, for [LavinMQ](https://lavinmq.com) and RabbitMQ.
 
 This is a preview: the API can still change before 1.0.
 
+[API reference](https://cloudamqp.github.io/amqp-client.net/api/)
+
 The library has 2 layers:
 
 - `AmqpClient` is the high-level API. It reconnects automatically. After a reconnect, it declares the exchanges, queues, bindings and subscriptions again.
