@@ -156,14 +156,14 @@ RPC uses direct reply-to (`amq.rabbitmq.reply-to`). `RpcCallAsync` sets the requ
 
 | Exception | Cause | `AmqpException` |
 |---|---|---|
-| `SocketException` | The host name does not resolve, or the host refuses the TCP connection or cannot be reached. | No |
-| `TimeoutException` | TCP, TLS and the AMQP handshake together took longer than `ConnectTimeout` (30 seconds by default). | No |
+| `SocketException` | The host name does not resolve, or the host refuses the TCP connection. | No |
+| `TimeoutException` | TCP, TLS and the AMQP handshake together took longer than `ConnectTimeout` (30 seconds by default), for example when a firewall drops the packets. | No |
 | `ConnectionClosedException` | The broker closed the connection during the handshake. `ReplyCode` is 403 when the broker refuses the user or the password, and 530 when the vhost does not exist or the user has no access to it. It is 0 when the connection closed without a reason from the broker, for example when a TLS port gets a connection without TLS. | Yes |
 | `TlsAuthenticationException` | The TLS handshake failed (see "Reconnects"). It derives from `ConnectionClosedException`. | Yes |
 | `AmqpProtocolException` | The peer does not answer like an AMQP 0-9-1 broker, for example with another protocol version. | Yes |
 | `AmqpException` | The broker does not offer the PLAIN authentication mechanism. | Yes |
 | `OperationCanceledException` | The `CancellationToken` was cancelled, or the client was stopped during the connect. | No |
-| What `CredentialsProvider` throws | `StartAsync` passes the exception of the provider on as it is. | No |
+| What `CredentialsProvider` throws | `StartAsync` passes the exception of the provider on as it is. | Only if it derives from `AmqpException` |
 
 An invalid URI or option throws `ArgumentException` earlier: in the `AmqpClient` constructor, or in `ConnectAsync` before it connects. After a failed `StartAsync`, you can call it again. After the first connect, the client tries again after each of these failures (see "Reconnects").
 
@@ -526,7 +526,7 @@ What you receive:
 What you can send:
 
 - The .NET type picks the tag: `1` is sent as a signed 32-bit integer and `1L` as a signed 64-bit integer.
-- A value of another type throws `NotSupportedException`, and nothing is sent. Such types are `ulong`, `char`, `Guid`, `TimeSpan`, enums and `Memory<byte>`. Convert the value first. A nested table must have `object?` values: a `Dictionary<string, string>` also throws.
+- A value of another type throws `NotSupportedException`, and nothing is sent. Such types are `ulong`, `char`, `Guid`, `TimeSpan`, enums and `Memory<byte>`. Convert the value first. A nested table must have `object?` values. Another dictionary, such as `Dictionary<string, string>`, is sent as an array of its entries: it throws `NotSupportedException`, or is sent as an empty array when it is empty.
 - A collection of bytes that is not a `byte[]` or a `ReadOnlyMemory<byte>`, for example a `List<byte>`, is sent as an array of unsigned 8-bit integers.
 - A `decimal` is sent as a scale and a 32-bit integer. A value whose digits without the decimal point do not fit in an `int`, for example `0.3333333333`, throws `ArgumentOutOfRangeException`.
 - A timestamp is sent in whole seconds, without the fraction. A `DateTime` is converted to UTC first, and one with `DateTimeKind.Unspecified` counts as local time.

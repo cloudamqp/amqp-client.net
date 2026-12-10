@@ -188,11 +188,12 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// <see cref="TimeoutException"/> and <see cref="OperationCanceledException"/>.
     /// </remarks>
     /// <exception cref="SocketException">
-    /// The host name does not resolve, or the host refuses the TCP connection or cannot be reached.
+    /// The host name does not resolve, or the host refuses the TCP connection.
     /// </exception>
     /// <exception cref="TimeoutException">
     /// The TCP connect, the TLS handshake and the AMQP handshake together took longer than
-    /// <see cref="ConnectionOptions.ConnectTimeout"/>.
+    /// <see cref="ConnectionOptions.ConnectTimeout"/>, for example when a firewall drops the
+    /// packets.
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The broker closed the connection during the handshake.
