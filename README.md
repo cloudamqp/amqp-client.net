@@ -2,12 +2,14 @@
 
 AMQP 0-9-1 client for .NET 10, for [LavinMQ](https://lavinmq.com) and RabbitMQ.
 
+This is a preview: the API can still change before 1.0.
+
 The library has 2 layers:
 
 - `AmqpClient` is the high-level API. It reconnects automatically. After a reconnect, it declares the exchanges, queues, bindings and subscriptions again.
 - `AmqpConnection` and `AmqpChannel` are the low-level API. Each method is 1 AMQP method. The low-level API does not reconnect.
 
-Use `AmqpClient`, unless you need transactions, control over each channel or your own recovery. [Low-level API](#low-level-api) lists what only the low level has.
+Use `AmqpClient`, unless you need transactions, control over each channel or your own recovery. [Low-level API](#low-level-api) lists what only the low level has. Create 1 `AmqpClient` for the app and share it: it is thread safe, and it uses 1 connection.
 
 The library needs .NET 10. It is tested with LavinMQ and RabbitMQ 4.4. The API follows [amqp-client.rb](https://github.com/cloudamqp/amqp-client.rb).
 
@@ -822,13 +824,13 @@ What you can send:
 
 The write path does not allocate memory and does not use locks that wait. 1 writer task sends all the frames that publishers, acks and channels add, and puts them into large socket writes. If more than `ConnectionOptions.MaxPendingWriteBytes` (4 MiB by default) are not sent yet, publishers wait. The read path parses frames from `System.IO.Pipelines` buffers and reuses the strings for exchange, routing key and consumer tag.
 
-The results below are from `dotnet run -c Release --project benchmarks/AmqpClient.Benchmarks -- throughput`: 100,000 messages of 16 bytes, LavinMQ on localhost, .NET 10, compared with RabbitMQ.Client 7.3.0.
+The results below are from `dotnet run -c Release --project benchmarks/AmqpClient.Benchmarks -- throughput`: 200,000 messages of 16 bytes, LavinMQ on localhost, .NET 10, compared with RabbitMQ.Client 7.3.0. Each number is the median of 3 runs.
 
 | Scenario | CloudAMQP.AmqpClient | RabbitMQ.Client |
 |---|---|---|
-| Publish, no confirms | 1,780,000 msg/s, 2 B/msg | 328,000 msg/s, 566 B/msg |
-| Publish, confirm each, 64 concurrent | 429,000 msg/s, 14 B/msg | 223,000 msg/s, 1,633 B/msg |
-| Consume and ack | 873,000 msg/s, 273 B/msg | 176,000 msg/s, 1,386 B/msg |
+| Publish, no confirms | 2,580,000 msg/s, 1 B/msg | 352,000 msg/s, 420 B/msg |
+| Publish, confirm each, 64 concurrent | 436,000 msg/s, 1 B/msg | 241,000 msg/s, 1,441 B/msg |
+| Consume and ack | 1,010,000 msg/s, 290 B/msg | 181,000 msg/s, 1,377 B/msg |
 
 The broker sets the limit for most of these numbers. Do your own measurements with your workload.
 

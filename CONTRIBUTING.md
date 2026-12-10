@@ -51,4 +51,4 @@ When you add a public member, add it to `PublicAPI.Unshipped.txt`. The analyzer 
 dotnet format analyzers src/AmqpClient/AmqpClient.csproj --diagnostics RS0016 --severity warn
 ```
 
-Use `src/AmqpClient.Hosting/AmqpClient.Hosting.csproj` for the hosting package. When you remove or change a public member, remove its old line. A release moves the lines to `PublicAPI.Shipped.txt` (see `RELEASING.md`).
+Use `src/AmqpClient.Hosting/AmqpClient.Hosting.csproj` for the hosting package. Check the diff of the file afterwards: the fix has removed lines of other records. When you remove or change a public member, remove its old line. A release moves the lines to `PublicAPI.Shipped.txt` (see `RELEASING.md`).

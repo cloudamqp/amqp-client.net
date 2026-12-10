@@ -33,4 +33,5 @@ nuget.org does not let anyone delete or replace a version, only unlist it. To fi
 
 ## After the first release
 
+- At 1.0, remove `--prerelease` from the install commands and the preview note at the top of `README.md`.
 - TODO: set `PackageValidationBaselineVersion` in `src/Directory.Build.props` to the released version, so that `dotnet pack` fails on a breaking change to the API of the last release. Move it forward when a release breaks the API on purpose.
