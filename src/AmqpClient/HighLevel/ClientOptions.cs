@@ -153,7 +153,8 @@ public sealed record ClientOptions
 /// </param>
 public sealed record Credentials(string User, string Password, DateTimeOffset? ExpiresAt = null)
 {
-    /// <summary>Hides the password.</summary>
+    /// <summary>Returns the credentials as text without the password.</summary>
+    /// <returns>The user and the expiry time. The text does not contain the password.</returns>
     public override string ToString() =>
         $"Credentials {{ User = {User}, ExpiresAt = {ExpiresAt} }}";
 }
