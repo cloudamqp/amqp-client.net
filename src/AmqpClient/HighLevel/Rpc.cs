@@ -146,19 +146,41 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Sends <paramref name="request"/> to the queue <paramref name="queue"/> and waits for the
-    /// reply. Read the reply with <see cref="Message.Parse{T}"/>. The request's
+    /// reply.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Read the reply with <see cref="Message.Parse{T}"/>. The request's
     /// <see cref="MessageProperties.Expiration"/> is set to <paramref name="timeout"/>, unless it
     /// is infinite or <paramref name="properties"/> sets a shorter one, so the broker drops or
     /// dead-letters a request whose caller has given up.
-    /// </summary>
-    /// <remarks>
+    /// </para>
+    /// <para>
     /// While the broker blocks the connection (<see cref="AmqpConnection.IsBlocked"/>), the call
     /// waits before it sends the request, like <see cref="PublishAsync"/>. The
     /// <paramref name="timeout"/> covers that wait and the wait for the reply, so a call that times
     /// out while the connection is blocked sends nothing. When LavinMQ is low on disk space, it
     /// refuses the request and closes the channel of the RPC calls. Then the next call opens a new
     /// channel only when <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
+    /// </para>
     /// </remarks>
+    /// <typeparam name="T">The type of the request body.</typeparam>
+    /// <param name="queue">The name of the queue that the RPC server consumes from.</param>
+    /// <param name="request">
+    /// The request body. The client serializes it like the body of
+    /// <see cref="PublishAsync"/>.
+    /// </param>
+    /// <param name="timeout">
+    /// How long to wait for the reply. Null waits 30 seconds.
+    /// <see cref="Timeout.InfiniteTimeSpan"/> waits without a limit.
+    /// </param>
+    /// <param name="properties">The request properties and headers. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The reply message.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="queue"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> is negative, or longer than about 49.7 days.
+    /// </exception>
     /// <exception cref="TimeoutException">No reply within <paramref name="timeout"/> (default 30
     /// seconds), counted from when the client is ready to send the request.</exception>
     /// <exception cref="PublishReturnedException">No queue <paramref name="queue"/> exists, so the
@@ -167,6 +189,23 @@ public sealed partial class AmqpClient
     /// return that comes after the call has ended is logged as a warning.</exception>
     /// <exception cref="MessageDecodeException">The reply can never be decoded. Other exceptions
     /// of a transform or key provider are thrown as they are.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <example>
+    /// <code language="csharp">
+    /// await client.RpcServerAsync&lt;int[], int&gt;(
+    ///     "sum",
+    ///     numbers =&gt; Task.FromResult(numbers!.Sum())
+    /// );
+    ///
+    /// Message reply = await client.RpcCallAsync("sum", new[] { 1, 2, 3 });
+    /// int sum = reply.Parse&lt;int&gt;(); // 6
+    /// </code>
+    /// </example>
     public Task<Message> RpcCallAsync<T>(
         string queue,
         T request,
@@ -305,12 +344,44 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Serves RPC requests on <paramref name="queue"/>, which is declared first. The handler's
-    /// return value is sent to the caller. Its content type is chosen as for a published message,
-    /// not copied from the request. If the handler throws or the request can never be decoded,
+    /// return value is sent to the caller.
+    /// </summary>
+    /// <remarks>
+    /// The content type of the reply is chosen as for a published message, not copied from the
+    /// request. If the handler throws or the request can never be decoded,
     /// the request is rejected without requeue and the caller times out:
     /// <see cref="SubscribeOptions.RequeueOnReject"/> is not used. A request whose decode fails for
     /// a transient reason is requeued after a wait, as in a subscription.
-    /// </summary>
+    /// </remarks>
+    /// <typeparam name="TRequest">The type that the request body is parsed to.</typeparam>
+    /// <typeparam name="TResponse">The type of the reply body.</typeparam>
+    /// <param name="queue">The name of the queue to serve. Empty lets the broker choose it.</param>
+    /// <param name="handler">
+    /// Gets the parsed request and returns the reply body.
+    /// </param>
+    /// <param name="options">
+    /// Settings for the subscription. <see cref="SubscribeOptions.RequeueOnReject"/> is not used.
+    /// </param>
+    /// <param name="queueOptions">Settings for the queue. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The subscription that serves the requests.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="queue"/> or <paramref name="handler"/> is null.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <example>
+    /// <code language="csharp">
+    /// await client.RpcServerAsync&lt;int[], int&gt;(
+    ///     "sum",
+    ///     numbers =&gt; Task.FromResult(numbers!.Sum())
+    /// );
+    /// </code>
+    /// </example>
     public async Task<Subscription> RpcServerAsync<TRequest, TResponse>(
         string queue,
         Func<TRequest?, Task<TResponse>> handler,

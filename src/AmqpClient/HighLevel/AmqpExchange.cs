@@ -47,10 +47,31 @@ public sealed class AmqpExchange
                 cancellationToken: cancellationToken
             );
 
-    /// <summary>
-    /// Publishes to this exchange and waits for the broker's confirm. With <c>mandatory</c>, see
-    /// <see cref="AmqpClient.PublishAsync"/>.
-    /// </summary>
+    /// <summary>Publishes to this exchange and waits for the broker's confirm.</summary>
+    /// <remarks>
+    /// Works like <see cref="AmqpClient.PublishAsync"/>, and throws the same exceptions.
+    /// </remarks>
+    /// <typeparam name="T">The type of the body.</typeparam>
+    /// <param name="body">
+    /// The message body. A <see cref="string"/> is sent as UTF-8. A <c>byte[]</c> or memory is sent
+    /// as it is. The client serializes other objects by content type, JSON by default.
+    /// </param>
+    /// <param name="routingKey">The routing key.</param>
+    /// <param name="properties">The message properties and headers. Null uses the defaults.</param>
+    /// <param name="mandatory">
+    /// True makes the broker return a message that it cannot route to a queue.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the broker confirms the message.</returns>
+    /// <example>
+    /// <code language="csharp">
+    /// AmqpExchange events = await client.TopicExchangeAsync("events");
+    /// AmqpQueue audit = await client.QueueAsync("audit");
+    /// await audit.BindAsync(events, "order.*");
+    ///
+    /// await events.PublishAsync("order created", "order.created");
+    /// </code>
+    /// </example>
     public Task PublishAsync<T>(
         T body,
         string routingKey = "",
@@ -59,10 +80,22 @@ public sealed class AmqpExchange
         CancellationToken cancellationToken = default
     ) => Client.PublishAsync(body, Name, routingKey, properties, mandatory, cancellationToken);
 
-    /// <summary>
-    /// Publishes to this exchange without waiting for a confirm. With <c>mandatory</c>, see
-    /// <see cref="AmqpClient.PublishAndForgetAsync"/>.
-    /// </summary>
+    /// <summary>Publishes to this exchange without waiting for a confirm.</summary>
+    /// <remarks>
+    /// Works like <see cref="AmqpClient.PublishAndForgetAsync"/>, and throws the same exceptions.
+    /// </remarks>
+    /// <typeparam name="T">The type of the body.</typeparam>
+    /// <param name="body">
+    /// The message body. A <see cref="string"/> is sent as UTF-8. A <c>byte[]</c> or memory is sent
+    /// as it is. The client serializes other objects by content type, JSON by default.
+    /// </param>
+    /// <param name="routingKey">The routing key.</param>
+    /// <param name="properties">The message properties and headers. Null uses the defaults.</param>
+    /// <param name="mandatory">
+    /// True makes the broker return a message that it cannot route to a queue.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the message is buffered for sending.</returns>
     public Task PublishAndForgetAsync<T>(
         T body,
         string routingKey = "",
@@ -80,6 +113,12 @@ public sealed class AmqpExchange
         );
 
     /// <summary>Binds this exchange (the destination) to <paramref name="source"/>.</summary>
+    /// <remarks>The client makes the binding again after a reconnect.</remarks>
+    /// <param name="source">The name of the exchange that routes the messages.</param>
+    /// <param name="bindingKey">The binding key. Empty by default.</param>
+    /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>This exchange, after the broker has made the binding.</returns>
     public async Task<AmqpExchange> BindAsync(
         string source,
         string bindingKey = "",
@@ -94,6 +133,13 @@ public sealed class AmqpExchange
     }
 
     /// <summary>Binds this exchange (the destination) to <paramref name="source"/>.</summary>
+    /// <remarks>The client makes the binding again after a reconnect.</remarks>
+    /// <param name="source">The exchange that routes the messages.</param>
+    /// <param name="bindingKey">The binding key. Empty by default.</param>
+    /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>This exchange, after the broker has made the binding.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
     public Task<AmqpExchange> BindAsync(
         AmqpExchange source,
         string bindingKey = "",
@@ -107,7 +153,12 @@ public sealed class AmqpExchange
             cancellationToken
         );
 
-    /// <summary>Removes an exchange-to-exchange binding.</summary>
+    /// <summary>Removes the binding of this exchange to <paramref name="source"/>.</summary>
+    /// <param name="source">The name of the exchange that routes the messages.</param>
+    /// <param name="bindingKey">The binding key. Empty by default.</param>
+    /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>This exchange, after the broker has removed the binding.</returns>
     public async Task<AmqpExchange> UnbindAsync(
         string source,
         string bindingKey = "",
@@ -122,6 +173,9 @@ public sealed class AmqpExchange
     }
 
     /// <summary>Deletes the exchange and stops restoring it.</summary>
+    /// <param name="ifUnused">True deletes the exchange only if it has no bindings.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the broker has deleted the exchange.</returns>
     public Task DeleteAsync(bool ifUnused = false, CancellationToken cancellationToken = default) =>
         Client.DeleteExchangeAsync(Name, ifUnused, cancellationToken);
 

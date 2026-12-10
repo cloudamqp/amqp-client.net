@@ -40,10 +40,25 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// <summary>
     /// Creates a client for <paramref name="uri"/>. Call <see cref="StartAsync"/> to connect.
     /// </summary>
+    /// <param name="uri">
+    /// The broker URI, for example <c>amqp://user:password@host:port/vhost</c>. Use
+    /// <c>amqps://</c> for TLS.
+    /// </param>
+    /// <param name="options">Settings for the client. Null uses the defaults.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="uri"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="uri"/> is not a valid AMQP URI, or an option is not valid.
+    /// </exception>
     public AmqpClient(string uri, ClientOptions? options = null)
         : this(ConnectionOptions.Parse(uri), options) { }
 
     /// <summary>Creates a client. Call <see cref="StartAsync"/> to connect.</summary>
+    /// <param name="connectionOptions">The broker to connect to, and how.</param>
+    /// <param name="options">Settings for the client. Null uses the defaults.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="connectionOptions"/> is null.
+    /// </exception>
+    /// <exception cref="ArgumentException">An option is not valid.</exception>
     public AmqpClient(ConnectionOptions connectionOptions, ClientOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(connectionOptions);
@@ -83,9 +98,12 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     /// <summary>
     /// Connects, then keeps the connection up in the background. Throws if the first connect fails.
-    /// Calling it again does nothing.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// A call after a successful start returns the same task and does nothing more.
+    /// </para>
+    /// <para>
     /// The first connect is not tried again: it throws the exception of its cause, and
     /// <see cref="StartAsync"/> can be called again. After the first connect, the client retries
     /// all of these failures. <c>catch (AmqpException)</c> covers
@@ -95,7 +113,10 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// <see cref="OperationCanceledException"/>, or what
     /// <see cref="ClientOptions.CredentialsProvider"/> throws unless that derives from
     /// <see cref="AmqpException"/>.
+    /// </para>
     /// </remarks>
+    /// <param name="cancellationToken">Cancels the first connect.</param>
+    /// <returns>A task that completes when the client is connected.</returns>
     /// <exception cref="System.Net.Sockets.SocketException">
     /// The host name does not resolve, or the host refuses the TCP connection.
     /// </exception>
@@ -168,19 +189,25 @@ public sealed partial class AmqpClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Cancels the subscriptions and waits up to <see cref="ClientOptions.StopTimeout"/> for their
-    /// running handlers, so that the handlers can ack. That includes the handlers of a subscription
-    /// that is already stopping, for example after <see cref="Subscription.CancelAsync"/> or a
-    /// cancel by the broker. Then closes the connection and stops reconnecting. Pending operations
-    /// fail, and so does a subscribe from the first call on. Every caller waits for the same stop.
+    /// Stops the subscriptions, closes the connection and stops reconnecting.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// First the client cancels the subscriptions. Then it waits up to
+    /// <see cref="ClientOptions.StopTimeout"/> for their running handlers, so that the handlers can
+    /// ack. That includes the handlers of a subscription that is already stopping, for example
+    /// after <see cref="Subscription.CancelAsync"/> or a cancel by the broker. Pending operations
+    /// fail, and so does a subscribe from the first call on. Every caller waits for the same stop.
+    /// </para>
+    /// <para>
     /// A subscription handler that starts the stop is not waited for, and neither are the other
     /// handlers of its subscription. Ack the message first, or the broker delivers it again. When
     /// the stop is already running, a call from a handler, from
     /// <see cref="ClientOptions.OnConnected"/> or from <see cref="ClientOptions.OnFailed"/> returns
     /// at once, because the stop may be waiting for that caller.
+    /// </para>
     /// </remarks>
+    /// <returns>A task that completes when the connection is closed.</returns>
     public Task StopAsync()
     {
         bool running;
@@ -242,6 +269,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// Stops the client like <see cref="StopAsync"/> and releases its resources when the stop is
     /// done.
     /// </summary>
+    /// <returns>A task that completes when the client is stopped.</returns>
     public async ValueTask DisposeAsync()
     {
         Task stopped = StopAsync();

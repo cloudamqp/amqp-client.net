@@ -12,17 +12,43 @@ public sealed partial class AmqpClient
     // ---- Declarations ----
 
     /// <summary>
-    /// Declares a queue and returns it. Named queues are durable by default. An empty name declares
-    /// a server-named, exclusive, auto-delete queue. Declaring the same name again returns the same
-    /// object.
+    /// Declares a queue and returns it. The client declares the queue again after a reconnect.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// A queue with a name is durable, not exclusive and not auto-delete by default. An empty name
+    /// declares a queue that the broker names, and that is exclusive, auto-delete and not durable.
+    /// Declaring the same name again returns the same object.
+    /// </para>
+    /// <para>
     /// When LavinMQ is low on disk space, it refuses the declare of a new queue with 406
     /// (PRECONDITION_FAILED) and closes the channel, and the call fails with
     /// <see cref="ChannelClosedException"/>. The declare, bind, unbind, purge, delete and
     /// <see cref="GetAsync"/> calls of the client share that channel. The next of them opens a new
     /// channel only when <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
+    /// </para>
     /// </remarks>
+    /// <param name="name">The queue name. Empty lets the broker choose the name.</param>
+    /// <param name="options">Settings for the queue. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The declared queue.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="name"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <example>
+    /// <code language="csharp">
+    /// AmqpQueue orders = await client.QueueAsync("orders");
+    ///
+    /// AmqpQueue events = await client.QueueAsync("events", new QueueOptions
+    /// {
+    ///     Arguments = new Dictionary&lt;string, object?&gt; { ["x-queue-type"] = "stream" },
+    /// });
+    /// </code>
+    /// </example>
     public async Task<AmqpQueue> QueueAsync(
         string name = "",
         QueueOptions? options = null,
@@ -46,6 +72,26 @@ public sealed partial class AmqpClient
     }
 
     /// <summary>Declares an exchange of any type and returns it. Durable by default.</summary>
+    /// <remarks>
+    /// The client declares the exchange again after a reconnect. Declaring the same name again
+    /// returns the same object. Neither applies to the default exchange and the <c>amq.*</c>
+    /// exchanges, which the broker always has.
+    /// </remarks>
+    /// <param name="name">The exchange name.</param>
+    /// <param name="type">
+    /// The exchange type, for example <c>direct</c>, <c>fanout</c>, <c>topic</c> or <c>headers</c>.
+    /// </param>
+    /// <param name="options">Settings for the exchange. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The declared exchange.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="name"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="type"/> is null or empty.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public async Task<AmqpExchange> ExchangeAsync(
         string name,
         string type,
@@ -72,6 +118,10 @@ public sealed partial class AmqpClient
     }
 
     /// <summary>Declares a direct exchange. Default: the built-in <c>amq.direct</c>.</summary>
+    /// <param name="name">The exchange name.</param>
+    /// <param name="options">Settings for the exchange. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The declared exchange.</returns>
     public Task<AmqpExchange> DirectExchangeAsync(
         string name = "amq.direct",
         ExchangeOptions? options = null,
@@ -79,6 +129,10 @@ public sealed partial class AmqpClient
     ) => ExchangeAsync(name, "direct", options, cancellationToken);
 
     /// <summary>Declares a fanout exchange. Default: the built-in <c>amq.fanout</c>.</summary>
+    /// <param name="name">The exchange name.</param>
+    /// <param name="options">Settings for the exchange. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The declared exchange.</returns>
     public Task<AmqpExchange> FanoutExchangeAsync(
         string name = "amq.fanout",
         ExchangeOptions? options = null,
@@ -86,6 +140,10 @@ public sealed partial class AmqpClient
     ) => ExchangeAsync(name, "fanout", options, cancellationToken);
 
     /// <summary>Declares a topic exchange. Default: the built-in <c>amq.topic</c>.</summary>
+    /// <param name="name">The exchange name.</param>
+    /// <param name="options">Settings for the exchange. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The declared exchange.</returns>
     public Task<AmqpExchange> TopicExchangeAsync(
         string name = "amq.topic",
         ExchangeOptions? options = null,
@@ -93,6 +151,10 @@ public sealed partial class AmqpClient
     ) => ExchangeAsync(name, "topic", options, cancellationToken);
 
     /// <summary>Declares a headers exchange. Default: the built-in <c>amq.headers</c>.</summary>
+    /// <param name="name">The exchange name.</param>
+    /// <param name="options">Settings for the exchange. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The declared exchange.</returns>
     public Task<AmqpExchange> HeadersExchangeAsync(
         string name = "amq.headers",
         ExchangeOptions? options = null,
@@ -105,12 +167,13 @@ public sealed partial class AmqpClient
     // ---- Publishing ----
 
     /// <summary>
-    /// Publishes a message and waits for the broker to confirm it. Messages are persistent unless
-    /// <see cref="MessageProperties.DeliveryMode"/> says otherwise. Strings, byte arrays and memory
-    /// are sent as is; other objects are serialized by content type (default JSON). Many concurrent
-    /// calls are fine and are much faster than one at a time.
+    /// Publishes a message and waits for the broker to confirm it.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Messages are persistent unless <see cref="MessageProperties.DeliveryMode"/> says otherwise.
+    /// Many concurrent calls give much higher throughput than 1 call at a time.
+    /// </para>
     /// <para>
     /// All calls share 1 channel, and the broker closes it when a publish fails, for example one
     /// to a missing exchange. A call that finds the channel closed before it has sent the message
@@ -135,6 +198,24 @@ public sealed partial class AmqpClient
     /// as a warning, and counts every return in the metric <c>amqp.client.publish.returns</c>.
     /// </para>
     /// </remarks>
+    /// <typeparam name="T">The type of the body.</typeparam>
+    /// <param name="body">
+    /// The message body. A <see cref="string"/> is sent as UTF-8. A <c>byte[]</c> or memory is sent
+    /// as it is. The client serializes other objects by content type, JSON by default.
+    /// </param>
+    /// <param name="exchange">The exchange to publish to. Empty for the default exchange.</param>
+    /// <param name="routingKey">The routing key.</param>
+    /// <param name="properties">The message properties and headers. Null uses the defaults.</param>
+    /// <param name="mandatory">
+    /// True makes the broker return a message that it cannot route to a queue.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait. The broker can still get the message if the client has sent it.
+    /// </param>
+    /// <returns>A task that completes when the broker confirms the message.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="exchange"/> or <paramref name="routingKey"/> is null.
+    /// </exception>
     /// <exception cref="PublishNackedException">The broker refused the message.</exception>
     /// <exception cref="PublishReturnedException">
     /// With <paramref name="mandatory"/>, the broker returned the message, for example with 312
@@ -155,6 +236,24 @@ public sealed partial class AmqpClient
     /// code, when the message was not sent because the channel closed 3 times before the client
     /// could send it.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <example>
+    /// <code language="csharp">
+    /// try
+    /// {
+    ///     await client.PublishAsync(new Order(42, "book"), "", "no-such-queue", mandatory: true);
+    /// }
+    /// catch (PublishReturnedException e)
+    /// {
+    ///     Console.WriteLine($"No queue got it: {e.ReplyCode} {e.ReplyText}"); // 312 NO_ROUTE
+    /// }
+    /// </code>
+    /// </example>
     public Task PublishAsync<T>(
         T body,
         string exchange,
@@ -362,8 +461,8 @@ public sealed partial class AmqpClient
     private const int PublishAttempts = 3;
 
     /// <summary>
-    /// Publishes a message without waiting for a confirm. Returns when the message is buffered for
-    /// sending. Call <see cref="WaitForConfirmsAsync"/> to wait for every publish so far.
+    /// Publishes a message without waiting for a confirm. Call <see cref="WaitForConfirmsAsync"/>
+    /// to wait for every publish so far.
     /// </summary>
     /// <remarks>
     /// The channel is the one that <see cref="PublishAsync"/> uses. A call that finds it closed
@@ -373,9 +472,31 @@ public sealed partial class AmqpClient
     /// queue, and the client logs the return as a warning. <see cref="WaitForConfirmsAsync"/>
     /// returns true for a returned message, because the broker acks it.
     /// </remarks>
+    /// <typeparam name="T">The type of the body.</typeparam>
+    /// <param name="body">
+    /// The message body. A <see cref="string"/> is sent as UTF-8. A <c>byte[]</c> or memory is sent
+    /// as it is. The client serializes other objects by content type, JSON by default.
+    /// </param>
+    /// <param name="exchange">The exchange to publish to. Empty for the default exchange.</param>
+    /// <param name="routingKey">The routing key.</param>
+    /// <param name="properties">The message properties and headers. Null uses the defaults.</param>
+    /// <param name="mandatory">
+    /// True makes the broker return a message that it cannot route to a queue.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the message is buffered for sending.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="exchange"/> or <paramref name="routingKey"/> is null.
+    /// </exception>
     /// <exception cref="ChannelClosedException">
     /// The message was not sent, because the channel closed 3 times before the client could send
     /// it.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
     /// </exception>
     public Task PublishAndForgetAsync<T>(
         T body,
@@ -471,13 +592,15 @@ public sealed partial class AmqpClient
         }
     }
 
-    /// <summary>
-    /// Waits until every message published so far is confirmed. False if the broker nacked any.
-    /// </summary>
+    /// <summary>Waits until the broker confirms every message published so far.</summary>
     /// <remarks>
     /// A nack is reported by every call that covers it, until one of them has returned false. A
     /// canceled call does not count, so the next call reports the nack.
     /// </remarks>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>
+    /// True when the broker confirmed every message. False when it nacked 1 or more of them.
+    /// </returns>
     /// <exception cref="PublishOutcomeUnknownException">
     /// The publish channel closed before the broker confirmed every message, or before a call
     /// reported a nack. The broker may or may not have the unconfirmed messages. The close can
@@ -568,14 +691,32 @@ public sealed partial class AmqpClient
     // ---- Consuming ----
 
     /// <summary>
-    /// Consumes from <paramref name="queue"/> with <paramref name="handler"/>. Messages are
-    /// decrypted and decompressed before the handler runs. A message is acked when the handler
-    /// returns, and rejected when it throws: requeued on a first delivery, dead-lettered or dropped
-    /// if <see cref="Message.Redelivered"/> is set (see
+    /// Consumes from <paramref name="queue"/> with <paramref name="handler"/>. The subscription
+    /// starts again after a reconnect.
+    /// </summary>
+    /// <remarks>
+    /// Messages are decrypted and decompressed before the handler runs. A message is acked when the
+    /// handler returns, and rejected when it throws: requeued on a first delivery, dead-lettered or
+    /// dropped if <see cref="Message.Redelivered"/> is set (see
     /// <see cref="SubscribeOptions.RequeueOnReject"/>). Messages that can never be decoded are
     /// rejected without requeue. After another decode failure, for example of a key service, the
     /// message is requeued after a growing wait (see <see cref="IMessageTransform.DecodeAsync"/>).
-    /// </summary>
+    /// </remarks>
+    /// <param name="queue">The name of the queue to consume from.</param>
+    /// <param name="handler">Runs for each message.</param>
+    /// <param name="options">Settings for the subscription. Null uses the defaults.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The subscription, after the broker has accepted the consumer.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <see cref="SubscribeOptions.Workers"/> is less than 1.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public Task<Subscription> SubscribeAsync(
         string queue,
         Func<Message, Task> handler,
@@ -640,6 +781,17 @@ public sealed partial class AmqpClient
     /// <paramref name="noAck"/>, the broker has already removed the message. After the get,
     /// <see cref="Message.Parse{T}"/> runs in your code: settle the message when it throws.
     /// </remarks>
+    /// <param name="queue">The name of the queue.</param>
+    /// <param name="noAck">True makes the broker remove the message when it sends it.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The message, or null when the queue is empty.</returns>
+    /// <exception cref="MessageDecodeException">The message can never be decoded.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public Task<Message?> GetAsync(
         string queue,
         bool noAck = false,
@@ -786,6 +938,18 @@ public sealed partial class AmqpClient
     /// Binds queue <paramref name="queue"/> to <paramref name="exchange"/>. Restored after
     /// reconnects.
     /// </summary>
+    /// <param name="queue">The name of the queue.</param>
+    /// <param name="exchange">The name of the exchange.</param>
+    /// <param name="bindingKey">The binding key. Empty by default.</param>
+    /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the broker has made the binding.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public Task BindQueueAsync(
         string queue,
         string exchange,
@@ -802,6 +966,18 @@ public sealed partial class AmqpClient
         );
 
     /// <summary>Removes a queue binding.</summary>
+    /// <param name="queue">The name of the queue.</param>
+    /// <param name="exchange">The name of the exchange.</param>
+    /// <param name="bindingKey">The binding key. Empty by default.</param>
+    /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the broker has removed the binding.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public Task UnbindQueueAsync(
         string queue,
         string exchange,
@@ -821,6 +997,18 @@ public sealed partial class AmqpClient
     /// Binds exchange <paramref name="destination"/> to <paramref name="source"/>. Restored after
     /// reconnects.
     /// </summary>
+    /// <param name="destination">The name of the exchange that gets the messages.</param>
+    /// <param name="source">The name of the exchange that routes the messages.</param>
+    /// <param name="bindingKey">The binding key. Empty by default.</param>
+    /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the broker has made the binding.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public async Task BindExchangeAsync(
         string destination,
         string source,
@@ -842,6 +1030,18 @@ public sealed partial class AmqpClient
     }
 
     /// <summary>Removes an exchange-to-exchange binding.</summary>
+    /// <param name="destination">The name of the exchange that gets the messages.</param>
+    /// <param name="source">The name of the exchange that routes the messages.</param>
+    /// <param name="bindingKey">The binding key. Empty by default.</param>
+    /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the broker has removed the binding.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public async Task UnbindExchangeAsync(
         string destination,
         string source,
@@ -869,7 +1069,16 @@ public sealed partial class AmqpClient
             .ConfigureAwait(false);
     }
 
-    /// <summary>Removes all ready messages from a queue. Returns how many were removed.</summary>
+    /// <summary>Removes all ready messages from a queue.</summary>
+    /// <param name="queue">The name of the queue.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The number of messages that the broker removed.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public async Task<uint> PurgeQueueAsync(
         string queue,
         CancellationToken cancellationToken = default
@@ -886,9 +1095,18 @@ public sealed partial class AmqpClient
         return count;
     }
 
-    /// <summary>
-    /// Deletes a queue and stops restoring it. Returns the number of messages it held.
-    /// </summary>
+    /// <summary>Deletes a queue and stops restoring it.</summary>
+    /// <param name="queue">The name of the queue.</param>
+    /// <param name="ifUnused">True deletes the queue only if it has no consumers.</param>
+    /// <param name="ifEmpty">True deletes the queue only if it has no messages.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The number of messages that the queue held.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public async Task<uint> DeleteQueueAsync(
         string queue,
         bool ifUnused = false,
@@ -911,6 +1129,16 @@ public sealed partial class AmqpClient
     }
 
     /// <summary>Deletes an exchange and stops restoring it.</summary>
+    /// <param name="exchange">The name of the exchange.</param>
+    /// <param name="ifUnused">True deletes the exchange only if it has no bindings.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the broker has deleted the exchange.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="StartAsync"/> was not called, or it failed.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The client is stopped, or the connection closed during the call.
+    /// </exception>
     public async Task DeleteExchangeAsync(
         string exchange,
         bool ifUnused = false,
