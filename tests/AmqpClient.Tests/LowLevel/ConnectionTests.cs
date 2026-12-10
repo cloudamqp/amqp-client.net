@@ -913,13 +913,13 @@ public class ConnectionTests : LowLevelTest
     [Fact]
     public async Task A_failing_callback_on_the_token_of_a_handler_is_logged_and_does_not_stop_the_close()
     {
-        int logged = 0;
+        var logged = Signal<bool>();
         await using var broker = new FakeBroker();
         AmqpConnection conn = await broker.ConnectAsync(
             Ct,
             new ConnectionOptions
             {
-                Logger = new LogHook("EventHandlerFailed", () => Interlocked.Increment(ref logged)),
+                Logger = new LogHook("EventHandlerFailed", () => logged.TrySetResult(true)),
             }
         );
         var registered = Signal<bool>();
@@ -935,7 +935,90 @@ public class ConnectionTests : LowLevelTest
         await Within(conn.CloseAsync());
 
         await Within(conn.Completion);
-        Assert.Equal(1, Volatile.Read(ref logged));
+        await Within(logged.Task);
+    }
+
+    [Fact]
+    public async Task The_close_does_not_wait_for_a_handler_that_the_token_releases()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        using var release = new ManualResetEventSlim();
+        var never = Signal<bool>();
+        var waiting = Signal<bool>();
+        var released = Signal<bool>();
+        var closed = Signal<bool>();
+        conn.Blocked += async (_, token) =>
+        {
+            waiting.TrySetResult(true);
+            try
+            {
+                await never.Task.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                released.TrySetResult(true);
+                release.Wait(Ct);
+            }
+        };
+        ch.Closed += (_, _, _) =>
+        {
+            closed.TrySetResult(release.IsSet);
+            return Task.CompletedTask;
+        };
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await Within(waiting.Task);
+
+        Task close = Task.Run(() => conn.CloseAsync(), Ct);
+
+        await Within(released.Task);
+        await Within(close);
+        await Within(conn.Completion);
+        Assert.False(closed.Task.IsCompleted, "Closed ran while the Blocked handler was running");
+        release.Set();
+        Assert.True(await Within(closed.Task), "Closed ran before the Blocked handler was done");
+        await Within(conn.EventLoop);
+    }
+
+    [Fact]
+    public async Task A_handler_that_runs_after_DisposeAsync_can_use_its_token()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        var blocked = Signal<bool>();
+        var release = Signal<bool>();
+        var closed = Signal<Exception?>();
+        conn.Blocked += async (_, _) =>
+        {
+            blocked.TrySetResult(true);
+            await release.Task;
+        };
+        ch.Closed += async (_, _, token) =>
+            closed.TrySetResult(
+                await Record.ExceptionAsync(async () =>
+                {
+                    bool ran = false;
+                    using CancellationTokenRegistration registration = token.Register(() =>
+                        ran = true
+                    );
+                    Assert.True(ran, "The callback did not run on the cancelled token");
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    Assert.True(linked.IsCancellationRequested);
+                    Assert.True(token.WaitHandle.WaitOne(0));
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                        Task.Delay(Timeout, token)
+                    );
+                })
+            );
+        await broker.SendAsync(0, Method.ConnectionBlocked, [3, .. "low"u8], Ct);
+        await Within(blocked.Task);
+
+        await Within(conn.DisposeAsync());
+        release.TrySetResult(true);
+
+        Assert.Null(await Within(closed.Task));
     }
 
     [Fact]

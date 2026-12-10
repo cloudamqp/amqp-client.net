@@ -58,7 +58,7 @@ public sealed partial class AmqpChannel
     /// <para>
     /// The call returns after the tasks of the <see cref="MessageReturned"/> handlers of every
     /// return that the broker sent on this channel before the confirm have completed, so do not
-    /// await it in such a handler of the same channel. A basic.return does not say which
+    /// await it in an event handler of the same connection. A basic.return does not say which
     /// publish it belongs to. The client knows it when exactly 1 unconfirmed mandatory publish on
     /// the channel has the exchange and routing key of the return, and then this call throws
     /// <see cref="PublishReturnedException"/>. If several had them when the return arrived, the

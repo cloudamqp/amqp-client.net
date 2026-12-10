@@ -442,14 +442,14 @@ ch.Closed += (channel, reason, cancellationToken) =>
     Console.WriteLine($"Channel {channel.Id} closed: {reason.Message}");
     return Task.CompletedTask;
 };
-// other is a second channel: a handler must not wait for a confirm of its own channel
+// BasicPublishAsync does not wait for a confirm: a handler must not await a confirm of a channel of the same connection
 ch.MessageReturned += async (returned, cancellationToken) =>
-    await other.BasicPublishAsync(returned.Body, "", "unroutable", cancellationToken: cancellationToken);
+    await ch.BasicPublishAsync(returned.Body, "", "unroutable", cancellationToken: cancellationToken);
 ```
 
-The token is cancelled when the connection has closed. Pass it on to what the handler awaits, so that a close of the connection releases the handler. A handler that runs after the connection has closed gets a token that is already cancelled. Expect that in a `Closed` handler when the connection closes.
+The token is cancelled when the connection has closed. Pass it on to what the handler awaits, so that a close of the connection releases the handler. The close does not wait for the handlers: the token releases them on the thread pool, and `CloseAsync` can return and `Completion` can complete while a handler still runs. A handler that runs after the connection has closed gets a token that is already cancelled. Expect that in a `Closed` handler when the connection closes. The token can be used after `DisposeAsync` too.
 
-A handler whose task does not complete holds up the later events of the connection, and the confirms on every channel that has a return queued behind it. A `MessageReturned` handler must not await a confirm of its own channel: the confirm waits for the handler, so the handler waits forever. A close of the channel does not release it, because the close of the confirms also waits behind the handler. A close of the connection releases it only if the handler passed its token on. Do not wait in a handler for a confirm or another event of the same connection.
+A handler whose task does not complete holds up the later events of the connection, and the confirms on every channel that has a return queued behind it. So a handler must not await a confirm of a channel of the same connection, or another event of it. A confirm of the handler's own channel waits for the handler, so the handler waits forever. A confirm of another channel does the same when that channel has a return queued behind the handler, for example the return of a mandatory publish that the handler itself made there. A close of the channel does not release the handler, because the close of the confirms also waits behind it. A close of the connection releases it only if the handler passed its token on.
 
 If a handler throws an exception, or its task fails, the client runs the next handlers and events. It logs the exception to `ConnectionOptions.Logger`. `AmqpClient` sets that logger to `ClientOptions.Logger` when it is not set. Without a logger, the client writes the exception to `System.Diagnostics.Trace`, where it is visible only with a `TraceListener` configured. A handler that is cancelled through its token is not reported.
 

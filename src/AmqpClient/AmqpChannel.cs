@@ -76,10 +76,11 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// completes after the task of the handler has completed.
     /// </summary>
     /// <remarks>
-    /// A handler must not await a confirm of its own channel, for example from
-    /// <see cref="BasicPublishConfirmAsync"/> or <see cref="WaitForConfirmsAsync"/>: that confirm
-    /// waits for the handler. Pass the token on to what the handler awaits. It is cancelled when
-    /// the connection has closed.
+    /// A handler must not await a confirm of a channel of the same connection, for example from
+    /// <see cref="BasicPublishConfirmAsync"/> or <see cref="WaitForConfirmsAsync"/>. A confirm of
+    /// this channel waits for the handler, and so does a confirm of another channel that has a
+    /// return queued behind the handler. Pass the token on to what the handler awaits. It is
+    /// cancelled when the connection has closed.
     /// </remarks>
     public event Func<ReturnedMessage, CancellationToken, Task>? MessageReturned;
 

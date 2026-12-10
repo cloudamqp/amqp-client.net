@@ -32,7 +32,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private readonly object _channelsLock = new();
     private Task _pendingFlush = Task.CompletedTask;
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly CancellationToken _shutdownToken;
+    private readonly CancellationTokenSource _handlerStop = new();
+    private readonly CancellationToken _handlerToken;
     private readonly TaskCompletionSource _completion = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -59,7 +60,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private AmqpConnection(ConnectionOptions options, Socket socket, Stream stream)
     {
         _completion.Task.ObserveFault();
-        _shutdownToken = _shutdown.Token;
+        _handlerToken = _handlerStop.Token;
         _options = options;
         _socket = socket;
         _stream = stream;
@@ -139,16 +140,18 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// time, in the order the broker sent the frames, on the thread pool. It awaits the task of
     /// each handler before it runs the next one, and runs the handlers of one event in the order
     /// they subscribed. A handler whose task does not complete holds up the later events of this
-    /// connection, and the confirms on every channel that has a return queued behind it. A
-    /// <see cref="AmqpChannel.MessageReturned"/> handler must not await a confirm of its own
-    /// channel: that confirm waits for the handler.
+    /// connection, and the confirms on every channel that has a return queued behind it. So a
+    /// handler must not await a confirm of a channel of the same connection, or another event of
+    /// it: they can wait for the handler.
     /// </para>
     /// <para>
-    /// The token of a handler is cancelled when the connection has closed, just before
-    /// <see cref="Completion"/> completes. Pass it on to what the handler awaits, so that a close
-    /// of the connection releases the handler. A handler that runs after the connection has closed
-    /// gets a token that is already cancelled. Expect that in a <see cref="AmqpChannel.Closed"/>
-    /// handler when the connection closes.
+    /// The token of a handler is cancelled when the connection has closed. Pass it on to what the
+    /// handler awaits, so that a close of the connection releases the handler. The close does not
+    /// wait for the handlers: the token releases them on the thread pool, and
+    /// <see cref="CloseAsync"/> can return and <see cref="Completion"/> can complete while a
+    /// handler still runs. A handler that runs after the connection has closed gets a token that
+    /// is already cancelled. Expect that in a <see cref="AmqpChannel.Closed"/> handler when the
+    /// connection closes. The token can be used after <see cref="DisposeAsync"/> too.
     /// </para>
     /// <para>
     /// An exception from a handler, thrown or in its task, does not stop the later handlers and
@@ -583,15 +586,18 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     private void CloseSocket(Exception? reason)
     {
-        try
-        {
-            _shutdown.Cancel();
-        }
-        catch (AggregateException e)
-        {
-            // From a callback that an event handler registered on its token
-            ReportHandlerFailure(e);
-        }
+        _shutdown.Cancel();
+        // On the thread pool, so that the close does not wait for the handlers that the token
+        // releases. Never disposed: a dispose before the callbacks run would drop them.
+        _ = _handlerStop
+            .CancelAsync()
+            .ContinueWith(
+                static (t, s) => ((AmqpConnection)s!).ReportHandlerFailure(t.Exception!),
+                this,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
         try
         {
             _socket.Shutdown(SocketShutdown.Both);
@@ -687,9 +693,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     {
         try
         {
-            await run(_shutdownToken).ConfigureAwait(false);
+            await run(_handlerToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_shutdownToken.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (_handlerToken.IsCancellationRequested) { }
 #pragma warning disable CA1031 // A handler's exception must not stop the events after it
         catch (Exception e)
 #pragma warning restore CA1031
