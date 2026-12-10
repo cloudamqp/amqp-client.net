@@ -100,14 +100,42 @@ public sealed class AmqpQueue
     /// it can never be decoded, and otherwise requeued after a wait, as a subscription does (see
     /// <see cref="IMessageTransform.DecodeAsync"/>). <see cref="Message.Parse{T}"/> runs in your
     /// loop: settle the message when it throws. On a stream, after a reconnect, it continues at
-    /// the first message that you have not settled or have requeued.
+    /// the first message that you have not settled or have requeued, as a subscription does (see
+    /// <see cref="SubscribeOptions.Arguments"/>).
     /// </summary>
-    public async IAsyncEnumerable<Message> ConsumeAsync(
-        ushort prefetch = 20,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+    /// <param name="options">
+    /// <see cref="SubscribeOptions.Prefetch"/>, <see cref="SubscribeOptions.ConsumerTag"/>,
+    /// <see cref="SubscribeOptions.Exclusive"/>, <see cref="SubscribeOptions.NoAck"/> and
+    /// <see cref="SubscribeOptions.Arguments"/>, for example <c>x-stream-offset</c>, apply as for
+    /// <see cref="SubscribeAsync"/>. With <see cref="SubscribeOptions.NoAck"/>,
+    /// <see cref="SubscribeOptions.Prefetch"/> does not apply: the broker sends all messages at
+    /// once, and the ones that the loop has not read are lost when the loop ends.
+    /// <see cref="SubscribeOptions.RequeueOnReject"/> is not used, because you settle each message.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Cancels the consumer. The loop then throws <see cref="OperationCanceledException"/>.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <see cref="SubscribeOptions.Workers"/> is not 1 or <see cref="SubscribeOptions.OnError"/> is
+    /// set. Both need a handler.
+    /// </exception>
+    public IAsyncEnumerable<Message> ConsumeAsync(
+        SubscribeOptions? options = null,
+        CancellationToken cancellationToken = default
     )
     {
-        var options = new SubscribeOptions { Prefetch = prefetch };
+        if (options is { Workers: not 1 })
+            throw new ArgumentException("Workers does not apply to ConsumeAsync", nameof(options));
+        if (options?.OnError is not null)
+            throw new ArgumentException("OnError does not apply to ConsumeAsync", nameof(options));
+        return ConsumeCoreAsync(options, cancellationToken);
+    }
+
+    private async IAsyncEnumerable<Message> ConsumeCoreAsync(
+        SubscribeOptions? options,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
         await using Subscription subscription = await Client
             .SubscribeCoreAsync(this, null, options, cancellationToken)
             .ConfigureAwait(false);

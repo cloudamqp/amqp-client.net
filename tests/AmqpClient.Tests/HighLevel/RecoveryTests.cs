@@ -711,6 +711,67 @@ public class RecoveryTests
     }
 
     [Fact]
+    public async Task ConsumeAsync_on_a_stream_keeps_its_filter_and_its_place_after_a_reconnect()
+    {
+        await using var names = new Names();
+        await using var proxy = new TcpProxy();
+        var (client, connects) = await ProxiedClientAsync(proxy);
+        await using var _ = client;
+        await using var direct = await Clients.StartAsync();
+        var queue = await StreamAsync(client, names);
+        Task PublishAsync(string body, string filterValue) =>
+            direct.PublishAsync(
+                body,
+                "",
+                queue.Name,
+                new Properties
+                {
+                    Headers = new Dictionary<string, object?>
+                    {
+                        ["x-stream-filter-value"] = filterValue,
+                    },
+                },
+                cancellationToken: Wait.Ct
+            );
+        await PublishAsync("skipped before", "b");
+        await PublishAsync("before", "a");
+        var received = new ConcurrentQueue<string>();
+        int acked = 0;
+        async Task ConsumeAsync()
+        {
+            var options = new SubscribeOptions
+            {
+                Arguments = new Dictionary<string, object?>
+                {
+                    ["x-stream-offset"] = "first",
+                    ["x-stream-filter"] = "a",
+                },
+            };
+            await foreach (Message m in queue.ConsumeAsync(options, Wait.Ct))
+            {
+                received.Enqueue(m.BodyString);
+                await m.AckAsync(Wait.Ct);
+                Interlocked.Increment(ref acked);
+                if (m.BodyString == "after")
+                    break;
+            }
+        }
+        Task consuming = ConsumeAsync();
+        await Wait.UntilAsync(() => Volatile.Read(ref acked) == 1, "the ack");
+
+        proxy.Down = true;
+        await CutAsync(proxy, client);
+        await PublishAsync("skipped during", "b");
+        await PublishAsync("during", "a");
+        proxy.Down = false;
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+        await PublishAsync("after", "a");
+
+        await Wait.For(consuming);
+        Assert.Equal(["before", "during", "after"], received.ToArray());
+    }
+
+    [Fact]
     public async Task A_server_named_queue_gets_a_new_name_and_stays_bound_and_consumed()
     {
         await using var names = new Names();
@@ -2646,7 +2707,8 @@ public class RecoveryTests
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
         timeout.CancelAfter(Wait.Timeout);
         int yielded = 0;
-        await foreach (Message message in queue.ConsumeAsync(prefetch: 10, timeout.Token))
+        var options = new SubscribeOptions { Prefetch = 10 };
+        await foreach (Message message in queue.ConsumeAsync(options, timeout.Token))
         {
             Assert.False(message.Channel.IsClosed);
             if (++yielded == 1)
