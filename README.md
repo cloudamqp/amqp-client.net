@@ -109,7 +109,8 @@ LavinMQ does not block the connection. When it is low on disk space, it refuses 
 ### Consume as a stream
 
 ```csharp
-await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToken))
+var options = new SubscribeOptions { Prefetch = 100 };
+await foreach (Message msg in queue.ConsumeAsync(options, cancellationToken))
 {
     Console.WriteLine(msg.BodyString);
     await msg.AckAsync();
@@ -117,6 +118,8 @@ await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToke
 ```
 
 When the loop stops, the client cancels the consumer. The broker requeues the unacked messages.
+
+`ConsumeAsync` takes the same `SubscribeOptions` as `SubscribeAsync`: `Prefetch` (20 by default), `ConsumerTag`, `Exclusive`, `NoAck` and `Arguments`. The options for a handler do not apply: a `Workers` other than 1 and an `OnError` throw `ArgumentException`, and `RequeueOnReject` is not used, because you settle each message yourself.
 
 ### Handler errors
 
@@ -213,11 +216,25 @@ await events.SubscribeAsync(HandleAsync, new SubscribeOptions
 });
 ```
 
-`x-stream-offset` sets where the consumer starts: `first`, `last`, `next`, an offset number or a timestamp. The broker adds an `x-stream-offset` header with the offset to each message. After a reconnect, the client starts the subscription at the first message that it has not settled (acked, or nacked or rejected without requeue), not at the original `x-stream-offset`. So `first` does not read the stream again, and `next` does not skip the messages published while the client was disconnected. A message whose handler did not finish is delivered again, and so is a message that was requeued, with the messages after it. Before the subscription has read a message, it starts with the original `x-stream-offset`. A `ConsumeAsync` loop and a subscription without `x-stream-offset` and `ConsumerTag` do the same. The client keeps the offset in memory, so after a restart of the app the subscription starts at the original `x-stream-offset`.
+`x-stream-offset` sets where the consumer starts: `first`, `last`, `next`, an offset number or a timestamp. The broker adds an `x-stream-offset` header with the offset to each message. After a reconnect, the client starts the subscription at the first message that it has not settled (acked, or nacked or rejected without requeue), not at the original `x-stream-offset`. So `first` does not read the stream again, and `next` does not skip the messages published while the client was disconnected. A message whose handler did not finish is delivered again, and so is a message that was requeued, with the messages after it. Before the subscription has read a message, it starts with the original `x-stream-offset`. A subscription without `x-stream-offset` and `ConsumerTag` does the same. The client keeps the offset in memory, so after a restart of the app the subscription starts at the original `x-stream-offset`.
 
 LavinMQ can track the offset itself: a subscription with a `ConsumerTag` and no `x-stream-offset`, or with `x-stream-automatic-offset-tracking: true`, starts where the last consumer with that tag stopped, also after a restart of the app. The client then leaves the offset to the broker. But an ack stores the offset of the last message that the broker delivered to the consumer, not of the acked message. With a prefetch above 1, a reconnect then skips messages that were delivered but not handled. So set `Prefetch = 1` for such a subscription. With a higher prefetch, the client logs a warning at the first message. RabbitMQ does not track offsets by consumer tag over AMQP 0-9-1, so give `x-stream-offset` there.
 
 To read only some messages, publish them with an `x-stream-filter-value` header and give the consumer an `x-stream-filter` argument. RabbitMQ can also deliver messages that do not match, so check the header in the handler there.
+
+`ConsumeAsync` takes the same arguments, and all of the above applies to it too. After a reconnect, the loop continues at the first message that it has not settled. For example, to read a stream from an offset:
+
+```csharp
+var options = new SubscribeOptions
+{
+    Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = 5000L },
+};
+await foreach (Message msg in events.ConsumeAsync(options, cancellationToken))
+{
+    Console.WriteLine($"{msg.Properties.Headers!["x-stream-offset"]}: {msg.BodyString}");
+    await msg.AckAsync();
+}
+```
 
 ## Dependency injection and hosting
 

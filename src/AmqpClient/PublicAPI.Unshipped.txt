@@ -120,7 +120,7 @@ CloudAMQP.Amqp.AmqpQueue
 CloudAMQP.Amqp.AmqpQueue.BindAsync(CloudAMQP.Amqp.AmqpExchange! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpQueue!>!
 CloudAMQP.Amqp.AmqpQueue.BindAsync(string! exchange, string! bindingKey = "", System.Collections.Generic.IReadOnlyDictionary<string!, object?>? arguments = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.AmqpQueue!>!
 CloudAMQP.Amqp.AmqpQueue.Client.get -> CloudAMQP.Amqp.AmqpClient!
-CloudAMQP.Amqp.AmqpQueue.ConsumeAsync(ushort prefetch = 20, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<CloudAMQP.Amqp.Message!>!
+CloudAMQP.Amqp.AmqpQueue.ConsumeAsync(CloudAMQP.Amqp.SubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<CloudAMQP.Amqp.Message!>!
 CloudAMQP.Amqp.AmqpQueue.DeleteAsync(bool ifUnused = false, bool ifEmpty = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
 CloudAMQP.Amqp.AmqpQueue.GetAsync(bool noAck = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<CloudAMQP.Amqp.Message?>!
 CloudAMQP.Amqp.AmqpQueue.Name.get -> string!

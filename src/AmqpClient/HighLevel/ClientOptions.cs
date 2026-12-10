@@ -139,7 +139,9 @@ public sealed record Credentials(string User, string Password, DateTimeOffset? E
         $"Credentials {{ User = {User}, ExpiresAt = {ExpiresAt} }}";
 }
 
-/// <summary>Options for <see cref="AmqpClient.SubscribeAsync"/>.</summary>
+/// <summary>
+/// Options for <see cref="AmqpClient.SubscribeAsync"/> and <see cref="AmqpQueue.ConsumeAsync"/>.
+/// </summary>
 public sealed record SubscribeOptions
 {
     /// <summary>Unacked messages the broker sends ahead. Default 20.</summary>
