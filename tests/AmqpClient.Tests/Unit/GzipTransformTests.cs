@@ -7,7 +7,7 @@ public class GzipTransformTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private static MessageContext Context(Properties p) => new(p, "", "q");
+    private static MessageContext Context(MessageProperties p) => new(p, "", "q");
 
     private static byte[] Compressible(int length) =>
         Enumerable.Range(0, length).Select(i => (byte)('a' + i % 7)).ToArray();
@@ -16,7 +16,7 @@ public class GzipTransformTests
     public async Task Gzip_content_encoding_round_trips()
     {
         var gzip = new GzipTransform();
-        var p = new Properties { ContentEncoding = "gzip" };
+        var p = new MessageProperties { ContentEncoding = "gzip" };
         byte[] body = Compressible(10_000);
 
         ReadOnlyMemory<byte> compressed = await gzip.EncodeAsync(body, Context(p), Ct);
@@ -29,7 +29,7 @@ public class GzipTransformTests
     public async Task Empty_body_round_trips()
     {
         var gzip = new GzipTransform { CompressAll = true };
-        var p = new Properties();
+        var p = new MessageProperties();
         ReadOnlyMemory<byte> compressed = await gzip.EncodeAsync(
             ReadOnlyMemory<byte>.Empty,
             Context(p),
@@ -43,8 +43,8 @@ public class GzipTransformTests
     {
         var gzip = new GzipTransform();
         byte[] body = Compressible(1000);
-        var none = new Properties();
-        var other = new Properties { ContentEncoding = "br" };
+        var none = new MessageProperties();
+        var other = new MessageProperties { ContentEncoding = "br" };
 
         Assert.Equal(body, (await gzip.EncodeAsync(body, Context(none), Ct)).ToArray());
         Assert.Null(none.ContentEncoding);
@@ -57,7 +57,7 @@ public class GzipTransformTests
     public async Task Compress_all_sets_gzip_encoding()
     {
         var gzip = new GzipTransform { CompressAll = true, Level = CompressionLevel.SmallestSize };
-        var p = new Properties();
+        var p = new MessageProperties();
         byte[] body = Compressible(5000);
         ReadOnlyMemory<byte> compressed = await gzip.EncodeAsync(body, Context(p), Ct);
         Assert.Equal("gzip", p.ContentEncoding);
@@ -68,7 +68,7 @@ public class GzipTransformTests
     public async Task Compress_all_keeps_another_content_encoding()
     {
         var gzip = new GzipTransform { CompressAll = true };
-        var p = new Properties { ContentEncoding = "identity" };
+        var p = new MessageProperties { ContentEncoding = "identity" };
         byte[] body = Compressible(100);
         Assert.Equal(body, (await gzip.EncodeAsync(body, Context(p), Ct)).ToArray());
         Assert.Equal("identity", p.ContentEncoding);
@@ -78,7 +78,7 @@ public class GzipTransformTests
     public async Task Body_larger_than_the_limit_throws_message_decode_exception()
     {
         var gzip = new GzipTransform { CompressAll = true, MaxDecompressedBytes = 100_000 };
-        var p = new Properties();
+        var p = new MessageProperties();
         ReadOnlyMemory<byte> bomb = await gzip.EncodeAsync(new byte[1_000_000], Context(p), Ct);
         Assert.True(bomb.Length < 10_000);
         var error = await Assert.ThrowsAsync<MessageDecodeException>(() =>
@@ -91,7 +91,7 @@ public class GzipTransformTests
     public async Task Body_of_exactly_the_limit_decompresses()
     {
         var gzip = new GzipTransform { CompressAll = true, MaxDecompressedBytes = 100_000 };
-        var p = new Properties();
+        var p = new MessageProperties();
         ReadOnlyMemory<byte> compressed = await gzip.EncodeAsync(new byte[100_000], Context(p), Ct);
         Assert.Equal(100_000, (await gzip.DecodeAsync(compressed, Context(p), Ct)).Length);
     }
@@ -101,7 +101,7 @@ public class GzipTransformTests
     {
         var codecs = new MessageCodecs().AddTransform(new GzipTransform());
         Message message = MessageCodecsTests.Delivered(
-            new Properties { ContentEncoding = "gzip" },
+            new MessageProperties { ContentEncoding = "gzip" },
             new byte[] { 1, 2, 3, 4 }
         );
         await Assert.ThrowsAsync<MessageDecodeException>(() =>

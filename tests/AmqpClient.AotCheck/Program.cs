@@ -29,7 +29,7 @@ await using (var client = new AmqpClient(url))
     catch (NotSupportedException e)
         when (e.Message.Contains(nameof(JsonSerializerContext), StringComparison.Ordinal)) { }
 
-    var json = new Properties { ContentType = "application/json" };
+    var json = new MessageProperties { ContentType = "application/json" };
     Message untyped = await RoundTripAsync(client, """{"id":42,"item":"book"}""", json, ct);
     try
     {
@@ -71,7 +71,7 @@ Console.WriteLine("OK: strings, source-generated JSON and AddAmqpClient work wit
 static async Task<Message> RoundTripAsync<T>(
     AmqpClient client,
     T body,
-    Properties? properties,
+    MessageProperties? properties,
     CancellationToken ct
 )
 {

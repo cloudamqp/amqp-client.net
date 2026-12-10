@@ -130,7 +130,7 @@ internal static class Telemetry
     /// added to the headers. Headers that are set already are kept. Also tags the span with the
     /// message ID and correlation ID.
     /// </summary>
-    public static Properties Inject(Activity activity, Properties? properties)
+    public static MessageProperties Inject(Activity activity, MessageProperties? properties)
     {
         var headers = properties?.Headers is { } set
             ? new Dictionary<string, object?>(set)
@@ -147,7 +147,7 @@ internal static class Telemetry
             activity.SetTag("messaging.message.conversation_id", properties?.CorrelationId);
         }
         return properties is null
-            ? new Properties { Headers = headers }
+            ? new MessageProperties { Headers = headers }
             : properties with
             {
                 Headers = headers,
@@ -155,7 +155,7 @@ internal static class Telemetry
     }
 
     /// <summary>The context that the publisher put in the headers, or default.</summary>
-    public static ActivityContext Extract(Properties properties)
+    public static ActivityContext Extract(MessageProperties properties)
     {
         if (properties.Headers is null)
             return default;
@@ -217,7 +217,7 @@ public sealed partial class AmqpClient
         string? exchange,
         string? routingKey,
         string? queue,
-        Properties? parentFrom = null,
+        MessageProperties? parentFrom = null,
         IEnumerable<ActivityLink>? links = null,
         DateTimeOffset startTime = default
     )

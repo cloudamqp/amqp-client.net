@@ -5,7 +5,7 @@ using CloudAMQP.Amqp.Protocol;
 namespace CloudAMQP.Amqp;
 
 /// <summary>AMQP basic message properties. All are optional.</summary>
-public sealed record Properties
+public sealed record MessageProperties
 {
     /// <summary>MIME type of the body, for example <c>application/json</c>.</summary>
     public string? ContentType { get; set; }
@@ -19,6 +19,15 @@ public sealed record Properties
     /// <see cref="Message.PropertiesError"/>. A publish with headers that are nested deeper than
     /// that throws <see cref="ArgumentException"/>.
     /// </summary>
+    /// <remarks>
+    /// On a received message, a long string is a <see cref="string"/>, a byte array a
+    /// <c>byte[]</c>, a table a <c>Dictionary&lt;string, object?&gt;</c>, an array an
+    /// <c>object?[]</c>, a timestamp a <see cref="DateTimeOffset"/>, and a number has the .NET type
+    /// of its width and sign, for example <see cref="int"/> or <see cref="long"/>. A publish with a
+    /// value of a type that has no AMQP field type, for example <see cref="ulong"/> or
+    /// <see cref="Guid"/>, throws <see cref="NotSupportedException"/>. The README has the full
+    /// table in "Header and argument values".
+    /// </remarks>
     public IDictionary<string, object?>? Headers { get; set; }
 
     /// <summary>1 for transient, 2 for persistent.</summary>
@@ -171,13 +180,13 @@ public sealed record Properties
     /// Decodes flags and property values. A headers table that cannot be decoded is skipped:
     /// <see cref="Headers"/> stays null and <paramref name="headersError"/> has the reason.
     /// </summary>
-    internal static Properties Decode(ref WireReader reader, out Exception? headersError)
+    internal static MessageProperties Decode(ref WireReader reader, out Exception? headersError)
     {
         headersError = null;
         ushort flags = reader.ReadUInt16();
         if (flags == 0)
-            return new Properties();
-        var p = new Properties();
+            return new MessageProperties();
+        var p = new MessageProperties();
         if ((flags & ContentTypeFlag) != 0)
             p.ContentType = reader.ReadShortString();
         if ((flags & ContentEncodingFlag) != 0)

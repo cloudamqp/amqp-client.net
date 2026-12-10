@@ -17,7 +17,7 @@ public sealed class Message
         bool redelivered,
         string exchange,
         string routingKey,
-        Properties properties,
+        MessageProperties properties,
         ReadOnlyMemory<byte> body
     )
     {
@@ -48,7 +48,7 @@ public sealed class Message
     public string RoutingKey { get; }
 
     /// <summary>Message properties.</summary>
-    public Properties Properties { get; }
+    public MessageProperties Properties { get; }
 
     /// <summary>
     /// Set if the client could not decode the headers, for example because they are nested too
@@ -179,7 +179,7 @@ public sealed class ReturnedMessage
         string replyText,
         string exchange,
         string routingKey,
-        Properties properties,
+        MessageProperties properties,
         ReadOnlyMemory<byte> body
     )
     {
@@ -204,7 +204,7 @@ public sealed class ReturnedMessage
     public string RoutingKey { get; }
 
     /// <summary>Message properties.</summary>
-    public Properties Properties { get; }
+    public MessageProperties Properties { get; }
 
     /// <summary>
     /// Set if the client could not decode the headers. <see cref="Properties"/> then has null

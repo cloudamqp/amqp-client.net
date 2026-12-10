@@ -46,7 +46,7 @@ public class FrameTests
     [Fact]
     public void Header_frame_with_properties_has_exact_bytes()
     {
-        var p = new Properties { ContentType = "t", DeliveryMode = 2 };
+        var p = new MessageProperties { ContentType = "t", DeliveryMode = 2 };
         byte[] frame = new byte[25];
         FrameWriter.WriteHeader(frame, 7, 0x1_0000_0000, p, p.EncodedSize());
         Assert.Equal(
@@ -67,7 +67,7 @@ public class FrameTests
     [Fact]
     public void Header_frame_with_properties_of_another_size_throws()
     {
-        var p = new Properties { ContentType = "t" };
+        var p = new MessageProperties { ContentType = "t" };
         Assert.Throws<InvalidOperationException>(() =>
             FrameWriter.WriteHeader(new byte[64], 1, 0, p, p.EncodedSize() + 1)
         );

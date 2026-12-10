@@ -161,7 +161,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
             throw new InvalidOperationException(
                 $"Encryption key '{keyId}' is {key.Length} bytes, AES-256 keys are {KeySize}"
             );
-        Properties p = context.Properties;
+        MessageProperties p = context.Properties;
         var headers = p.Headers is null
             ? new Dictionary<string, object?>()
             : new Dictionary<string, object?>(p.Headers);
@@ -191,7 +191,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
     )
     {
         ArgumentNullException.ThrowIfNull(context);
-        Properties p = context.Properties;
+        MessageProperties p = context.Properties;
         object? algorithm = null;
         if (p.Headers?.TryGetValue(AlgorithmHeader, out algorithm) != true)
         {
@@ -238,7 +238,7 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
 
     internal static byte[] AssociatedData(MessageContext context)
     {
-        Properties p = context.Properties;
+        MessageProperties p = context.Properties;
         object? algorithm = null;
         object? keyId = null;
         p.Headers?.TryGetValue(AlgorithmHeader, out algorithm);

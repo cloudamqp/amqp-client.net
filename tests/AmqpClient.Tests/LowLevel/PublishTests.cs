@@ -66,7 +66,7 @@ public class PublishTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         string queue = await TempQueueAsync(ch);
-        var sent = new Properties
+        var sent = new MessageProperties
         {
             ContentType = "application/json",
             ContentEncoding = "gzip",
@@ -85,7 +85,7 @@ public class PublishTests : LowLevelTest
 
         await PublishConfirmedAsync(ch, "", queue, "{}"u8.ToArray(), sent);
 
-        Properties got = (await ch.BasicGetAsync(queue, true, Ct))!.Properties;
+        MessageProperties got = (await ch.BasicGetAsync(queue, true, Ct))!.Properties;
         Assert.Equal(sent.ContentType, got.ContentType);
         Assert.Equal(sent.ContentEncoding, got.ContentEncoding);
         Assert.Equal("v", got.Headers!["h"]);
@@ -110,8 +110,8 @@ public class PublishTests : LowLevelTest
 
         await PublishConfirmedAsync(ch, "", queue);
 
-        Properties got = (await ch.BasicGetAsync(queue, true, Ct))!.Properties;
-        Assert.Equal(new Properties(), got);
+        MessageProperties got = (await ch.BasicGetAsync(queue, true, Ct))!.Properties;
+        Assert.Equal(new MessageProperties(), got);
     }
 
     [Fact]
@@ -159,7 +159,7 @@ public class PublishTests : LowLevelTest
             ch,
             "",
             queue,
-            properties: new Properties { Headers = headers }
+            properties: new MessageProperties { Headers = headers }
         );
 
         IDictionary<string, object?> got = (await ch.BasicGetAsync(queue, true, Ct))!
@@ -205,7 +205,7 @@ public class PublishTests : LowLevelTest
             "amq.direct",
             key,
             "lost"u8.ToArray(),
-            new Properties { MessageId = "m-1" }
+            new MessageProperties { MessageId = "m-1" }
         );
         await ch.BasicPublishAsync(
             "lost"u8.ToArray(),
@@ -241,7 +241,7 @@ public class PublishTests : LowLevelTest
                     "lost"u8.ToArray(),
                     "amq.direct",
                     key,
-                    new Properties { MessageId = "m-2" },
+                    new MessageProperties { MessageId = "m-2" },
                     mandatory: true,
                     cancellationToken: Ct
                 )
@@ -445,7 +445,7 @@ public class PublishTests : LowLevelTest
         ReturnedMessage r = await Within(returned.Task);
         Assert.Equal(312, r.ReplyCode);
         Assert.IsType<FormatException>(r.PropertiesError?.InnerException);
-        Assert.Equal(new Properties { DeliveryMode = 2 }, r.Properties);
+        Assert.Equal(new MessageProperties { DeliveryMode = 2 }, r.Properties);
         Assert.Equal("lost", r.BodyString);
         Assert.False(ch.Connection.IsClosed, ch.Connection.CloseReason?.Message);
     }
@@ -475,7 +475,7 @@ public class PublishTests : LowLevelTest
     {
         AmqpConnection conn = await ConnectAsync(Options with { FrameMax = 8192 });
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
-        var props = new Properties
+        var props = new MessageProperties
         {
             Headers = new Dictionary<string, object?> { ["big"] = new string('x', 9000) },
         };
@@ -497,7 +497,7 @@ public class PublishTests : LowLevelTest
         string queue = await TempQueueAsync(ch);
         if (confirmMode)
             await ch.ConfirmSelectAsync(Ct);
-        var props = new Properties
+        var props = new MessageProperties
         {
             Headers = new Dictionary<string, object?> { ["d"] = 1m / 3m },
         };
@@ -519,7 +519,7 @@ public class PublishTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         string queue = await TempQueueAsync(ch);
-        var props = new Properties
+        var props = new MessageProperties
         {
             Headers = new Dictionary<string, object?>
             {
@@ -549,7 +549,7 @@ public class PublishTests : LowLevelTest
         string queue = await TempQueueAsync(ch);
         if (confirmMode)
             await ch.ConfirmSelectAsync(Ct);
-        var props = new Properties
+        var props = new MessageProperties
         {
             Headers = new Dictionary<string, object?>
             {
@@ -591,7 +591,7 @@ public class PublishTests : LowLevelTest
             for (int i = 0; i < count; i++)
                 yield return i;
         }
-        var props = new Properties
+        var props = new MessageProperties
         {
             Headers = new Dictionary<string, object?> { ["a"] = Changing() },
         };

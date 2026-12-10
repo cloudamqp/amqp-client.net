@@ -78,7 +78,11 @@ public interface IMessageTransform
 /// <param name="Properties">Message properties. Changes on publish go to the broker.</param>
 /// <param name="Exchange">Exchange the message is published to or was delivered from.</param>
 /// <param name="RoutingKey">Routing key.</param>
-public sealed record MessageContext(Properties Properties, string Exchange, string RoutingKey)
+public sealed record MessageContext(
+    MessageProperties Properties,
+    string Exchange,
+    string RoutingKey
+)
 {
     /// <summary>
     /// The part the message plays in an RPC call. The client sets it from the method that
@@ -179,7 +183,7 @@ public sealed class MessageCodecs
     /// <summary>The transforms, in publish order.</summary>
     public IReadOnlyList<IMessageTransform> Transforms => _transforms;
 
-    internal ReadOnlyMemory<byte> Serialize<T>(T value, Properties properties)
+    internal ReadOnlyMemory<byte> Serialize<T>(T value, MessageProperties properties)
     {
         switch (value)
         {

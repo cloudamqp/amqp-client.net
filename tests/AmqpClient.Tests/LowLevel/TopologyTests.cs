@@ -251,6 +251,6 @@ public class TopologyTests : LowLevelTest
         Assert.Equal(406, e.ReplyCode);
     }
 
-    private static Properties Headers(params (string Key, object Value)[] headers) =>
+    private static MessageProperties Headers(params (string Key, object Value)[] headers) =>
         new() { Headers = headers.ToDictionary(h => h.Key, h => (object?)h.Value) };
 }
