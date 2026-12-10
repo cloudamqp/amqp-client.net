@@ -54,7 +54,11 @@ public class ChannelTests : LowLevelTest
         AmqpConnection conn = await ConnectAsync();
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
         var closed = Signal<Exception>();
-        ch.Closed += (_, reason) => closed.TrySetResult(reason);
+        ch.Closed += (_, reason, _) =>
+        {
+            closed.TrySetResult(reason);
+            return Task.CompletedTask;
+        };
 
         var e = await Assert.ThrowsAsync<ChannelClosedException>(() =>
             ch.QueueDeclareAsync(Broker.Name("missing"), passive: true, cancellationToken: Ct)
@@ -88,10 +92,11 @@ public class ChannelTests : LowLevelTest
         AmqpChannel ch = await OpenChannelAsync();
         int fired = 0;
         var closed = Signal<Exception>();
-        ch.Closed += (_, reason) =>
+        ch.Closed += (_, reason, _) =>
         {
             Interlocked.Increment(ref fired);
             closed.TrySetResult(reason);
+            return Task.CompletedTask;
         };
 
         await Within(ch.CloseAsync());
@@ -244,7 +249,11 @@ public class ChannelTests : LowLevelTest
         AmqpConnection conn = await broker.ConnectAsync(Ct);
         AmqpChannel ch = await broker.OpenChannelAsync(Ct);
         var closed = Signal<Exception>();
-        ch.Closed += (_, reason) => closed.TrySetResult(reason);
+        ch.Closed += (_, reason, _) =>
+        {
+            closed.TrySetResult(reason);
+            return Task.CompletedTask;
+        };
 
         await broker.SendAsync(ch.Id, Method.ChannelFlow, [0], Ct);
         FakeBroker.Frame close = await broker.ReadAsync(Ct);
@@ -505,7 +514,11 @@ public class ChannelTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         var closed = Signal<Exception>();
-        ch.Closed += (_, reason) => closed.TrySetResult(reason);
+        ch.Closed += (_, reason, _) =>
+        {
+            closed.TrySetResult(reason);
+            return Task.CompletedTask;
+        };
 
         await ch.BasicAckAsync(999, cancellationToken: Ct);
 

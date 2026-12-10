@@ -32,6 +32,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private readonly object _channelsLock = new();
     private Task _pendingFlush = Task.CompletedTask;
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly CancellationTokenSource _handlerStop = new();
+    private readonly CancellationToken _handlerToken;
     private readonly TaskCompletionSource _completion = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -45,9 +47,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private Task _heartbeatLoop = Task.CompletedTask;
     private Task _eventLoop = Task.CompletedTask;
     private Task? _lateEvents;
-    private readonly Channel<Action> _events = Channel.CreateUnbounded<Action>(
-        new UnboundedChannelOptions { SingleReader = true }
-    );
+    private readonly Channel<Func<CancellationToken, Task>> _events = Channel.CreateUnbounded<
+        Func<CancellationToken, Task>
+    >(new UnboundedChannelOptions { SingleReader = true });
     private long _lastReadTicks;
     private long _lastWriteTicks;
     private volatile bool _blocked;
@@ -58,6 +60,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private AmqpConnection(ConnectionOptions options, Socket socket, Stream stream)
     {
         _completion.Task.ObserveFault();
+        _handlerToken = _handlerStop.Token;
         _options = options;
         _socket = socket;
         _stream = stream;
@@ -127,26 +130,44 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     public Task Completion => _completion.Task;
 
     /// <summary>
-    /// Raised when the broker blocks publishing. The argument is the reason. Runs on the event
-    /// loop of the connection.
+    /// Raised when the broker blocks publishing. The first argument is the reason. Runs on the
+    /// event loop of the connection.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The event loop runs the handlers of <see cref="Blocked"/>, <see cref="Unblocked"/>,
     /// <see cref="AmqpChannel.MessageReturned"/> and <see cref="AmqpChannel.Closed"/> one at a
-    /// time, in the order the broker sent the frames, on the thread pool. A handler that blocks
-    /// holds up the later events of this connection, and the confirms on every channel that has
-    /// a return queued behind it. A <see cref="AmqpChannel.MessageReturned"/> handler that waits
-    /// for a confirm on its own channel waits forever, and a close of the channel or the
-    /// connection does not release it. An exception from a handler is written to <see cref="Trace"/> and does not stop later
-    /// events. The loop ends after the connection is closed and the queued events have run.
+    /// time, in the order the broker sent the frames, on the thread pool. It awaits the task of
+    /// each handler before it runs the next one, and runs the handlers of one event in the order
+    /// they subscribed. A handler whose task does not complete holds up the later events of this
+    /// connection, and the confirms on every channel that has a return queued behind it. So a
+    /// handler must not await a confirm of a channel of the same connection, or another event of
+    /// it: they can wait for the handler.
+    /// </para>
+    /// <para>
+    /// The token of a handler is cancelled when the connection has closed. Pass it on to what the
+    /// handler awaits, so that a close of the connection releases the handler. The close does not
+    /// wait for the handlers: the token releases them on the thread pool, and
+    /// <see cref="CloseAsync"/> can return and <see cref="Completion"/> can complete while a
+    /// handler still runs. A handler that runs after the connection has closed gets a token that
+    /// is already cancelled. Expect that in a <see cref="AmqpChannel.Closed"/> handler when the
+    /// connection closes. The token can be used after <see cref="DisposeAsync"/> too.
+    /// </para>
+    /// <para>
+    /// An exception from a handler, thrown or in its task, does not stop the later handlers and
+    /// events. It is logged to <see cref="ConnectionOptions.Logger"/>, or written to
+    /// <see cref="Trace"/> when no logger is set, and so is an exception from a callback that a
+    /// handler registered on its token. A handler that is cancelled through its token is not
+    /// reported. The loop ends after the connection is closed and the queued events have run.
+    /// </para>
     /// </remarks>
-    public event Action<string>? Blocked;
+    public event Func<string, CancellationToken, Task>? Blocked;
 
     /// <summary>
     /// Raised when the broker unblocks publishing. Runs on the event loop of the connection, after
-    /// the <see cref="Blocked"/> handlers have returned.
+    /// the tasks of the <see cref="Blocked"/> handlers have completed.
     /// </summary>
-    public event Action? Unblocked;
+    public event Func<CancellationToken, Task>? Unblocked;
 
     /// <summary>
     /// Connects to the broker at <paramref name="uri"/>, for example
@@ -566,6 +587,17 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     private void CloseSocket(Exception? reason)
     {
         _shutdown.Cancel();
+        // On the thread pool, so that the close does not wait for the handlers that the token
+        // releases. Never disposed: a dispose before the callbacks run would drop them.
+        _ = _handlerStop
+            .CancelAsync()
+            .ContinueWith(
+                static (t, s) => ((AmqpConnection)s!).ReportHandlerFailure(t.Exception!),
+                this,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
         try
         {
             _socket.Shutdown(SocketShutdown.Both);
@@ -613,37 +645,37 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         _blocked = true;
         if (IsClosed)
             Interlocked.Exchange(ref _unblocked, null)?.TrySetResult();
-        Action<string>? handler = Blocked;
-        if (handler is not null)
-            QueueEvent(() => handler(reason));
+        foreach (var handler in Delegate.EnumerateInvocationList(Blocked))
+            QueueEvent(token => handler(reason, token));
     }
 
     private void RaiseUnblocked()
     {
         _blocked = false;
         Interlocked.Exchange(ref _unblocked, null)?.TrySetResult();
-        Action? handler = Unblocked;
-        if (handler is not null)
+        foreach (var handler in Delegate.EnumerateInvocationList(Unblocked))
             QueueEvent(handler);
     }
 
     /// <summary>
-    /// Runs <paramref name="run"/> on the event loop, after the events queued before it. Once the
-    /// connection is closed and the loop takes no more events, runs it on the thread pool after the
-    /// loop has run the queued events.
+    /// Runs <paramref name="run"/> on the event loop, after the tasks of the events queued before
+    /// it have completed. Once the connection is closed and the loop takes no more events, runs it
+    /// on the thread pool after the loop has run the queued events. Its token is cancelled when the
+    /// connection has closed.
     /// </summary>
-    internal void QueueEvent(Action run)
+    internal void QueueEvent(Func<CancellationToken, Task> run)
     {
         if (_events.Writer.TryWrite(run))
             return;
         lock (_events)
-            _lateEvents = (_lateEvents ?? _eventLoop).ContinueWith(
-                static (_, s) => RunEvent((Action)s!),
-                run,
-                CancellationToken.None,
-                TaskContinuationOptions.None,
-                TaskScheduler.Default
-            );
+            _lateEvents = (_lateEvents ?? _eventLoop)
+                .ContinueWith(
+                    _ => RunEventAsync(run),
+                    CancellationToken.None,
+                    TaskContinuationOptions.None,
+                    TaskScheduler.Default
+                )
+                .Unwrap();
     }
 
     /// <summary>Completes when the event loop has run every queued event, after the close.</summary>
@@ -651,22 +683,33 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     private async Task EventLoopAsync()
     {
-        await foreach (Action run in _events.Reader.ReadAllAsync().ConfigureAwait(false))
-            RunEvent(run);
+        await foreach (
+            Func<CancellationToken, Task> run in _events.Reader.ReadAllAsync().ConfigureAwait(false)
+        )
+            await RunEventAsync(run).ConfigureAwait(false);
     }
 
-    private static void RunEvent(Action run)
+    private async Task RunEventAsync(Func<CancellationToken, Task> run)
     {
         try
         {
-            run();
+            await run(_handlerToken).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (_handlerToken.IsCancellationRequested) { }
 #pragma warning disable CA1031 // A handler's exception must not stop the events after it
         catch (Exception e)
 #pragma warning restore CA1031
         {
-            Trace.WriteLine($"amqp: event handler failed: {e}");
+            ReportHandlerFailure(e);
         }
+    }
+
+    private void ReportHandlerFailure(Exception e)
+    {
+        if (_options.Logger is { } logger)
+            Log.EventHandlerFailed(logger, e);
+        else
+            Trace.WriteLine($"amqp: event handler failed: {e}");
     }
 
     internal static ReadOnlySpan<byte> ProtocolHeader => "AMQP\0\0\x09\x01"u8;

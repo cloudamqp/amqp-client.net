@@ -48,11 +48,14 @@ public sealed partial class AmqpClient : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(connectionOptions);
         connectionOptions.Validate();
-        _connectionOptions = connectionOptions;
         _serverPort = connectionOptions.Port;
         _options = options ?? new ClientOptions();
         _options.Validate();
         _logger = _options.Logger ?? NullLogger.Instance;
+        _connectionOptions = connectionOptions with
+        {
+            Logger = connectionOptions.Logger ?? _options.Logger,
+        };
         Codecs = _options.Codecs ?? new MessageCodecs();
         Topology = new Topology(this);
     }
@@ -334,8 +337,9 @@ public sealed partial class AmqpClient : IAsyncDisposable
         _onConnectedRun.Value = run;
         try
         {
-            await onConnected(this).ConfigureAwait(false);
+            await onConnected(this, _stopping.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
 #pragma warning disable CA1031 // User callback: log and keep the connection
         catch (Exception e)
 #pragma warning restore CA1031
@@ -430,7 +434,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
                     _inOnFailed.Value = true;
                     try
                     {
-                        _options.OnFailed?.Invoke(e);
+                        if (_options.OnFailed is { } onFailed)
+                            await onFailed(e).ConfigureAwait(false);
                     }
 #pragma warning disable CA1031 // User callback: log and finish the stop
                     catch (Exception failure)
@@ -560,7 +565,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
             if (confirm)
             {
                 await channel.ConfirmSelectAsync(cancellationToken).ConfigureAwait(false);
-                channel.MessageReturned += returned =>
+                channel.MessageReturned += (returned, _) =>
                 {
                     if (Telemetry.Returns.Enabled)
                         Telemetry.Returns.Add(1, MetricTags(null));
@@ -586,6 +591,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
                             returned.ReplyCode,
                             returned.ReplyText
                         );
+                    return Task.CompletedTask;
                 };
             }
             set(session, channel);

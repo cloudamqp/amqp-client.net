@@ -71,16 +71,30 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     /// <summary>
     /// Raised for mandatory messages the broker could not route. Runs on the connection's event
-    /// loop, in order with the other events of the connection. A confirm that the broker sends
-    /// after the return completes after the handler has returned.
+    /// loop, in order with the other events of the connection (see
+    /// <see cref="AmqpConnection.Blocked"/>). A confirm that the broker sends after the return
+    /// completes after the task of the handler has completed.
     /// </summary>
-    public event Action<ReturnedMessage>? MessageReturned;
+    /// <remarks>
+    /// A handler must not await a confirm of a channel of the same connection, for example from
+    /// <see cref="BasicPublishConfirmAsync"/> or <see cref="WaitForConfirmsAsync"/>. A confirm of
+    /// this channel waits for the handler, and so does a confirm of another channel that has a
+    /// return queued behind the handler. Pass the token on to what the handler awaits. It is
+    /// cancelled when the connection has closed.
+    /// </remarks>
+    public event Func<ReturnedMessage, CancellationToken, Task>? MessageReturned;
 
     /// <summary>
-    /// Raised once when the channel closes, with the reason. Runs on the connection's event loop,
-    /// after the events that came before the close.
+    /// Raised once when the channel closes, with the channel and the reason. Runs on the
+    /// connection's event loop, after the events that came before the close (see
+    /// <see cref="AmqpConnection.Blocked"/>).
     /// </summary>
-    public event Action<AmqpChannel, Exception>? Closed;
+    /// <remarks>
+    /// The token is cancelled when the connection has closed. When the channel closes because the
+    /// connection closes, the token is already cancelled, or it is cancelled soon after the
+    /// handler starts.
+    /// </remarks>
+    public event Func<AmqpChannel, Exception, CancellationToken, Task>? Closed;
 
     internal Task OpenAsync(CancellationToken cancellationToken) =>
         CallAsync(

@@ -832,7 +832,14 @@ public class RpcTests
                 Interlocked.Increment(ref refunds);
                 return Task.FromResult("refunded " + s);
             },
-            new SubscribeOptions { OnError = (_, e) => rejected.TrySetResult(e) },
+            new SubscribeOptions
+            {
+                OnError = (_, e) =>
+                {
+                    rejected.TrySetResult(e);
+                    return Task.CompletedTask;
+                },
+            },
             cancellationToken: Wait.Ct
         );
         await using var client = await Clients.StartAsync(

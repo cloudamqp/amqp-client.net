@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
@@ -163,6 +164,18 @@ public class ConnectionOptionsTests
         Assert.Equal("amqps://bob@host:5671/vh", text);
         Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
         Assert.Equal("amqp://guest@localhost:5672/%2F", new ConnectionOptions().ToString());
+    }
+
+    [Fact]
+    public void A_logger_is_not_in_ToString_and_does_not_come_from_Parse()
+    {
+        ConnectionOptions parsed = ConnectionOptions.Parse("amqp://broker.example.com");
+        ConnectionOptions o = parsed with { Logger = NullLogger.Instance };
+
+        Assert.Null(parsed.Logger);
+        Assert.Equal(parsed.ToString(), o.ToString());
+        Assert.Equal(parsed with { Logger = NullLogger.Instance }, o);
+        Assert.NotEqual(parsed, o);
     }
 
     [Fact]

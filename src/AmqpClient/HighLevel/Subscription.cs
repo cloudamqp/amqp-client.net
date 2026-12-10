@@ -426,19 +426,20 @@ public sealed class Subscription : IAsyncDisposable
         }
     }
 
-    private Task RejectFailedAsync(Message message, Exception error, Activity? activity)
+    private async Task RejectFailedAsync(Message message, Exception error, Activity? activity)
     {
-        Report(message, error);
+        await ReportAsync(message, error).ConfigureAwait(false);
         if (message.IsSettled)
-            return Task.CompletedTask;
+            return;
         bool requeue =
             _options.RequeueOnReject && !message.Redelivered && error is not MessageDecodeException;
-        return SettleAsync(
-            message,
-            message.RejectAsync(requeue),
-            requeue ? "requeue" : "reject",
-            activity
-        );
+        await SettleAsync(
+                message,
+                message.RejectAsync(requeue),
+                requeue ? "requeue" : "reject",
+                activity
+            )
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -456,7 +457,7 @@ public sealed class Subscription : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        Report(message, error);
+        await ReportAsync(message, error).ConfigureAwait(false);
         _client.CountDecodeError(_handler is null ? "receive" : "process", error);
         bool transient = error is not MessageDecodeException;
         if (transient)
@@ -486,12 +487,13 @@ public sealed class Subscription : IAsyncDisposable
         }
     }
 
-    private void Report(Message message, Exception error)
+    private async Task ReportAsync(Message message, Exception error)
     {
         Log.HandlerFailed(_client.Logger, error, Queue.Name, message.DeliveryTag);
         try
         {
-            _options.OnError?.Invoke(message, error);
+            if (_options.OnError is { } onError)
+                await onError(message, error).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A failing OnError must not skip the settle or stop the worker
         catch (Exception e)
