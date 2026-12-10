@@ -52,6 +52,48 @@ public class FieldTableTests
         Assert.Null(RoundTrip(null));
     }
 
+    [Fact]
+    public void Each_supported_type_has_its_type_tag_and_decodes_to_its_dotnet_type()
+    {
+        var time = DateTimeOffset.FromUnixTimeSeconds(1704067200);
+        (object? Sent, char Tag, object? Received)[] mapping =
+        [
+            ("text", 'S', "text"),
+            (true, 't', true),
+            ((sbyte)-5, 'b', (sbyte)-5),
+            ((byte)250, 'B', (byte)250),
+            ((short)-1234, 's', (short)-1234),
+            ((ushort)65000, 'u', (ushort)65000),
+            (-42, 'I', -42),
+            (4_000_000_000u, 'i', 4_000_000_000u),
+            (-9_000_000_000L, 'l', -9_000_000_000L),
+            (1.5f, 'f', 1.5f),
+            (Math.PI, 'd', Math.PI),
+            (1.5m, 'D', 1.5m),
+            (time, 'T', time),
+            (time.UtcDateTime, 'T', time),
+            (new byte[] { 1, 2 }, 'x', new byte[] { 1, 2 }),
+            (new ReadOnlyMemory<byte>([1, 2]), 'x', new byte[] { 1, 2 }),
+            (
+                new SortedList<string, object?> { ["a"] = 1 },
+                'F',
+                new Dictionary<string, object?> { ["a"] = 1 }
+            ),
+            (new List<object?> { 1, "x" }, 'A', new object?[] { 1, "x" }),
+            (null, 'V', null),
+        ];
+
+        foreach ((object? sent, char tag, object? received) in mapping)
+        {
+            byte[] encoded = Encode(new Dictionary<string, object?> { ["k"] = sent });
+            object? decoded = FieldTable.Read(encoded.AsSpan(4))["k"];
+
+            Assert.Equal(tag, (char)encoded[6]);
+            Assert.Equal(received?.GetType(), decoded?.GetType());
+            Assert.Equal(received, decoded);
+        }
+    }
+
     [Theory]
     [InlineData("1.5")]
     [InlineData("-1.5")]

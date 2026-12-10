@@ -150,6 +150,23 @@ RPC uses direct reply-to (`amq.rabbitmq.reply-to`). `RpcCallAsync` sets the requ
 
 `RpcCallAsync` publishes the request with `mandatory`. When no queue has the name, the broker returns the request, and the call fails at once with `PublishReturnedException` instead of waiting for its timeout. A return that comes after the call has timed out or was cancelled is logged as a warning.
 
+### Connect failures
+
+`StartAsync` does not try the first connect again. It throws the exception of the cause, and so does `AmqpConnection.ConnectAsync`. `catch (AmqpException)` does not cover all of these exceptions:
+
+| Exception | Cause | `AmqpException` |
+|---|---|---|
+| `SocketException` | The host name does not resolve, or the host refuses the TCP connection or cannot be reached. | No |
+| `TimeoutException` | TCP, TLS and the AMQP handshake together took longer than `ConnectTimeout` (30 seconds by default). | No |
+| `ConnectionClosedException` | The broker closed the connection during the handshake. `ReplyCode` is 403 when the broker refuses the user or the password, and 530 when the vhost does not exist or the user has no access to it. It is 0 when the connection closed without a reason from the broker, for example when a TLS port gets a connection without TLS. | Yes |
+| `TlsAuthenticationException` | The TLS handshake failed (see "Reconnects"). It derives from `ConnectionClosedException`. | Yes |
+| `AmqpProtocolException` | The peer does not answer like an AMQP 0-9-1 broker, for example with another protocol version. | Yes |
+| `AmqpException` | The broker does not offer the PLAIN authentication mechanism. | Yes |
+| `OperationCanceledException` | The `CancellationToken` was cancelled, or the client was stopped during the connect. | No |
+| What `CredentialsProvider` throws | `StartAsync` passes the exception of the provider on as it is. | No |
+
+An invalid URI or option throws `ArgumentException` earlier: in the `AmqpClient` constructor, or in `ConnectAsync` before it connects. After a failed `StartAsync`, you can call it again. After the first connect, the client tries again after each of these failures (see "Reconnects").
+
 ### Reconnects
 
 ```csharp
@@ -473,6 +490,47 @@ The token is cancelled when the connection has closed. Pass it on to what the ha
 A handler whose task does not complete holds up the later events of the connection, and the confirms on every channel that has a return queued behind it. So a handler must not await a confirm of a channel of the same connection, or another event of it. A confirm of the handler's own channel waits for the handler, so the handler waits forever. A confirm of another channel does the same when that channel has a return queued behind the handler, for example the return of a mandatory publish that the handler itself made there. A close of the channel does not release the handler, because the close of the confirms also waits behind it. A close of the connection releases it only if the handler passed its token on.
 
 If a handler throws an exception, or its task fails, the client runs the next handlers and events. It logs the exception to `ConnectionOptions.Logger`. `AmqpClient` sets that logger to `ClientOptions.Logger` when it is not set. Without a logger, the client writes the exception to `System.Diagnostics.Trace`, where it is visible only with a `TraceListener` configured. A handler that is cancelled through its token is not reported.
+
+## Header and argument values
+
+The values in `MessageProperties.Headers`, in the `arguments` of a declare, bind or consume, and in `AmqpConnection.ServerProperties` are AMQP field values. The client uses the type tags of RabbitMQ and LavinMQ. It maps them to .NET types in the same way in the high-level and the low-level API:
+
+| AMQP field type | Tag | You receive | You can send |
+|---|---|---|---|
+| Long string | `S` | `string` | `string` |
+| Boolean | `t` | `bool` | `bool` |
+| Signed 8-bit integer | `b` | `sbyte` | `sbyte` |
+| Unsigned 8-bit integer | `B` | `byte` | `byte` |
+| Signed 16-bit integer | `s` | `short` | `short` |
+| Unsigned 16-bit integer | `u` | `ushort` | `ushort` |
+| Signed 32-bit integer | `I` | `int` | `int` |
+| Unsigned 32-bit integer | `i` | `uint` | `uint` |
+| Signed 64-bit integer | `l` | `long` | `long` |
+| 32-bit float | `f` | `float` | `float` |
+| 64-bit float | `d` | `double` | `double` |
+| Decimal | `D` | `decimal` | `decimal` |
+| Timestamp | `T` | `DateTimeOffset` | `DateTimeOffset`, `DateTime` |
+| Byte array | `x` | `byte[]` | `byte[]`, `ReadOnlyMemory<byte>` |
+| Table | `F` | `Dictionary<string, object?>` | `IDictionary<string, object?>`, `IReadOnlyDictionary<string, object?>` |
+| Array | `A` | `object?[]` | Any other `IEnumerable`, for example `object?[]` or `List<int>` |
+| No value | `V` | `null` | `null` |
+
+What you receive:
+
+- A long string is a `string`, decoded as UTF-8. RabbitMQ.Client gives a `byte[]` for it. Bytes that are not valid UTF-8 become U+FFFD and are lost, so a publisher must send binary data as a byte array (`x`).
+- A number keeps its width and sign. A header that one publisher sends as `int` and another as `long` arrives with 2 different types, so use `Convert.ToInt64(value)` and not a cast if you do not control the publisher.
+- Tables and arrays are new objects on each message, also when they are nested. For example, `x-death` is an `object?[]` of `Dictionary<string, object?>`.
+- A timestamp has whole seconds and is in UTC. A value outside the range of `DateTimeOffset` becomes the nearest value in that range.
+- A value with another type tag cannot be decoded, and neither can a decimal with a scale over 28. The headers of that message are then null and `PropertiesError` is set (see "Low-level API"). LavinMQ passes on the tags `L` (signed 64-bit integer) and `U` (signed 16-bit integer) from another publisher as they are, and the client cannot decode them. RabbitMQ changes `L` to `l`, and closes the connection of a publisher that sends `U`.
+
+What you can send:
+
+- The .NET type picks the tag: `1` is sent as a signed 32-bit integer and `1L` as a signed 64-bit integer.
+- A value of another type throws `NotSupportedException`, and nothing is sent. Such types are `ulong`, `char`, `Guid`, `TimeSpan`, enums and `Memory<byte>`. Convert the value first. A nested table must have `object?` values: a `Dictionary<string, string>` also throws.
+- A collection of bytes that is not a `byte[]` or a `ReadOnlyMemory<byte>`, for example a `List<byte>`, is sent as an array of unsigned 8-bit integers.
+- A `decimal` is sent as a scale and a 32-bit integer. A value whose digits without the decimal point do not fit in an `int`, for example `0.3333333333`, throws `ArgumentOutOfRangeException`.
+- A timestamp is sent in whole seconds, without the fraction. A `DateTime` is converted to UTC first, and one with `DateTimeKind.Unspecified` counts as local time.
+- A key can be at most 255 bytes in UTF-8, and tables and arrays can be nested 32 levels deep. More throws `ArgumentException`.
 
 ## Connection URI
 

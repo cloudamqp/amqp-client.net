@@ -85,9 +85,47 @@ public sealed partial class AmqpClient : IAsyncDisposable
     /// Connects, then keeps the connection up in the background. Throws if the first connect fails.
     /// Calling it again does nothing.
     /// </summary>
+    /// <remarks>
+    /// The first connect is not tried again: it throws the exception of its cause, and
+    /// <see cref="StartAsync"/> can be called again. After the first connect, the client retries
+    /// all of these failures. <c>catch (AmqpException)</c> covers
+    /// <see cref="ConnectionClosedException"/>, <see cref="TlsAuthenticationException"/> and
+    /// <see cref="AmqpProtocolException"/>. It does not cover
+    /// <see cref="System.Net.Sockets.SocketException"/>, <see cref="TimeoutException"/>,
+    /// <see cref="OperationCanceledException"/> and what
+    /// <see cref="ClientOptions.CredentialsProvider"/> throws.
+    /// </remarks>
+    /// <exception cref="System.Net.Sockets.SocketException">
+    /// The host name does not resolve, or the host refuses the TCP connection or cannot be reached.
+    /// </exception>
+    /// <exception cref="TimeoutException">
+    /// The TCP connect, the TLS handshake and the AMQP handshake together took longer than
+    /// <see cref="ConnectionOptions.ConnectTimeout"/>.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The broker closed the connection during the handshake.
+    /// <see cref="ConnectionClosedException.ReplyCode"/> is 403 (ACCESS_REFUSED) when the broker
+    /// refuses the user or the password, and 530 (NOT_ALLOWED) when the vhost does not exist or the
+    /// user has no access to it. It is 0 when the connection closed without a reason from the
+    /// broker, for example when a TLS port gets a connection without TLS.
+    /// </exception>
     /// <exception cref="TlsAuthenticationException">
-    /// The TLS handshake failed, for example because the broker's certificate is not valid. After
-    /// the first connect, the client retries such a failure like a network failure.
+    /// The TLS handshake failed, for example because the broker's certificate is not valid. It
+    /// derives from <see cref="ConnectionClosedException"/>.
+    /// </exception>
+    /// <exception cref="AmqpProtocolException">
+    /// The peer does not answer like an AMQP 0-9-1 broker, for example with another protocol
+    /// version or with a frame_max below 4096.
+    /// </exception>
+    /// <exception cref="AmqpException">
+    /// The broker does not offer the PLAIN authentication mechanism.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was cancelled, or the client was stopped during the
+    /// connect.
+    /// </exception>
+    /// <exception cref="Exception">
+    /// <see cref="ClientOptions.CredentialsProvider"/> threw. The exception is passed on as it is.
     /// </exception>
     public Task StartAsync(CancellationToken cancellationToken = default)
     {

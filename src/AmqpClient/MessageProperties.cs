@@ -19,6 +19,15 @@ public sealed record MessageProperties
     /// <see cref="Message.PropertiesError"/>. A publish with headers that are nested deeper than
     /// that throws <see cref="ArgumentException"/>.
     /// </summary>
+    /// <remarks>
+    /// On a received message, a long string is a <see cref="string"/>, a byte array a
+    /// <c>byte[]</c>, a table a <c>Dictionary&lt;string, object?&gt;</c>, an array an
+    /// <c>object?[]</c>, a timestamp a <see cref="DateTimeOffset"/>, and a number has the .NET type
+    /// of its width and sign, for example <see cref="int"/> or <see cref="long"/>. A publish with a
+    /// value of a type that has no AMQP field type, for example <see cref="ulong"/> or
+    /// <see cref="Guid"/>, throws <see cref="NotSupportedException"/>. The README has the full
+    /// table in "Header and argument values".
+    /// </remarks>
     public IDictionary<string, object?>? Headers { get; set; }
 
     /// <summary>1 for transient, 2 for persistent.</summary>
