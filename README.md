@@ -109,7 +109,8 @@ LavinMQ does not block the connection. When it is low on disk space, it refuses 
 ### Consume as a stream
 
 ```csharp
-await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToken))
+var options = new SubscribeOptions { Prefetch = 100 };
+await foreach (Message msg in queue.ConsumeAsync(options, cancellationToken))
 {
     Console.WriteLine(msg.BodyString);
     await msg.AckAsync();
@@ -118,9 +119,11 @@ await foreach (Message msg in queue.ConsumeAsync(prefetch: 100, cancellationToke
 
 When the loop stops, the client cancels the consumer. The broker requeues the unacked messages.
 
+`ConsumeAsync` takes the same `SubscribeOptions` as `SubscribeAsync`: `Prefetch` (20 by default), `ConsumerTag`, `Exclusive`, `NoAck` and `Arguments`. With `NoAck`, `Prefetch` does not apply: the broker sends all messages at once, and the ones that the loop has not read are lost when the loop ends. The options for a handler do not apply: a `Workers` other than 1 and an `OnError` throw `ArgumentException`, and `RequeueOnReject` is not used, because you settle each message yourself.
+
 ### Handler errors
 
-When a subscription handler throws, the client logs the error, calls `SubscribeOptions.OnError` and rejects the message. If the message does not have `Redelivered` set, the client requeues it, and the broker delivers it again with `Redelivered` set. If the message has `Redelivered` set, the client rejects it without requeue, and the broker dead-letters or discards it. Thus a failing message cannot loop forever.
+When a subscription handler throws, the client logs the error, calls `SubscribeOptions.OnError`, awaits its task and then rejects the message. If the message does not have `Redelivered` set, the client requeues it, and the broker delivers it again with `Redelivered` set. If the message has `Redelivered` set, the client rejects it without requeue, and the broker dead-letters or discards it. Thus a failing message cannot loop forever.
 
 `Redelivered` does not mean that the handler failed before. The broker sets it on every message that it delivers again, for any reason. Messages that the broker delivers again after a connection loss, a subscription stop or an app restart (including prefetched messages that the handler never saw) get no second try. The same applies to a message that goes back to the queue from `GetAsync` or `ConsumeAsync`. Thus each stop, restart or deploy of a consumer leaves up to `Prefetch` messages without a second try. If the handler throws 1 time for such a message, a queue without a dead-letter exchange loses it. To keep these messages, declare the queue with the `x-dead-letter-exchange` argument.
 
@@ -153,11 +156,18 @@ RPC uses direct reply-to (`amq.rabbitmq.reply-to`). `RpcCallAsync` sets the requ
 var client = new AmqpClient("amqp://localhost", new ClientOptions
 {
     Logger = loggerFactory.CreateLogger("amqp"),
-    OnConnected = async c => await c.QueueAsync("work"),
+    OnConnected = async (c, cancellationToken) =>
+        await c.QueueAsync("work", cancellationToken: cancellationToken),
     MaxRetries = 10,
-    OnFailed = error => Environment.FailFast("Broker unreachable", error),
+    OnFailed = error =>
+    {
+        Environment.FailFast("Broker unreachable", error);
+        return Task.CompletedTask;
+    },
 });
 ```
+
+`OnConnected`, `OnFailed` and `SubscribeOptions.OnError` return a `Task`, and the client awaits it. A callback that has nothing to await returns `Task.CompletedTask`.
 
 When the connection goes down, the client tries to connect again. The delay starts at 1 second. It becomes 2 times longer after each failure, to a maximum of 30 seconds. After a reconnect, the client declares the exchanges, queues and bindings again, and starts the subscriptions again. A server-named queue gets a new name. `AmqpQueue.Name` shows the new name. Bindings and subscriptions on the queue follow it to the new name, also those made with the old name, such as `client.SubscribeAsync(queue.Name, ...)`. The broker deletes an auto-delete queue when its last consumer is cancelled, so the client does not declare such a queue again after its last subscription has stopped. If the last subscription stops while the client declares the queue again after a reconnect, the client deletes the queue, unless it has a consumer. Another client that declared the queue and has not consumed from it yet can lose it this way. To use it again, call `QueueAsync` again.
 
@@ -175,7 +185,7 @@ An operation that is in progress when the connection goes down fails with `Conne
 
 An operation that starts while the client is disconnected waits until the client connects again. The client sets no time limit for this wait. To set one, pass a `CancellationToken`.
 
-The `OnConnected` callback runs after every connect. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
+The `OnConnected` callback runs after every connect. Its token is cancelled when the client stops. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
 
 ### OAuth 2 and token refresh
 
@@ -213,11 +223,25 @@ await events.SubscribeAsync(HandleAsync, new SubscribeOptions
 });
 ```
 
-`x-stream-offset` sets where the consumer starts: `first`, `last`, `next`, an offset number or a timestamp. The broker adds an `x-stream-offset` header with the offset to each message. After a reconnect, the client starts the subscription at the first message that it has not settled (acked, or nacked or rejected without requeue), not at the original `x-stream-offset`. So `first` does not read the stream again, and `next` does not skip the messages published while the client was disconnected. A message whose handler did not finish is delivered again, and so is a message that was requeued, with the messages after it. Before the subscription has read a message, it starts with the original `x-stream-offset`. A `ConsumeAsync` loop and a subscription without `x-stream-offset` and `ConsumerTag` do the same. The client keeps the offset in memory, so after a restart of the app the subscription starts at the original `x-stream-offset`.
+`x-stream-offset` sets where the consumer starts: `first`, `last`, `next`, an offset number or a timestamp. The broker adds an `x-stream-offset` header with the offset to each message. After a reconnect, the client starts the subscription at the first message that it has not settled (acked, or nacked or rejected without requeue), not at the original `x-stream-offset`. So `first` does not read the stream again, and `next` does not skip the messages published while the client was disconnected. A message whose handler did not finish is delivered again, and so is a message that was requeued, with the messages after it. Before the subscription has read a message, it starts with the original `x-stream-offset`. A subscription without `x-stream-offset` and `ConsumerTag` does the same. The client keeps the offset in memory, so after a restart of the app the subscription starts at the original `x-stream-offset`.
 
 LavinMQ can track the offset itself: a subscription with a `ConsumerTag` and no `x-stream-offset`, or with `x-stream-automatic-offset-tracking: true`, starts where the last consumer with that tag stopped, also after a restart of the app. The client then leaves the offset to the broker. But an ack stores the offset of the last message that the broker delivered to the consumer, not of the acked message. With a prefetch above 1, a reconnect then skips messages that were delivered but not handled. So set `Prefetch = 1` for such a subscription. With a higher prefetch, the client logs a warning at the first message. RabbitMQ does not track offsets by consumer tag over AMQP 0-9-1, so give `x-stream-offset` there.
 
 To read only some messages, publish them with an `x-stream-filter-value` header and give the consumer an `x-stream-filter` argument. RabbitMQ can also deliver messages that do not match, so check the header in the handler there.
+
+`ConsumeAsync` takes the same arguments, and all of the above applies to it too. After a reconnect, the loop continues at the first message that it has not settled. For example, to read a stream from an offset:
+
+```csharp
+var options = new SubscribeOptions
+{
+    Arguments = new Dictionary<string, object?> { ["x-stream-offset"] = 5000L },
+};
+await foreach (Message msg in events.ConsumeAsync(options, cancellationToken))
+{
+    Console.WriteLine($"{msg.Properties.Headers!["x-stream-offset"]}: {msg.BodyString}");
+    await msg.AckAsync();
+}
+```
 
 ## Dependency injection and hosting
 
@@ -384,7 +408,7 @@ A `Message` from the low-level API has no client. In such an app, its `Parse<T>`
 await using AmqpConnection conn = await AmqpConnection.ConnectAsync("amqp://localhost");
 AmqpChannel ch = await conn.OpenChannelAsync();
 
-QueueDeclareResult q = await ch.QueueDeclareAsync("", durable: false, exclusive: true);
+QueueDeclareResult q = await ch.QueueDeclareAsync();
 await ch.BasicPublishConfirmAsync("hello"u8.ToArray(), exchange: "", routingKey: q.QueueName);
 
 Message? msg = await ch.BasicGetAsync(q.QueueName, noAck: true);
@@ -394,6 +418,10 @@ AmqpConsumer consumer = await ch.BasicConsumeAsync(q.QueueName);
 await foreach (Message m in consumer.ReadAllAsync())
     await m.AckAsync();
 ```
+
+Where you do not give `durable`, `exclusive` or `autoDelete`, `QueueDeclareAsync` follows the name, like `QueueOptions` of the high-level client. A queue with a name is durable, not exclusive and not auto-delete. A queue that the broker names (an empty name) is not durable, exclusive and auto-delete, so it goes away with its connection. A value that you give always wins.
+
+`CloseAsync` waits for the broker's close-ok: a connection at most 5 seconds, a channel at most 30 seconds. Its `CancellationToken` ends the wait earlier, and the connection or the channel is closed anyway. A connection then closes its socket at once and `CloseAsync` returns. A channel throws `OperationCanceledException`, as it throws `TimeoutException` after the 30 seconds, and its ID is not used again on that connection. If the cancel comes while the close waits for room in a full write buffer, the client sends channel.close when the buffer has room, and the ID is free again after the broker's close-ok.
 
 After a cancel, `AmqpConsumer.Completion` completes after your code reads all the buffered messages, not when the broker stops the consumer. When the channel or the connection closes, also after a cancel, the consumer drops the buffered messages that need an ack, because the broker delivers them again, and `Completion` ends immediately: it fails with the close, or ends as the cancel did if the consumer was already cancelled. A no-ack consumer keeps its buffered messages.
 
@@ -405,10 +433,14 @@ All public members are thread safe. On 1 channel, synchronous methods (declare, 
 
 ### Mandatory publishes
 
-With `mandatory: true`, the broker returns a message that it cannot route to a queue (basic.return), and then confirms it. The channel raises `MessageReturned` for each returned message. `BasicPublishConfirmAsync` and `WaitForConfirmsAsync` return only after the `MessageReturned` handlers of the returns that came before the confirm have run.
+With `mandatory: true`, the broker returns a message that it cannot route to a queue (basic.return), and then confirms it. The channel raises `MessageReturned` for each returned message. `BasicPublishConfirmAsync` and `WaitForConfirmsAsync` return only after the tasks of the `MessageReturned` handlers of the returns that came before the confirm have completed.
 
 ```csharp
-ch.MessageReturned += r => Console.WriteLine($"Returned: {r.ReplyCode} {r.ReplyText} {r.RoutingKey}");
+ch.MessageReturned += (r, cancellationToken) =>
+{
+    Console.WriteLine($"Returned: {r.ReplyCode} {r.ReplyText} {r.RoutingKey}");
+    return Task.CompletedTask;
+};
 try
 {
     await ch.BasicPublishConfirmAsync(body, exchange: "", routingKey: "orders", mandatory: true);
@@ -423,13 +455,28 @@ A basic.return does not say which publish it belongs to. It has the exchange and
 
 ### Events
 
-1 event loop for each connection runs the handlers of `AmqpConnection.Blocked` and `Unblocked`, and of `AmqpChannel.MessageReturned` and `Closed`. It runs them one at a time, in the order the broker sent the frames, on the thread pool. Thus `Unblocked` runs after the `Blocked` handler has returned, and `Closed` runs after the events that came before the close. The loop ends after the connection is closed and the queued events have run.
+1 event loop for each connection runs the handlers of `AmqpConnection.Blocked` and `Unblocked`, and of `AmqpChannel.MessageReturned` and `Closed`. A handler gets a `CancellationToken` as its last argument and returns a `Task`. A handler that has nothing to await returns `Task.CompletedTask`. The loop runs the handlers one at a time, in the order the broker sent the frames, on the thread pool. It awaits the task of each handler before it runs the next one, and runs the handlers of one event in the order they subscribed. Thus `Unblocked` runs after the task of the `Blocked` handler has completed, and `Closed` runs after the events that came before the close. The loop ends after the connection is closed and the queued events have run.
 
-A handler that blocks holds up the later events of the connection, and the confirms on every channel that has a return queued behind it. A `MessageReturned` handler that waits for a confirm on its own channel waits forever. A close of the channel or the connection does not release it, because the close of the confirms also waits behind the handler. Do not wait in a handler for a confirm or another event of the same connection. If a handler throws an exception, the client writes it to `System.Diagnostics.Trace` and runs the next events. The exception is visible only with a `TraceListener` configured, so catch exceptions in your event handlers.
+```csharp
+ch.Closed += (channel, reason, cancellationToken) =>
+{
+    Console.WriteLine($"Channel {channel.Id} closed: {reason.Message}");
+    return Task.CompletedTask;
+};
+// BasicPublishAsync does not wait for a confirm: a handler must not await a confirm of a channel of the same connection
+ch.MessageReturned += async (returned, cancellationToken) =>
+    await ch.BasicPublishAsync(returned.Body, "", "unroutable", cancellationToken: cancellationToken);
+```
+
+The token is cancelled when the connection has closed. Pass it on to what the handler awaits, so that a close of the connection releases the handler. The close does not wait for the handlers: the token releases them on the thread pool, and `CloseAsync` can return and `Completion` can complete while a handler still runs. A handler that runs after the connection has closed gets a token that is already cancelled. Expect that in a `Closed` handler when the connection closes. The token can be used after `DisposeAsync` too.
+
+A handler whose task does not complete holds up the later events of the connection, and the confirms on every channel that has a return queued behind it. So a handler must not await a confirm of a channel of the same connection, or another event of it. A confirm of the handler's own channel waits for the handler, so the handler waits forever. A confirm of another channel does the same when that channel has a return queued behind the handler, for example the return of a mandatory publish that the handler itself made there. A close of the channel does not release the handler, because the close of the confirms also waits behind it. A close of the connection releases it only if the handler passed its token on.
+
+If a handler throws an exception, or its task fails, the client runs the next handlers and events. It logs the exception to `ConnectionOptions.Logger`. `AmqpClient` sets that logger to `ClientOptions.Logger` when it is not set. Without a logger, the client writes the exception to `System.Diagnostics.Trace`, where it is visible only with a `TraceListener` configured. A handler that is cancelled through its token is not reported.
 
 ## Connection URI
 
-`amqp://user:password@host:port/vhost?option=value`. Use `amqps://` for TLS.
+`amqp://user:password@host:port/vhost?option=value`. Use `amqps://` for TLS. Without a port, the client uses 5672, or 5671 with TLS.
 
 | Parameter | Default | Description |
 |---|---|---|
@@ -448,6 +495,18 @@ To set client certificates and other options, use `ConnectionOptions`:
 
 ```csharp
 var options = ConnectionOptions.Parse("amqps://broker.example.com") with { ClientCertificates = certs };
+```
+
+In `ConnectionOptions`, the times are `TimeSpan` values in whole seconds. `Heartbeat` is null for the value from the broker and `TimeSpan.Zero` for no heartbeats. `Keepalive` is a `TcpKeepalive(idle, interval, count)`, or null to turn it off. `Port` follows `Tls` until you set it: `new ConnectionOptions { Host = "broker.example.com", Tls = true }` connects to port 5671, and a port that you set stays when `Tls` changes.
+
+```csharp
+var options = new ConnectionOptions
+{
+    Host = "broker.example.com",
+    Tls = true,
+    Heartbeat = TimeSpan.FromSeconds(30),
+    Keepalive = new TcpKeepalive(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(5), 3),
+};
 ```
 
 ## Performance

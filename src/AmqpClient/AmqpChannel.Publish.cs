@@ -56,8 +56,9 @@ public sealed partial class AmqpChannel
     /// Then the cancel stops only the wait, and the broker still gets the message.
     /// </para>
     /// <para>
-    /// The call returns after the <see cref="MessageReturned"/> handlers of every return that the
-    /// broker sent on this channel before the confirm have run. A basic.return does not say which
+    /// The call returns after the tasks of the <see cref="MessageReturned"/> handlers of every
+    /// return that the broker sent on this channel before the confirm have completed, so do not
+    /// await it in an event handler of the same connection. A basic.return does not say which
     /// publish it belongs to. The client knows it when exactly 1 unconfirmed mandatory publish on
     /// the channel has the exchange and routing key of the return, and then this call throws
     /// <see cref="PublishReturnedException"/>. If several had them when the return arrived, the
@@ -322,28 +323,29 @@ public sealed partial class AmqpChannel
         var closing = new ChannelClosedException($"Channel {Id}: {reason}");
         if (!OnClosed(closing))
             return;
-        _ = AbortAsync(closing);
+        _ = AbortAsync(closing, "", 200);
     }
 
-    private async Task AbortAsync(ChannelClosedException closing)
+    private async Task AbortAsync(ChannelClosedException closing, string reason, ushort code)
     {
+        int size = 2 + WireWriter.ShortStringSize(reason, nameof(reason)) + 4;
         try
         {
             await Connection
                 .WriteAsync(
-                    (channel: this, closing),
+                    (channel: this, closing, reason, code, size),
                     static (output, s) =>
                     {
                         AmqpChannel ch = s.channel;
                         if (ch._closing is not null || Volatile.Read(ref ch._closedByBroker))
                             return;
                         var w = new WireWriter(
-                            FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, 2 + 1 + 4)
+                            FrameWriter.BeginMethod(output, ch.Id, Method.ChannelClose, s.size)
                         );
-                        w.WriteUInt16(200);
-                        w.WriteShortString("");
+                        w.WriteUInt16(s.code);
+                        w.WriteShortString(s.reason);
                         w.WriteUInt32(0);
-                        FrameWriter.Finish(output, 7);
+                        FrameWriter.Finish(output, s.size);
                         Volatile.Write(ref ch._closing, s.closing);
                     },
                     CancellationToken.None

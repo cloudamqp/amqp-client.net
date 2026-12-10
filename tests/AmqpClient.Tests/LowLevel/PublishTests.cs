@@ -193,7 +193,11 @@ public class PublishTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         var returned = Signal<ReturnedMessage>();
-        ch.MessageReturned += r => returned.TrySetResult(r);
+        ch.MessageReturned += (r, _) =>
+        {
+            returned.TrySetResult(r);
+            return Task.CompletedTask;
+        };
         string key = Broker.Name("nowhere");
 
         await PublishConfirmedAsync(
@@ -225,7 +229,11 @@ public class PublishTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         var returned = Signal<ReturnedMessage>();
-        ch.MessageReturned += r => returned.TrySetResult(r);
+        ch.MessageReturned += (r, _) =>
+        {
+            returned.TrySetResult(r);
+            return Task.CompletedTask;
+        };
         string key = Broker.Name("nowhere");
 
         var e = await Assert.ThrowsAsync<PublishReturnedException>(() =>
@@ -256,8 +264,11 @@ public class PublishTests : LowLevelTest
         AmqpChannel ch = await OpenChannelAsync();
         using var confirmed = new ManualResetEventSlim();
         TaskCompletionSource<bool> overtaken = Signal<bool>();
-        ch.MessageReturned += _ =>
+        ch.MessageReturned += (_, _) =>
+        {
             overtaken.TrySetResult(confirmed.Wait(TimeSpan.FromMilliseconds(200), Ct));
+            return Task.CompletedTask;
+        };
 
         await Assert.ThrowsAsync<PublishReturnedException>(() =>
             ch.BasicPublishConfirmAsync(
@@ -279,14 +290,48 @@ public class PublishTests : LowLevelTest
     }
 
     [Fact]
+    public async Task The_confirm_waits_for_the_task_of_an_async_MessageReturned_handler()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        var handling = Signal<bool>();
+        var release = Signal<bool>();
+        ch.MessageReturned += async (_, token) =>
+        {
+            handling.TrySetResult(true);
+            await release.Task.WaitAsync(token);
+        };
+
+        Task publish = ch.BasicPublishConfirmAsync(
+                "m"u8.ToArray(),
+                "",
+                Broker.Name("nowhere"),
+                mandatory: true,
+                cancellationToken: Ct
+            )
+            .AsTask();
+        await Within(handling.Task);
+        await Task.WhenAny(publish, Task.Delay(200, Ct));
+        Assert.False(
+            publish.IsCompleted,
+            "The confirm returned before the handler's task was done"
+        );
+        release.TrySetResult(true);
+
+        await Assert.ThrowsAsync<PublishReturnedException>(() => Within(publish));
+    }
+
+    [Fact]
     public async Task WaitForConfirmsAsync_does_not_return_before_the_MessageReturned_handler_is_done()
     {
         AmqpChannel ch = await OpenChannelAsync();
         await ch.ConfirmSelectAsync(Ct);
         using var confirmed = new ManualResetEventSlim();
         TaskCompletionSource<bool> overtaken = Signal<bool>();
-        ch.MessageReturned += _ =>
+        ch.MessageReturned += (_, _) =>
+        {
             overtaken.TrySetResult(confirmed.Wait(TimeSpan.FromMilliseconds(200), Ct));
+            return Task.CompletedTask;
+        };
 
         await ch.BasicPublishAsync(
             "m"u8.ToArray(),
@@ -312,10 +357,11 @@ public class PublishTests : LowLevelTest
         string shared = Broker.Name("nowhere");
         await ch.ConfirmSelectAsync(Ct);
         var handled = new ConcurrentDictionary<string, bool>();
-        ch.MessageReturned += r =>
+        ch.MessageReturned += (r, _) =>
         {
             Thread.Sleep(10);
             handled[r.BodyString] = true;
+            return Task.CompletedTask;
         };
 
         // Routable, unroutable with a routing key of its own, or unroutable with a routing key
@@ -379,7 +425,11 @@ public class PublishTests : LowLevelTest
     {
         AmqpChannel ch = await OpenChannelAsync();
         var returned = Signal<ReturnedMessage>();
-        ch.MessageReturned += r => returned.TrySetResult(r);
+        ch.MessageReturned += (r, _) =>
+        {
+            returned.TrySetResult(r);
+            return Task.CompletedTask;
+        };
         byte[] frames = RawPublisher.PublishFrames(
             ch.Id,
             "amq.direct",

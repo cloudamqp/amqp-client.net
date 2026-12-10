@@ -37,6 +37,6 @@ public class SmokeTests
         Assert.Equal("world", delivered.BodyString);
         await delivered.AckAsync(ct);
         await consumer.CancelAsync(ct);
-        await ch.CloseAsync();
+        await ch.CloseAsync(cancellationToken: ct);
     }
 }
