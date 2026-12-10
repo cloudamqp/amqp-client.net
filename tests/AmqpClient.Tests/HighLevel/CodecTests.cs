@@ -740,7 +740,7 @@ public class CodecTests
                     "{not json"u8.ToArray(),
                     "",
                     queue.Name,
-                    new Properties { ContentType = "application/json" },
+                    new MessageProperties { ContentType = "application/json" },
                     cancellationToken: Wait.Ct
                 );
                 break;
@@ -749,7 +749,11 @@ public class CodecTests
                     "not gzip"u8.ToArray(),
                     "",
                     queue.Name,
-                    new Properties { ContentType = "application/json", ContentEncoding = "gzip" },
+                    new MessageProperties
+                    {
+                        ContentType = "application/json",
+                        ContentEncoding = "gzip",
+                    },
                     cancellationToken: Wait.Ct
                 );
                 break;

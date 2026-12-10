@@ -64,7 +64,7 @@ public sealed class AmqpQueue
     /// </summary>
     public Task PublishAsync<T>(
         T body,
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     ) => Client.PublishAsync(body, "", Name, properties, mandatory, cancellationToken);
@@ -75,7 +75,7 @@ public sealed class AmqpQueue
     /// </summary>
     public Task PublishAndForgetAsync<T>(
         T body,
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     ) => Client.PublishAndForgetAsync(body, "", Name, properties, mandatory, cancellationToken);

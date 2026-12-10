@@ -47,7 +47,7 @@ internal static class FrameWriter
     /// <summary>
     /// Writes a content header frame at the start of <paramref name="span"/>. The caller advances
     /// the output. <paramref name="propsSize"/> must come from
-    /// <see cref="Properties.EncodedSize"/>, or be 2 for null.
+    /// <see cref="MessageProperties.EncodedSize"/>, or be 2 for null.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// The properties no longer encode to <paramref name="propsSize"/> bytes.
@@ -56,7 +56,7 @@ internal static class FrameWriter
         Span<byte> span,
         ushort channel,
         long bodySize,
-        Properties? properties,
+        MessageProperties? properties,
         int propsSize
     )
     {

@@ -5,9 +5,9 @@ using Xunit;
 
 namespace CloudAMQP.Amqp.Tests.Unit;
 
-public class PropertiesTests
+public class MessagePropertiesTests
 {
-    internal static byte[] Encode(Properties properties)
+    internal static byte[] Encode(MessageProperties properties)
     {
         byte[] buffer = new byte[properties.EncodedSize()];
         var writer = new WireWriter(buffer);
@@ -16,16 +16,16 @@ public class PropertiesTests
         return buffer;
     }
 
-    internal static Properties Decode(byte[] bytes)
+    internal static MessageProperties Decode(byte[] bytes)
     {
         var reader = new WireReader(bytes);
-        var properties = Properties.Decode(ref reader, out Exception? headersError);
+        var properties = MessageProperties.Decode(ref reader, out Exception? headersError);
         Assert.Null(headersError);
         Assert.Equal(0, reader.Remaining);
         return properties;
     }
 
-    private static Properties All() =>
+    private static MessageProperties All() =>
         new()
         {
             ContentType = "application/json",
@@ -50,8 +50,8 @@ public class PropertiesTests
     [Fact]
     public void All_13_properties_round_trip()
     {
-        Properties expected = All();
-        Properties actual = Decode(Encode(expected));
+        MessageProperties expected = All();
+        MessageProperties actual = Decode(Encode(expected));
 
         Assert.Equal(expected.ContentType, actual.ContentType);
         Assert.Equal(expected.ContentEncoding, actual.ContentEncoding);
@@ -79,36 +79,39 @@ public class PropertiesTests
     }
 
     [Theory]
-    [InlineData(nameof(Properties.ContentType), 0x8000)]
-    [InlineData(nameof(Properties.ContentEncoding), 0x4000)]
-    [InlineData(nameof(Properties.Headers), 0x2000)]
-    [InlineData(nameof(Properties.DeliveryMode), 0x1000)]
-    [InlineData(nameof(Properties.Priority), 0x0800)]
-    [InlineData(nameof(Properties.CorrelationId), 0x0400)]
-    [InlineData(nameof(Properties.ReplyTo), 0x0200)]
-    [InlineData(nameof(Properties.Expiration), 0x0100)]
-    [InlineData(nameof(Properties.MessageId), 0x0080)]
-    [InlineData(nameof(Properties.Timestamp), 0x0040)]
-    [InlineData(nameof(Properties.Type), 0x0020)]
-    [InlineData(nameof(Properties.UserId), 0x0010)]
-    [InlineData(nameof(Properties.AppId), 0x0008)]
+    [InlineData(nameof(MessageProperties.ContentType), 0x8000)]
+    [InlineData(nameof(MessageProperties.ContentEncoding), 0x4000)]
+    [InlineData(nameof(MessageProperties.Headers), 0x2000)]
+    [InlineData(nameof(MessageProperties.DeliveryMode), 0x1000)]
+    [InlineData(nameof(MessageProperties.Priority), 0x0800)]
+    [InlineData(nameof(MessageProperties.CorrelationId), 0x0400)]
+    [InlineData(nameof(MessageProperties.ReplyTo), 0x0200)]
+    [InlineData(nameof(MessageProperties.Expiration), 0x0100)]
+    [InlineData(nameof(MessageProperties.MessageId), 0x0080)]
+    [InlineData(nameof(MessageProperties.Timestamp), 0x0040)]
+    [InlineData(nameof(MessageProperties.Type), 0x0020)]
+    [InlineData(nameof(MessageProperties.UserId), 0x0010)]
+    [InlineData(nameof(MessageProperties.AppId), 0x0008)]
     public void Each_property_sets_its_own_flag_bit(string name, int flag)
     {
-        Properties p = name switch
+        MessageProperties p = name switch
         {
-            nameof(Properties.ContentType) => new() { ContentType = "x" },
-            nameof(Properties.ContentEncoding) => new() { ContentEncoding = "x" },
-            nameof(Properties.Headers) => new() { Headers = new Dictionary<string, object?>() },
-            nameof(Properties.DeliveryMode) => new() { DeliveryMode = 1 },
-            nameof(Properties.Priority) => new() { Priority = 0 },
-            nameof(Properties.CorrelationId) => new() { CorrelationId = "x" },
-            nameof(Properties.ReplyTo) => new() { ReplyTo = "x" },
-            nameof(Properties.Expiration) => new() { Expiration = "x" },
-            nameof(Properties.MessageId) => new() { MessageId = "x" },
-            nameof(Properties.Timestamp) => new() { Timestamp = DateTimeOffset.UnixEpoch },
-            nameof(Properties.Type) => new() { Type = "x" },
-            nameof(Properties.UserId) => new() { UserId = "x" },
-            nameof(Properties.AppId) => new() { AppId = "x" },
+            nameof(MessageProperties.ContentType) => new() { ContentType = "x" },
+            nameof(MessageProperties.ContentEncoding) => new() { ContentEncoding = "x" },
+            nameof(MessageProperties.Headers) => new()
+            {
+                Headers = new Dictionary<string, object?>(),
+            },
+            nameof(MessageProperties.DeliveryMode) => new() { DeliveryMode = 1 },
+            nameof(MessageProperties.Priority) => new() { Priority = 0 },
+            nameof(MessageProperties.CorrelationId) => new() { CorrelationId = "x" },
+            nameof(MessageProperties.ReplyTo) => new() { ReplyTo = "x" },
+            nameof(MessageProperties.Expiration) => new() { Expiration = "x" },
+            nameof(MessageProperties.MessageId) => new() { MessageId = "x" },
+            nameof(MessageProperties.Timestamp) => new() { Timestamp = DateTimeOffset.UnixEpoch },
+            nameof(MessageProperties.Type) => new() { Type = "x" },
+            nameof(MessageProperties.UserId) => new() { UserId = "x" },
+            nameof(MessageProperties.AppId) => new() { AppId = "x" },
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
         };
         byte[] bytes = Encode(p);
@@ -119,16 +122,16 @@ public class PropertiesTests
     [Fact]
     public void Empty_properties_encode_to_two_zero_bytes()
     {
-        Assert.Equal("0000", Convert.ToHexString(Encode(new Properties())));
-        Assert.Equal(new Properties(), Decode([0, 0]));
+        Assert.Equal("0000", Convert.ToHexString(Encode(new MessageProperties())));
+        Assert.Equal(new MessageProperties(), Decode([0, 0]));
     }
 
     [Fact]
     public void Empty_strings_are_present_but_zero_length()
     {
-        byte[] bytes = Encode(new Properties { ContentType = "", AppId = "" });
+        byte[] bytes = Encode(new MessageProperties { ContentType = "", AppId = "" });
         Assert.Equal("80080000", Convert.ToHexString(bytes));
-        Properties decoded = Decode(bytes);
+        MessageProperties decoded = Decode(bytes);
         Assert.Equal("", decoded.ContentType);
         Assert.Equal("", decoded.AppId);
         Assert.Null(decoded.Type);
@@ -137,7 +140,7 @@ public class PropertiesTests
     [Fact]
     public void Encodes_values_in_flag_order()
     {
-        var p = new Properties
+        var p = new MessageProperties
         {
             ContentType = "t",
             DeliveryMode = 2,
@@ -149,7 +152,7 @@ public class PropertiesTests
     [Fact]
     public void Timestamp_is_truncated_to_seconds()
     {
-        var p = new Properties
+        var p = new MessageProperties
         {
             Timestamp = new DateTimeOffset(2024, 1, 1, 0, 0, 0, 999, TimeSpan.Zero),
         };
@@ -186,12 +189,15 @@ public class PropertiesTests
             byte[] bytes = [0xB0, 0x80, 1, (byte)'t', .. table, 2, 1, (byte)'m'];
             var reader = new WireReader(bytes);
 
-            Properties decoded = Properties.Decode(ref reader, out Exception? headersError);
+            MessageProperties decoded = MessageProperties.Decode(
+                ref reader,
+                out Exception? headersError
+            );
 
             Assert.IsType<FormatException>(headersError);
             Assert.Equal(0, reader.Remaining);
             Assert.Equal(
-                new Properties
+                new MessageProperties
                 {
                     ContentType = "t",
                     DeliveryMode = 2,
@@ -208,7 +214,7 @@ public class PropertiesTests
         Assert.ThrowsAny<ArgumentException>(() =>
         {
             var reader = new WireReader([0x20, 0x00, 0, 0, 0, 100, 1, (byte)'k']);
-            Properties.Decode(ref reader, out _);
+            MessageProperties.Decode(ref reader, out _);
         });
     }
 
@@ -220,20 +226,20 @@ public class PropertiesTests
     }
 
     [Theory]
-    [InlineData(nameof(Properties.ContentType))]
-    [InlineData(nameof(Properties.CorrelationId))]
-    [InlineData(nameof(Properties.ReplyTo))]
-    [InlineData(nameof(Properties.MessageId))]
-    [InlineData(nameof(Properties.AppId))]
+    [InlineData(nameof(MessageProperties.ContentType))]
+    [InlineData(nameof(MessageProperties.CorrelationId))]
+    [InlineData(nameof(MessageProperties.ReplyTo))]
+    [InlineData(nameof(MessageProperties.MessageId))]
+    [InlineData(nameof(MessageProperties.AppId))]
     public void Short_string_over_255_bytes_throws_argument_exception(string name)
     {
         string tooLong = new('é', 128);
-        Properties p = name switch
+        MessageProperties p = name switch
         {
-            nameof(Properties.ContentType) => new() { ContentType = tooLong },
-            nameof(Properties.CorrelationId) => new() { CorrelationId = tooLong },
-            nameof(Properties.ReplyTo) => new() { ReplyTo = tooLong },
-            nameof(Properties.MessageId) => new() { MessageId = tooLong },
+            nameof(MessageProperties.ContentType) => new() { ContentType = tooLong },
+            nameof(MessageProperties.CorrelationId) => new() { CorrelationId = tooLong },
+            nameof(MessageProperties.ReplyTo) => new() { ReplyTo = tooLong },
+            nameof(MessageProperties.MessageId) => new() { MessageId = tooLong },
             _ => new() { AppId = tooLong },
         };
         var error = Assert.Throws<ArgumentException>(() => p.EncodedSize());
@@ -243,25 +249,25 @@ public class PropertiesTests
     [Fact]
     public void Short_string_of_exactly_255_bytes_is_allowed()
     {
-        var p = new Properties { MessageId = new string('a', 255) };
+        var p = new MessageProperties { MessageId = new string('a', 255) };
         Assert.Equal(p.MessageId, Decode(Encode(p)).MessageId);
     }
 
     [Fact]
     public void Persistent_maps_to_delivery_mode()
     {
-        Assert.False(new Properties().Persistent);
-        Assert.Equal((byte)2, new Properties { Persistent = true }.DeliveryMode);
-        Assert.Equal((byte)1, new Properties { Persistent = false }.DeliveryMode);
-        Assert.True(new Properties { DeliveryMode = 2 }.Persistent);
-        Assert.False(new Properties { DeliveryMode = 1 }.Persistent);
-        Assert.True(Decode(Encode(new Properties { Persistent = true })).Persistent);
+        Assert.False(new MessageProperties().Persistent);
+        Assert.Equal((byte)2, new MessageProperties { Persistent = true }.DeliveryMode);
+        Assert.Equal((byte)1, new MessageProperties { Persistent = false }.DeliveryMode);
+        Assert.True(new MessageProperties { DeliveryMode = 2 }.Persistent);
+        Assert.False(new MessageProperties { DeliveryMode = 1 }.Persistent);
+        Assert.True(Decode(Encode(new MessageProperties { Persistent = true })).Persistent);
     }
 
     [Fact]
     public void Headers_with_unsupported_value_throw_before_writing()
     {
-        var p = new Properties
+        var p = new MessageProperties
         {
             Headers = new Dictionary<string, object?> { ["bad"] = new object() },
         };

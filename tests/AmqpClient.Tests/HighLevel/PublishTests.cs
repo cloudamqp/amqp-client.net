@@ -19,7 +19,7 @@ public class PublishTests
         await queue.PublishAsync("default", cancellationToken: Wait.Ct);
         await queue.PublishAsync(
             "transient",
-            new Properties { DeliveryMode = 1 },
+            new MessageProperties { DeliveryMode = 1 },
             cancellationToken: Wait.Ct
         );
         await queue.PublishAndForgetAsync("forget", cancellationToken: Wait.Ct);
@@ -47,7 +47,7 @@ public class PublishTests
         );
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
         var headers = new Dictionary<string, object?> { ["app"] = "test" };
-        var props = new Properties { MessageId = "m1", Headers = headers };
+        var props = new MessageProperties { MessageId = "m1", Headers = headers };
 
         await queue.PublishAsync(new Order(1, "Ada"), props, cancellationToken: Wait.Ct);
 
@@ -72,7 +72,7 @@ public class PublishTests
         await queue.PublishAsync(new Order(42, "Grace"), cancellationToken: Wait.Ct);
         await queue.PublishAsync(
             "<x/>",
-            new Properties { ContentType = "application/xml" },
+            new MessageProperties { ContentType = "application/xml" },
             cancellationToken: Wait.Ct
         );
 
@@ -101,7 +101,7 @@ public class PublishTests
         await Assert.ThrowsAsync<NotSupportedException>(() =>
             queue.PublishAsync(
                 new Order(1, "x"),
-                new Properties { ContentType = "application/x-unknown" },
+                new MessageProperties { ContentType = "application/x-unknown" },
                 cancellationToken: Wait.Ct
             )
         );
@@ -270,7 +270,7 @@ public class PublishTests
 
         await queue.PublishAsync(
             "mandatory",
-            new Properties { Headers = headers },
+            new MessageProperties { Headers = headers },
             mandatory: true,
             cancellationToken: Wait.Ct
         );
@@ -541,7 +541,7 @@ public class PublishTests
         var queue = await client.TempQueueAsync();
         await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
         Task? failing = null;
-        var props = new Properties
+        var props = new MessageProperties
         {
             Headers = new HookedHeaders(() => failing ??= PublishToMissingExchange(client)),
         };
@@ -573,7 +573,7 @@ public class PublishTests
         var queue = await client.TempQueueAsync();
         await queue.PublishAsync("opens the channel", cancellationToken: Wait.Ct);
         var failing = new List<Task>();
-        var props = new Properties
+        var props = new MessageProperties
         {
             Headers = new HookedHeaders(() => failing.Add(PublishToMissingExchange(client))),
         };

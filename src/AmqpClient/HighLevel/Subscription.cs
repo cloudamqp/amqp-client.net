@@ -66,7 +66,7 @@ public sealed class Subscription : IAsyncDisposable
 
     /// <summary>Consumer tag of the current consumer, or null while disconnected.</summary>
     public string? ConsumerTag =>
-        _current.Task.IsCompletedSuccessfully ? _current.Task.Result.Tag : null;
+        _current.Task.IsCompletedSuccessfully ? _current.Task.Result.ConsumerTag : null;
 
     /// <summary>
     /// True after <see cref="CancelAsync"/> or <see cref="AmqpClient.StopAsync"/>, when the broker

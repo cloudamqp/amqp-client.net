@@ -10,7 +10,7 @@ public class Micro
 {
     private readonly ArrayBufferWriter<byte> _output = new(1 << 20);
     private readonly byte[] _body = new byte[256];
-    private readonly Properties _properties = new()
+    private readonly MessageProperties _properties = new()
     {
         ContentType = "application/json",
         DeliveryMode = 2,
@@ -48,16 +48,16 @@ public class Micro
     }
 
     [Benchmark]
-    public Properties DecodeProperties()
+    public MessageProperties DecodeProperties()
     {
         var reader = new WireReader(_encodedProperties);
-        return Properties.Decode(ref reader, out _);
+        return MessageProperties.Decode(ref reader, out _);
     }
 
     [Benchmark]
     public int EncodePropertiesWithoutHeaders()
     {
-        var props = new Properties { ContentType = "text/plain", DeliveryMode = 2 };
+        var props = new MessageProperties { ContentType = "text/plain", DeliveryMode = 2 };
         Span<byte> buffer = stackalloc byte[64];
         var writer = new WireWriter(buffer);
         props.Encode(ref writer);

@@ -52,7 +52,7 @@ public sealed class AmqpConsumer : IAsyncDisposable
     public string Queue { get; }
 
     /// <summary>Consumer tag, assigned by the client or the broker.</summary>
-    public string Tag { get; internal set; } = "";
+    public string ConsumerTag { get; internal set; } = "";
 
     /// <summary>True if messages are acknowledged on delivery.</summary>
     public bool NoAck { get; }
@@ -85,7 +85,7 @@ public sealed class AmqpConsumer : IAsyncDisposable
     /// Cancels the consumer with basic.cancel. Buffered messages can still be read and acked.
     /// </summary>
     public Task CancelAsync(CancellationToken cancellationToken = default) =>
-        Channel.BasicCancelAsync(Tag, cancellationToken);
+        Channel.BasicCancelAsync(ConsumerTag, cancellationToken);
 
     /// <summary>Cancels the consumer if the channel is still open.</summary>
     public async ValueTask DisposeAsync()

@@ -173,18 +173,50 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// Connects to the broker at <paramref name="uri"/>, for example
     /// <c>amqp://guest:guest@localhost/</c>.
     /// </summary>
-    /// <exception cref="TlsAuthenticationException">
-    /// The TLS handshake failed, for example because the broker's certificate is not valid.
-    /// </exception>
+    /// <inheritdoc cref="ConnectAsync(ConnectionOptions, CancellationToken)" path="/remarks"/>
+    /// <inheritdoc cref="ConnectAsync(ConnectionOptions, CancellationToken)" path="/exception"/>
     public static Task<AmqpConnection> ConnectAsync(
         string uri,
         CancellationToken cancellationToken = default
     ) => ConnectAsync(ConnectionOptions.Parse(uri), cancellationToken);
 
     /// <summary>Connects to the broker with <paramref name="options"/>.</summary>
-    /// <exception cref="TlsAuthenticationException">
-    /// The TLS handshake failed, for example because the broker's certificate is not valid.
+    /// <remarks>
+    /// A failed connect throws the exception of its cause. <c>catch (AmqpException)</c> covers
+    /// <see cref="ConnectionClosedException"/>, <see cref="TlsAuthenticationException"/> and
+    /// <see cref="AmqpProtocolException"/>. It does not cover <see cref="SocketException"/>,
+    /// <see cref="TimeoutException"/> and <see cref="OperationCanceledException"/>.
+    /// </remarks>
+    /// <exception cref="SocketException">
+    /// The host name does not resolve, or the host refuses the TCP connection.
     /// </exception>
+    /// <exception cref="TimeoutException">
+    /// The TCP connect, the TLS handshake and the AMQP handshake together took longer than
+    /// <see cref="ConnectionOptions.ConnectTimeout"/>, for example when a firewall drops the
+    /// packets.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">
+    /// The broker closed the connection during the handshake.
+    /// <see cref="ConnectionClosedException.ReplyCode"/> is 403 (ACCESS_REFUSED) when the broker
+    /// refuses the user or the password, and 530 (NOT_ALLOWED) when the vhost does not exist or the
+    /// user has no access to it. It is 0 when the connection closed without a reason from the
+    /// broker, for example when a TLS port gets a connection without TLS.
+    /// </exception>
+    /// <exception cref="TlsAuthenticationException">
+    /// The TLS handshake failed, for example because the broker's certificate is not valid. It
+    /// derives from <see cref="ConnectionClosedException"/>.
+    /// </exception>
+    /// <exception cref="AmqpProtocolException">
+    /// The peer does not answer like an AMQP 0-9-1 broker, for example with another protocol
+    /// version or with a frame_max below 4096.
+    /// </exception>
+    /// <exception cref="AmqpException">
+    /// The broker does not offer the PLAIN authentication mechanism.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was cancelled.
+    /// </exception>
+    /// <exception cref="ArgumentException">The URI or an option is not valid.</exception>
     public static async Task<AmqpConnection> ConnectAsync(
         ConnectionOptions options,
         CancellationToken cancellationToken = default

@@ -172,7 +172,7 @@ public class SubscribeTests
 
         await queue.PublishAsync(
             "{not json"u8.ToArray(),
-            new Properties { ContentType = "application/json" },
+            new MessageProperties { ContentType = "application/json" },
             cancellationToken: Wait.Ct
         );
 
