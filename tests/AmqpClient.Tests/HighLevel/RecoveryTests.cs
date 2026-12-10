@@ -54,6 +54,51 @@ public class RecoveryTests
     };
 
     [Fact]
+    public async Task A_connection_cut_while_a_handler_runs_is_not_a_handler_failure()
+    {
+        await using var proxy = new TcpProxy();
+        var logger = new TextLogger();
+        var (client, connects) = await ProxiedClientAsync(
+            proxy,
+            new ClientOptions { Logger = logger }
+        );
+        await using var _ = client;
+        var queue = await client.TempQueueAsync();
+        var started = Wait.Signal();
+        var release = Wait.Signal();
+        int errors = 0;
+        await queue.SubscribeAsync(
+            async _ =>
+            {
+                started.TrySetResult();
+                await release.Task;
+            },
+            new SubscribeOptions
+            {
+                OnError = (_, _) =>
+                {
+                    Interlocked.Increment(ref errors);
+                    return Task.CompletedTask;
+                },
+            },
+            Wait.Ct
+        );
+        await queue.PublishAsync("x", cancellationToken: Wait.Ct);
+        await Wait.For(started.Task);
+
+        await CutAsync(proxy, client);
+        release.SetResult();
+        await Wait.UntilAsync(
+            () => logger.Entries.Any(e => e.Event == "SettleFailed"),
+            "the failed ack"
+        );
+        await Wait.UntilAsync(() => connects() == 2, "a reconnect");
+
+        Assert.Equal(0, Volatile.Read(ref errors));
+        Assert.DoesNotContain(logger.Entries, e => e.Event == "HandlerFailed");
+    }
+
+    [Fact]
     public async Task The_client_reconnects_after_the_connection_is_cut()
     {
         await using var proxy = new TcpProxy();
