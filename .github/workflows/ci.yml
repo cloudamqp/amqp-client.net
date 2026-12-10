@@ -62,7 +62,9 @@ jobs:
       - name: Run without reflection-based JSON, as in trimmed and Native AOT apps
         run: dotnet run -c Release --no-build --project tests/AmqpClient.AotCheck
       - name: Pack and validate the packages
-        run: dotnet pack -c Release --no-build -o "$RUNNER_TEMP/packages"
+        run: >-
+          dotnet pack -c Release -p:ContinuousIntegrationBuild=true
+          -o "$RUNNER_TEMP/packages"
 
   rabbitmq:
     name: RabbitMQ
