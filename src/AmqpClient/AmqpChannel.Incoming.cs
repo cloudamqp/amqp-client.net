@@ -6,9 +6,7 @@ using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
-/// <summary>
-/// Frame handling. Everything here runs on the connection's read loop and must not block.
-/// </summary>
+// Frame handling. Everything here runs on the connection's read loop and must not block.
 public sealed partial class AmqpChannel
 {
     private enum ContentKind : byte

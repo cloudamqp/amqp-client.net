@@ -20,14 +20,37 @@ public sealed partial class AmqpChannel
         ConfirmWaiter? Waiter
     );
 
-    /// <summary>
-    /// Publishes a message. Returns when the frames are buffered for sending; the body can be
-    /// reused right away. On a confirm channel, use <see cref="BasicPublishConfirmAsync"/> or
-    /// <see cref="WaitForConfirmsAsync"/> to know the broker has it.
-    /// </summary>
+    /// <summary>Publishes a message with <c>basic.publish</c>.</summary>
     /// <remarks>
+    /// <para>
+    /// The call returns when the frames are buffered for sending. The body can be used again right
+    /// away. On a confirm channel, use <see cref="BasicPublishConfirmAsync"/> or
+    /// <see cref="WaitForConfirmsAsync"/> to know that the broker has the message.
+    /// </para>
+    /// <para>
     /// A cancel can come after the frames are buffered. Then the broker still gets the message.
+    /// </para>
     /// </remarks>
+    /// <param name="body">Message body.</param>
+    /// <param name="exchange">Exchange name. An empty name is the default exchange.</param>
+    /// <param name="routingKey">Routing key.</param>
+    /// <param name="properties">Message properties, or null.</param>
+    /// <param name="mandatory">
+    /// True if the broker returns the message with <c>basic.return</c> when it cannot route the
+    /// message to a queue.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait for room in the write buffer.</param>
+    /// <returns>A task that completes when the frames are buffered for sending.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="routingKey"/> is null or longer than 255
+    /// UTF-8 bytes, the headers are nested more than 32 levels deep, or the properties do not fit
+    /// in 1 frame.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A header value has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public ValueTask BasicPublishAsync(
         ReadOnlyMemory<byte> body,
         string exchange,
@@ -48,9 +71,11 @@ public sealed partial class AmqpChannel
 
     /// <summary>
     /// Publishes a message and waits for the broker to confirm it. Turns on confirm mode if needed.
-    /// Concurrent calls on the same channel are fine and are confirmed independently.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Concurrent calls on the same channel are fine. The broker confirms each one on its own.
+    /// </para>
     /// <para>
     /// A cancel can come after the frames are buffered, or while the client waits for the confirm.
     /// Then the cancel stops only the wait, and the broker still gets the message.
@@ -58,19 +83,43 @@ public sealed partial class AmqpChannel
     /// <para>
     /// The call returns after the tasks of the <see cref="MessageReturned"/> handlers of every
     /// return that the broker sent on this channel before the confirm have completed, so do not
-    /// await it in an event handler of the same connection. A basic.return does not say which
-    /// publish it belongs to. The client knows it when exactly 1 unconfirmed mandatory publish on
-    /// the channel has the exchange and routing key of the return, and then this call throws
-    /// <see cref="PublishReturnedException"/>. If several had them when the return arrived, the
-    /// returned one completes normally, and only the <see cref="MessageReturned"/> handler tells
-    /// about the return.
+    /// await it in an event handler of the same connection. A <c>basic.return</c> does not say
+    /// which publish it belongs to. The client knows it when exactly 1 unconfirmed mandatory
+    /// publish on the channel has the exchange and routing key of the return, and then this call
+    /// throws <see cref="PublishReturnedException"/>. If several had them when the return arrived,
+    /// the returned one completes normally, and only the <see cref="MessageReturned"/> handler
+    /// tells about the return.
     /// </para>
     /// </remarks>
+    /// <param name="body">Message body.</param>
+    /// <param name="exchange">Exchange name. An empty name is the default exchange.</param>
+    /// <param name="routingKey">Routing key.</param>
+    /// <param name="properties">Message properties, or null.</param>
+    /// <param name="mandatory">
+    /// True if the broker returns the message with <c>basic.return</c> when it cannot route the
+    /// message to a queue.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for room in the write buffer and for the confirm.
+    /// </param>
+    /// <returns>A task that completes when the broker acks the message.</returns>
     /// <exception cref="PublishNackedException">The broker nacked the message.</exception>
     /// <exception cref="PublishReturnedException">
     /// The broker returned the mandatory message, for example because no queue is bound for its
     /// routing key.
     /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="routingKey"/> is null or longer than 255
+    /// UTF-8 bytes, the headers are nested more than 32 levels deep, or the properties do not fit
+    /// in 1 frame.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A header value has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or it closed before the broker confirmed the message.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask BasicPublishConfirmAsync(
         ReadOnlyMemory<byte> body,

@@ -211,7 +211,7 @@ public sealed partial class AmqpConnection
     }
 
     /// <summary>
-    /// Sends connection.close with <paramref name="code"/> after a protocol error, waits for
+    /// Sends <c>connection.close</c> with <paramref name="code"/> after a protocol error, waits for
     /// close-ok and closes the socket, within <see cref="CloseTimeout"/>. Discards every other
     /// frame, and after a framing error every byte. Sends nothing while the broker blocks the
     /// connection, as <see cref="CloseAsync"/>.

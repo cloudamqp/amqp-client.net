@@ -14,12 +14,15 @@ public sealed record MessageProperties
     public string? ContentEncoding { get; set; }
 
     /// <summary>
-    /// Application headers. Null on a received message if the client could not decode them, for
-    /// example because tables and arrays are nested more than 32 levels deep; see
-    /// <see cref="Message.PropertiesError"/>. A publish with headers that are nested deeper than
-    /// that throws <see cref="ArgumentException"/>.
+    /// Application headers. Null on a received message if the client could not decode them.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The client cannot decode headers whose tables and arrays are nested more than 32 levels
+    /// deep. <see cref="Message.PropertiesError"/> then has the reason. A publish with headers that
+    /// are nested deeper than that throws <see cref="ArgumentException"/>.
+    /// </para>
+    /// <para>
     /// On a received message, a long string is a <see cref="string"/>, a byte array a
     /// <c>byte[]</c>, a table a <c>Dictionary&lt;string, object?&gt;</c>, an array an
     /// <c>object?[]</c>, a timestamp a <see cref="DateTimeOffset"/>, and a number has the .NET type
@@ -27,6 +30,7 @@ public sealed record MessageProperties
     /// value of a type that has no AMQP field type, for example <see cref="ulong"/> or
     /// <see cref="Guid"/>, throws <see cref="NotSupportedException"/>. The README has the full
     /// table in "Header and argument values".
+    /// </para>
     /// </remarks>
     public IDictionary<string, object?>? Headers { get; set; }
 
@@ -48,11 +52,11 @@ public sealed record MessageProperties
     /// <summary>Application message ID.</summary>
     public string? MessageId { get; set; }
 
-    /// <summary>
-    /// Message timestamp, second precision on the wire. A received value outside the range of
-    /// <see cref="DateTimeOffset"/>, for example a timestamp in milliseconds, becomes the nearest
-    /// value in that range.
-    /// </summary>
+    /// <summary>Message timestamp, with second precision on the wire.</summary>
+    /// <remarks>
+    /// A received value outside the range of <see cref="DateTimeOffset"/>, for example a timestamp
+    /// in milliseconds, becomes the nearest value in that range.
+    /// </remarks>
     public DateTimeOffset? Timestamp { get; set; }
 
     /// <summary>Message type name.</summary>

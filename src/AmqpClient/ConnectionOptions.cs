@@ -6,10 +6,11 @@ using Microsoft.Extensions.Logging;
 
 namespace CloudAMQP.Amqp;
 
-/// <summary>
-/// Settings for an AMQP connection. Create from a URI with <see cref="Parse"/>, then change
-/// properties with a <c>with</c> expression.
-/// </summary>
+/// <summary>Settings for an AMQP connection.</summary>
+/// <remarks>
+/// Create the settings from a URI with <see cref="Parse"/>. Then change properties with a
+/// <c>with</c> expression.
+/// </remarks>
 public sealed record ConnectionOptions
 {
     private readonly int? _port;
@@ -18,9 +19,12 @@ public sealed record ConnectionOptions
     public string Host { get; init; } = "localhost";
 
     /// <summary>
-    /// Broker port. When not set, it is 5671 with <see cref="Tls"/> and 5672 without, also when
-    /// <see cref="Tls"/> changes later in a <c>with</c> expression. A port that is set stays.
+    /// Broker port. When not set, it is 5671 with <see cref="Tls"/> and 5672 without.
     /// </summary>
+    /// <remarks>
+    /// A port that is not set follows <see cref="Tls"/>, also when <see cref="Tls"/> changes later
+    /// in a <c>with</c> expression. A port that is set stays.
+    /// </remarks>
     public int Port
     {
         get => _port ?? (Tls ? 5671 : 5672);
@@ -40,9 +44,9 @@ public sealed record ConnectionOptions
     public string VirtualHost { get; init; } = "/";
 
     /// <summary>
-    /// Heartbeat interval. Null uses the broker's value, zero turns heartbeats off. Must be whole
-    /// seconds, at most 65535.
+    /// Heartbeat interval. Null uses the broker's value. Zero turns heartbeats off.
     /// </summary>
+    /// <remarks>Must be whole seconds, at most 65535.</remarks>
     public TimeSpan? Heartbeat { get; init; }
 
     /// <summary>Maximum frame size in bytes. The broker can lower it. Minimum 4096.</summary>
@@ -56,10 +60,11 @@ public sealed record ConnectionOptions
     /// </summary>
     public string? ConnectionName { get; init; }
 
-    /// <summary>
-    /// Verify the broker's TLS certificate and host name. When it is false with TLS on and no
-    /// <see cref="CertificateValidation"/>, <see cref="AmqpClient"/> logs a warning when it starts.
-    /// </summary>
+    /// <summary>Verify the broker's TLS certificate and host name.</summary>
+    /// <remarks>
+    /// When it is false with TLS on and no <see cref="CertificateValidation"/>,
+    /// <see cref="AmqpClient"/> logs a warning when it starts.
+    /// </remarks>
     public bool VerifyPeer { get; init; } = true;
 
     /// <summary>Client certificates for TLS authentication.</summary>
@@ -68,41 +73,41 @@ public sealed record ConnectionOptions
     /// <summary>Custom certificate validation. Overrides <see cref="VerifyPeer"/>.</summary>
     public RemoteCertificateValidationCallback? CertificateValidation { get; init; }
 
-    /// <summary>
-    /// Time limit for TCP connect, TLS and the AMQP handshake. Must be positive and at most about
-    /// 49.7 days.
-    /// </summary>
+    /// <summary>Time limit for TCP connect, TLS and the AMQP handshake together.</summary>
+    /// <remarks>Must be positive and at most about 49.7 days.</remarks>
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>
-    /// TCP keepalive. Null turns it off. The default is 60 seconds idle, 10 seconds between probes
-    /// and 3 probes.
-    /// </summary>
+    /// <summary>TCP keepalive settings. Null turns TCP keepalive off.</summary>
+    /// <remarks>The default is 60 seconds idle, 10 seconds between probes and 3 probes.</remarks>
     public TcpKeepalive? Keepalive { get; init; } =
         new(TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10), 3);
 
-    /// <summary>
-    /// Bytes of written but unsent frames before publishers wait. Limits memory when the broker or
-    /// the network is slower than the application. Must be positive.
-    /// </summary>
+    /// <summary>Bytes of written but unsent frames before publishers wait.</summary>
+    /// <remarks>
+    /// Limits memory when the broker or the network is slower than the application. Must be
+    /// positive.
+    /// </remarks>
     public int MaxPendingWriteBytes { get; init; } = 4 * 1024 * 1024;
 
-    /// <summary>
-    /// Largest body in bytes of a message from the broker. The default is 128 MiB, the default
-    /// limit of LavinMQ; RabbitMQ 4 allows 16 MiB by default. The client checks the size that the
-    /// header frame announces, before it allocates the body, and closes the connection with 501
-    /// FRAME_ERROR when it is larger. Must be 1 to <see cref="Array.MaxLength"/>.
-    /// </summary>
+    /// <summary>Largest body in bytes of a message from the broker.</summary>
+    /// <remarks>
+    /// The default is 128 MiB, the default limit of LavinMQ. RabbitMQ 4 allows 16 MiB by default.
+    /// The client checks the size that the header frame announces, before it allocates the body.
+    /// It closes the connection with 501 FRAME_ERROR when the size is larger. Must be 1 to
+    /// <see cref="Array.MaxLength"/>.
+    /// </remarks>
     public int MaxMessageSize { get; init; } = 128 * 1024 * 1024;
 
     /// <summary>
     /// Logger for exceptions from the handlers of <see cref="AmqpConnection.Blocked"/>,
     /// <see cref="AmqpConnection.Unblocked"/>, <see cref="AmqpChannel.MessageReturned"/> and
-    /// <see cref="AmqpChannel.Closed"/>. With null they are written to
-    /// <see cref="System.Diagnostics.Trace"/>. <see cref="AmqpClient"/> uses
-    /// <see cref="ClientOptions.Logger"/> when this is null. Not part of <see cref="ToString"/>,
-    /// and <see cref="Parse"/> does not set it.
+    /// <see cref="AmqpChannel.Closed"/>.
     /// </summary>
+    /// <remarks>
+    /// With null, the exceptions are written to <see cref="System.Diagnostics.Trace"/>.
+    /// <see cref="AmqpClient"/> uses <see cref="ClientOptions.Logger"/> when this is null. The
+    /// logger is not part of <see cref="ToString"/>, and <see cref="Parse"/> does not set it.
+    /// </remarks>
     public ILogger? Logger { get; init; }
 
     /// <summary>Parses an <c>amqp://</c> or <c>amqps://</c> URI.</summary>
@@ -110,8 +115,31 @@ public sealed record ConnectionOptions
     /// Query parameters: <c>heartbeat</c> (seconds), <c>frame_max</c>, <c>channel_max</c>,
     /// <c>connection_name</c> (or <c>name</c>), <c>verify_peer</c>, <c>connect_timeout</c>
     /// (seconds), <c>keepalive</c> (<c>idle:interval:count</c>, times in seconds) and
-    /// <c>max_message_size</c> (bytes).
+    /// <c>max_message_size</c> (bytes). The URI does not have the other settings. Set them with a
+    /// <c>with</c> expression on the result. The connect checks the ranges of the values. This
+    /// method does not.
     /// </remarks>
+    /// <param name="uri">
+    /// The URI, for example <c>amqps://user:password@broker.example.com/vhost</c>.
+    /// </param>
+    /// <returns>
+    /// The settings from the URI. Settings that the URI does not give have their defaults.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="uri"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="uri"/> is not a valid URI, its scheme is not <c>amqp</c> or <c>amqps</c>,
+    /// or a query parameter has a value that is not valid.
+    /// </exception>
+    /// <example>
+    /// Parse a URI, then set client certificates, which the URI does not have:
+    /// <code language="csharp">
+    /// var options = ConnectionOptions.Parse("amqps://broker.example.com?heartbeat=30") with
+    /// {
+    ///     ClientCertificates = certs,
+    /// };
+    /// await using AmqpConnection conn = await AmqpConnection.ConnectAsync(options);
+    /// </code>
+    /// </example>
     public static ConnectionOptions Parse(string uri)
     {
         ArgumentNullException.ThrowIfNull(uri);
@@ -286,14 +314,18 @@ public sealed record ConnectionOptions
             : uri;
     }
 
-    /// <summary>Hides the password.</summary>
+    /// <summary>Returns the settings as a URI without the password.</summary>
+    /// <returns>
+    /// The URI with scheme, user, host, port and virtual host, for example
+    /// <c>amqps://guest@localhost:5671/%2F</c>.
+    /// </returns>
     public override string ToString() =>
         $"{(Tls ? "amqps" : "amqp")}://{User}@{UriHost}:{Port}/{Uri.EscapeDataString(VirtualHost)}";
 
     private string UriHost => Host.Contains(':', StringComparison.Ordinal) ? $"[{Host}]" : Host;
 }
 
-/// <summary>TCP keepalive settings of a connection.</summary>
+/// <summary>Settings for TCP keepalive on a connection.</summary>
 /// <param name="Idle">
 /// Time without data before the first probe. Whole seconds, 1 to 32767.
 /// </param>

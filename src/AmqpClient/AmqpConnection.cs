@@ -16,11 +16,26 @@ using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
-/// <summary>
-/// A low-level AMQP 0-9-1 connection. Maps 1:1 to the protocol and does not reconnect. Use
-/// <see cref="AmqpClient"/> for automatic recovery and a higher-level API.
-/// </summary>
-/// <remarks>All members are thread safe.</remarks>
+/// <summary>A low-level AMQP 0-9-1 connection. It does not reconnect.</summary>
+/// <remarks>
+/// Each method maps to 1 AMQP method. Use <see cref="AmqpClient"/> for automatic recovery and a
+/// higher-level API. All members are thread safe.
+/// </remarks>
+/// <example>
+/// Connect, open a channel, declare a queue, publish a message and consume it:
+/// <code language="csharp">
+/// await using AmqpConnection conn = await AmqpConnection.ConnectAsync("amqp://localhost");
+/// AmqpChannel ch = await conn.OpenChannelAsync();
+///
+/// QueueDeclareResult q = await ch.QueueDeclareAsync();
+/// await ch.BasicPublishConfirmAsync("hello"u8.ToArray(), exchange: "", routingKey: q.QueueName);
+///
+/// await ch.BasicQosAsync(prefetchCount: 100);
+/// AmqpConsumer consumer = await ch.BasicConsumeAsync(q.QueueName);
+/// await foreach (Message m in consumer.ReadAllAsync())
+///     await m.AckAsync();
+/// </code>
+/// </example>
 public sealed partial class AmqpConnection : IAsyncDisposable
 {
     private readonly ConnectionOptions _options;
@@ -82,7 +97,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         );
     }
 
-    /// <summary>Server properties from connection.start, for example product and version.</summary>
+    /// <summary>
+    /// Server properties from <c>connection.start</c>, for example product and version.
+    /// </summary>
     public IReadOnlyDictionary<string, object?> ServerProperties { get; private set; } =
         new Dictionary<string, object?>();
 
@@ -107,16 +124,28 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     public bool IsBlocked => _blocked;
 
     /// <summary>
-    /// Completes at once unless the broker blocks the connection (<see cref="IsBlocked"/>). Then it
-    /// completes when the broker unblocks it or the connection closes. <see cref="AmqpClient"/>
-    /// waits here before each publish; <see cref="AmqpChannel.BasicPublishAsync"/> does not.
+    /// Waits while the broker blocks the connection (<see cref="IsBlocked"/>). Completes at once
+    /// when the connection is not blocked.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// <see cref="AmqpClient"/> waits here before each publish.
+    /// <see cref="AmqpChannel.BasicPublishAsync"/> does not wait.
+    /// </para>
+    /// <para>
     /// While blocked, RabbitMQ stops reading from the connection, so a publish stays in the write
     /// buffer, and then waits for the socket once more than
     /// <see cref="ConnectionOptions.MaxPendingWriteBytes"/> are not sent. Call this first to wait
     /// before the message is buffered, for example to cancel it.
+    /// </para>
     /// </remarks>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>
+    /// A task that completes when the connection is not blocked, or when the connection closes.
+    /// </returns>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was cancelled during the wait.
+    /// </exception>
     public Task WaitWhileBlockedAsync(CancellationToken cancellationToken = default) =>
         Volatile.Read(ref _unblocked) is { } unblocked
             ? unblocked.Task.WaitAsync(cancellationToken)
@@ -124,25 +153,27 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     /// <summary>
     /// Completes when the connection closes. Faults with <see cref="ConnectionClosedException"/>
-    /// unless the client closed it. Reading it is optional: an unread fault does not reach
-    /// <see cref="TaskScheduler.UnobservedTaskException"/>.
+    /// unless the client closed it.
     /// </summary>
+    /// <remarks>
+    /// Reading it is optional. An unread fault does not reach
+    /// <see cref="TaskScheduler.UnobservedTaskException"/>.
+    /// </remarks>
     public Task Completion => _completion.Task;
 
     /// <summary>
-    /// Raised when the broker blocks publishing. The first argument is the reason. Runs on the
-    /// event loop of the connection.
+    /// Raised when the broker blocks publishing. The first argument is the reason.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The event loop runs the handlers of <see cref="Blocked"/>, <see cref="Unblocked"/>,
-    /// <see cref="AmqpChannel.MessageReturned"/> and <see cref="AmqpChannel.Closed"/> one at a
-    /// time, in the order the broker sent the frames, on the thread pool. It awaits the task of
-    /// each handler before it runs the next one, and runs the handlers of one event in the order
-    /// they subscribed. A handler whose task does not complete holds up the later events of this
-    /// connection, and the confirms on every channel that has a return queued behind it. So a
-    /// handler must not await a confirm of a channel of the same connection, or another event of
-    /// it: they can wait for the handler.
+    /// The handlers run on the event loop of the connection. The event loop runs the handlers of
+    /// <see cref="Blocked"/>, <see cref="Unblocked"/>, <see cref="AmqpChannel.MessageReturned"/>
+    /// and <see cref="AmqpChannel.Closed"/> one at a time, in the order the broker sent the frames,
+    /// on the thread pool. It awaits the task of each handler before it runs the next one, and runs
+    /// the handlers of one event in the order they subscribed. A handler whose task does not
+    /// complete holds up the later events of this connection, and the confirms on every channel
+    /// that has a return queued behind it. So a handler must not await a confirm of a channel of
+    /// the same connection, or another event of it: they can wait for the handler.
     /// </para>
     /// <para>
     /// The token of a handler is cancelled when the connection has closed. Pass it on to what the
@@ -173,6 +204,12 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// Connects to the broker at <paramref name="uri"/>, for example
     /// <c>amqp://guest:guest@localhost/</c>.
     /// </summary>
+    /// <param name="uri">
+    /// An <c>amqp://</c> or <c>amqps://</c> URI. <see cref="ConnectionOptions.Parse"/> lists the
+    /// query parameters.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the connect.</param>
+    /// <returns>The open connection.</returns>
     /// <inheritdoc cref="ConnectAsync(ConnectionOptions, CancellationToken)" path="/remarks"/>
     /// <inheritdoc cref="ConnectAsync(ConnectionOptions, CancellationToken)" path="/exception"/>
     public static Task<AmqpConnection> ConnectAsync(
@@ -181,6 +218,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     ) => ConnectAsync(ConnectionOptions.Parse(uri), cancellationToken);
 
     /// <summary>Connects to the broker with <paramref name="options"/>.</summary>
+    /// <param name="options">The connection settings.</param>
+    /// <param name="cancellationToken">Cancels the connect.</param>
+    /// <returns>The open connection.</returns>
     /// <remarks>
     /// A failed connect throws the exception of its cause. <c>catch (AmqpException)</c> covers
     /// <see cref="ConnectionClosedException"/>, <see cref="TlsAuthenticationException"/> and
@@ -369,6 +409,12 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     }
 
     /// <summary>Opens a new channel with the lowest free ID.</summary>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>The open channel.</returns>
+    /// <exception cref="AmqpException">All channels are in use.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task<AmqpChannel> OpenChannelAsync(CancellationToken cancellationToken = default)
     {
         AmqpChannel channel = AllocateChannel();
@@ -417,7 +463,22 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         return id < channels.Length ? channels[id] : null;
     }
 
-    /// <summary>Sends connection.update-secret, for example to refresh an OAuth token.</summary>
+    /// <summary>
+    /// Sends <c>connection.update-secret</c>, for example to refresh an OAuth token.
+    /// </summary>
+    /// <remarks>One call runs at a time. A second call waits for the first.</remarks>
+    /// <param name="secret">The new password or token.</param>
+    /// <param name="reason">Reason for the update, sent to the broker.</param>
+    /// <param name="cancellationToken">Cancels the wait for the reply.</param>
+    /// <returns>
+    /// A task that completes when the broker sends <c>connection.update-secret-ok</c>.
+    /// </returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="secret"/> or <paramref name="reason"/> is null,
+    /// <paramref name="reason"/> is longer than 255 UTF-8 bytes, or the method does not fit in 1
+    /// frame.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task UpdateSecretAsync(
         string secret,
         string reason,
@@ -489,24 +550,28 @@ public sealed partial class AmqpConnection : IAsyncDisposable
 
     /// <summary>
     /// The time limit of <see cref="CloseAsync"/>, and of the close after a protocol error, for the
-    /// write of connection.close and the wait for close-ok together. Tests change it.
+    /// write of <c>connection.close</c> and the wait for close-ok together. Tests change it.
     /// </summary>
     internal TimeSpan CloseTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Closes the connection gracefully. Sends connection.close and waits for the broker's
-    /// close-ok, at most 5 seconds in total, also when the write buffer is full; then closes the
-    /// socket. Once connection.close is sent, every send on the connection and its channels throws
+    /// Closes the connection. Sends <c>connection.close</c>, waits for the broker's close-ok and
+    /// then closes the socket.
+    /// </summary>
+    /// <remarks>
+    /// The wait is at most 5 seconds in total, also when the write buffer is full. Once
+    /// <c>connection.close</c> is sent, every send on the connection and its channels throws
     /// <see cref="ConnectionClosedException"/>. A second call during the close sends nothing and
     /// waits for the close-ok too.
-    /// </summary>
-    /// <param name="reason">Reply text of connection.close.</param>
-    /// <param name="code">Reply code of connection.close.</param>
+    /// </remarks>
+    /// <param name="reason">Reply text of <c>connection.close</c>.</param>
+    /// <param name="code">Reply code of <c>connection.close</c>.</param>
     /// <param name="cancellationToken">
     /// Ends the wait for the broker early, like the time limit: the socket closes at once and the
     /// call returns with the connection closed. It does not throw
     /// <see cref="OperationCanceledException"/>.
     /// </param>
+    /// <returns>A task that completes when the connection is closed.</returns>
     public async Task CloseAsync(
         string reason = "",
         ushort code = 200,
@@ -569,7 +634,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Closes the connection.</summary>
+    /// <summary>Closes the connection like <see cref="CloseAsync"/>.</summary>
+    /// <returns>A task that completes when the connection is closed.</returns>
     public async ValueTask DisposeAsync()
     {
         await CloseAsync().ConfigureAwait(false);

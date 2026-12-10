@@ -6,7 +6,7 @@ using CloudAMQP.Amqp.Protocol;
 
 namespace CloudAMQP.Amqp;
 
-/// <summary>A message delivered by a consumer or fetched with basic.get.</summary>
+/// <summary>A message delivered by a consumer or fetched with <c>basic.get</c>.</summary>
 public sealed class Message
 {
     private int _settled;
@@ -52,12 +52,15 @@ public sealed class Message
 
     /// <summary>
     /// Set if the client could not decode the headers, for example because they are nested too
-    /// deep. <see cref="Properties"/> then has null headers and every other property as sent. If
-    /// the properties are broken outside the headers table, <see cref="Properties"/> is empty. The
-    /// body is as the broker sent it. <see cref="AmqpClient"/> rejects such a message without
-    /// requeue and does not give it to the handler. In no-ack mode there is nothing to reject:
-    /// the broker has already removed the message.
+    /// deep.
     /// </summary>
+    /// <remarks>
+    /// <see cref="Properties"/> then has null headers and every other property as sent. If the
+    /// properties are broken outside the headers table, <see cref="Properties"/> is empty. The body
+    /// is as the broker sent it. <see cref="AmqpClient"/> rejects such a message without requeue
+    /// and does not give it to the handler. In no-ack mode there is nothing to reject, because the
+    /// broker has already removed the message.
+    /// </remarks>
     public MessageDecodeException? PropertiesError { get; internal init; }
 
     /// <summary>
@@ -66,15 +69,15 @@ public sealed class Message
     /// </summary>
     public ReadOnlyMemory<byte> Body { get; internal set; }
 
-    /// <summary>Consumer tag, or null for basic.get.</summary>
+    /// <summary>Consumer tag, or null for <c>basic.get</c>.</summary>
     public string? ConsumerTag { get; internal init; }
 
-    /// <summary>For basic.get: number of messages left in the queue.</summary>
+    /// <summary>For <c>basic.get</c>: number of messages left in the queue.</summary>
     public uint MessageCount { get; internal init; }
 
     /// <summary>
-    /// True if delivered in no-ack mode (consumer or basic.get); ack, nack and reject then do
-    /// nothing.
+    /// True if delivered in no-ack mode, by a consumer or <c>basic.get</c>. Ack, nack and reject
+    /// then do nothing.
     /// </summary>
     public bool NoAck { get; internal set; }
 
@@ -91,10 +94,21 @@ public sealed class Message
 
     /// <summary>
     /// Deserializes the body by its content type, with the serializers registered on the client.
-    /// Without a client, JSON with the web defaults of System.Text.Json (camelCase). In a trimmed
-    /// or Native AOT app that reads only strings and bytes: deserialize <see cref="Body"/> with a
-    /// source-generated context for other types.
     /// </summary>
+    /// <remarks>
+    /// A message without a client uses JSON with the web defaults of System.Text.Json
+    /// (camelCase). In a trimmed or Native AOT app, a message without a client reads only strings
+    /// and bytes. For other types, deserialize <see cref="Body"/> with a source-generated context.
+    /// </remarks>
+    /// <typeparam name="T">
+    /// The type to read. <see cref="string"/>, <c>byte[]</c> and
+    /// <see cref="ReadOnlyMemory{T}"/> of <see cref="byte"/> return the body without a serializer.
+    /// </typeparam>
+    /// <returns>The deserialized body.</returns>
+    /// <exception cref="MessageDecodeException">
+    /// No serializer is registered for the content type, or the body could not be deserialized as
+    /// <typeparamref name="T"/>.
+    /// </exception>
     public T? Parse<T>() => (Codecs ?? MessageCodecs.Default).Deserialize<T>(this);
 
     /// <summary>
@@ -107,6 +121,13 @@ public sealed class Message
     /// A cancel before the frame is buffered sends nothing and leaves the message unsettled. A
     /// cancel can also come after the frame is buffered. Then the broker still gets the ack.
     /// </remarks>
+    /// <param name="cancellationToken">Cancels the wait for room in the write buffer.</param>
+    /// <returns>
+    /// A task that completes when the frame is buffered for sending, or at once when nothing is
+    /// sent.
+    /// </returns>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public ValueTask AckAsync(CancellationToken cancellationToken = default) =>
         SettleAsync(Method.BasicAck, 0, false, cancellationToken);
 
@@ -118,6 +139,14 @@ public sealed class Message
     /// A cancel before the frame is buffered sends nothing and leaves the message unsettled. A
     /// cancel can also come after the frame is buffered. Then the broker still gets the reject.
     /// </remarks>
+    /// <param name="requeue">True to put the message back in the queue.</param>
+    /// <param name="cancellationToken">Cancels the wait for room in the write buffer.</param>
+    /// <returns>
+    /// A task that completes when the frame is buffered for sending, or at once when nothing is
+    /// sent.
+    /// </returns>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public ValueTask RejectAsync(
         bool requeue = false,
         CancellationToken cancellationToken = default
@@ -131,6 +160,14 @@ public sealed class Message
     /// A cancel before the frame is buffered sends nothing and leaves the message unsettled. A
     /// cancel can also come after the frame is buffered. Then the broker still gets the nack.
     /// </remarks>
+    /// <param name="requeue">True to put the message back in the queue.</param>
+    /// <param name="cancellationToken">Cancels the wait for room in the write buffer.</param>
+    /// <returns>
+    /// A task that completes when the frame is buffered for sending, or at once when nothing is
+    /// sent.
+    /// </returns>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public ValueTask NackAsync(
         bool requeue = false,
         CancellationToken cancellationToken = default
@@ -170,7 +207,7 @@ public sealed class Message
 }
 
 /// <summary>
-/// A mandatory message the broker could not route and sent back with basic.return.
+/// A mandatory message the broker could not route and sent back with <c>basic.return</c>.
 /// </summary>
 public sealed class ReturnedMessage
 {
@@ -220,7 +257,7 @@ public sealed class ReturnedMessage
     public string BodyString => Encoding.UTF8.GetString(Body.Span);
 }
 
-/// <summary>Result of queue.declare.</summary>
+/// <summary>Result of <c>queue.declare</c>.</summary>
 /// <param name="QueueName">The queue name. The broker assigns it when the request name is
 /// empty.</param>
 /// <param name="MessageCount">Number of ready messages.</param>

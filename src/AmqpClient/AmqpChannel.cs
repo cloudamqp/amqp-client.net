@@ -10,10 +10,18 @@ namespace CloudAMQP.Amqp;
 /// <summary>Writes the arguments of a method frame.</summary>
 internal delegate void ArgsWriter<TState>(ref WireWriter writer, in TState state);
 
-/// <summary>
-/// A low-level AMQP channel. Methods map 1:1 to AMQP methods. Synchronous methods are serialized
-/// per channel; publishes, acks and consumers can run concurrently.
-/// </summary>
+/// <summary>A low-level AMQP channel. Each method maps to 1 AMQP method.</summary>
+/// <remarks>
+/// <para>
+/// All members are thread safe. On 1 channel, synchronous methods (declare, bind, get) run one at
+/// a time. Publishes, acks and consumers on 1 channel can run at the same time.
+/// </para>
+/// <para>
+/// A cancel of a synchronous method after the request is sent closes the channel. Otherwise a
+/// late reply would be taken as the reply to the next call. A cancel that comes after the reply
+/// returns the result, because the broker did the call.
+/// </para>
+/// </remarks>
 public sealed partial class AmqpChannel : IAsyncDisposable
 {
     private readonly SemaphoreSlim _rpcLock = new(1, 1);
@@ -71,28 +79,33 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     /// <summary>
     /// Raised for mandatory messages the broker could not route. Runs on the connection's event
-    /// loop, in order with the other events of the connection (see
-    /// <see cref="AmqpConnection.Blocked"/>). A confirm that the broker sends after the return
-    /// completes after the task of the handler has completed.
+    /// loop.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The handlers run in order with the other events of the connection (see
+    /// <see cref="AmqpConnection.Blocked"/>). A confirm that the broker sends after the return
+    /// completes after the task of the handler has completed.
+    /// </para>
+    /// <para>
     /// A handler must not await a confirm of a channel of the same connection, for example from
     /// <see cref="BasicPublishConfirmAsync"/> or <see cref="WaitForConfirmsAsync"/>. A confirm of
     /// this channel waits for the handler, and so does a confirm of another channel that has a
     /// return queued behind the handler. Pass the token on to what the handler awaits. It is
     /// cancelled when the connection has closed.
+    /// </para>
     /// </remarks>
     public event Func<ReturnedMessage, CancellationToken, Task>? MessageReturned;
 
     /// <summary>
     /// Raised once when the channel closes, with the channel and the reason. Runs on the
-    /// connection's event loop, after the events that came before the close (see
-    /// <see cref="AmqpConnection.Blocked"/>).
+    /// connection's event loop.
     /// </summary>
     /// <remarks>
-    /// The token is cancelled when the connection has closed. When the channel closes because the
-    /// connection closes, the token is already cancelled, or it is cancelled soon after the
-    /// handler starts.
+    /// The handlers run after the events that came before the close (see
+    /// <see cref="AmqpConnection.Blocked"/>). The token is cancelled when the connection has
+    /// closed. When the channel closes because the connection closes, the token is already
+    /// cancelled, or it is cancelled soon after the handler starts.
     /// </remarks>
     public event Func<AmqpChannel, Exception, CancellationToken, Task>? Closed;
 
@@ -108,14 +121,17 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     /// <summary>
     /// Closes the channel and waits for the broker's close-ok. Unacked messages go back to their
-    /// queues. Once the close is sent, every send on the channel throws
-    /// <see cref="ChannelClosedException"/>, while deliveries and confirms that the broker sent
-    /// before it are still handled. A second call during the close sends nothing and waits for
-    /// the close-ok too. A call while the connection closes sends nothing and returns once the
-    /// connection is closed.
+    /// queues.
     /// </summary>
-    /// <param name="reason">Reply text of channel.close.</param>
-    /// <param name="code">Reply code of channel.close.</param>
+    /// <remarks>
+    /// Once the close is sent, every send on the channel throws
+    /// <see cref="ChannelClosedException"/>. Deliveries and confirms that the broker sent before
+    /// the close are still handled. A second call during the close sends nothing and waits for the
+    /// close-ok too. A call while the connection closes sends nothing and returns once the
+    /// connection is closed.
+    /// </remarks>
+    /// <param name="reason">Reply text of <c>channel.close</c>.</param>
+    /// <param name="code">Reply code of <c>channel.close</c>.</param>
     /// <param name="cancellationToken">
     /// Ends the wait of the caller: for room in the write buffer and for close-ok. The channel is
     /// closed anyway.
@@ -124,12 +140,13 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// The broker did not answer within 30 seconds. The channel is closed anyway, and its ID is
     /// not used again on this connection.
     /// </exception>
-    /// <exception cref="OperationCanceledException">
-    /// <paramref name="cancellationToken"/> was cancelled before the broker answered. The channel
-    /// is closed anyway. If channel.close is sent already, the ID is not used again on this
-    /// connection. If the close waited for room in the write buffer, channel.close is sent when
+    /// <exception cref="OperationCanceledException"> <paramref name="cancellationToken"/> was
+    /// cancelled before the broker answered. The channel is closed anyway. If <c>channel.close</c>
+    /// is sent already, the ID is not used again on this connection. If the close waited for room
+    /// in the write buffer, <c>channel.close</c> is sent when
     /// the buffer has room, and the ID is free again after the broker's close-ok.
     /// </exception>
+    /// <returns>A task that completes when the channel is closed.</returns>
     public Task CloseAsync(
         string reason = "",
         ushort code = 200,
@@ -205,6 +222,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// Closes the channel like <see cref="CloseAsync"/>, but does not throw when the channel is
     /// already closed or the broker does not answer.
     /// </summary>
+    /// <returns>A task that completes when the channel is closed.</returns>
     public async ValueTask DisposeAsync()
     {
         try
@@ -219,9 +237,36 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     // ---- Exchanges ----
 
-    /// <summary>
-    /// Declares an exchange. Types: direct, fanout, topic, headers, or a plugin type.
-    /// </summary>
+    /// <summary>Declares an exchange with <c>exchange.declare</c>.</summary>
+    /// <param name="name">Exchange name.</param>
+    /// <param name="type">
+    /// Exchange type: <c>direct</c>, <c>fanout</c>, <c>topic</c>, <c>headers</c> or a plugin type.
+    /// </param>
+    /// <param name="durable">True if the exchange survives a broker restart.</param>
+    /// <param name="autoDelete">
+    /// True if the broker deletes the exchange when its last binding is removed.
+    /// </param>
+    /// <param name="internal">True if clients cannot publish to the exchange directly.</param>
+    /// <param name="passive">
+    /// True to only check that the exchange exists. The broker closes the channel with 404
+    /// (NOT_FOUND) if it does not.
+    /// </param>
+    /// <param name="arguments">Optional arguments, or null.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>exchange.declare-ok</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes, or <paramref name="arguments"/> is nested
+    /// more than 32 levels deep.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A value in <paramref name="arguments"/> has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task ExchangeDeclareAsync(
         string name,
         string type,
@@ -261,7 +306,20 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         );
     }
 
-    /// <summary>Deletes an exchange.</summary>
+    /// <summary>Deletes an exchange with <c>exchange.delete</c>.</summary>
+    /// <param name="name">Exchange name.</param>
+    /// <param name="ifUnused">True to delete the exchange only if it has no bindings.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>exchange.delete-ok</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task ExchangeDeleteAsync(
         string name,
         bool ifUnused = false,
@@ -285,8 +343,28 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     }
 
     /// <summary>
-    /// Binds exchange <paramref name="destination"/> to exchange <paramref name="source"/>.
+    /// Binds exchange <paramref name="destination"/> to exchange <paramref name="source"/> with
+    /// <c>exchange.bind</c>.
     /// </summary>
+    /// <param name="destination">Exchange that gets the messages.</param>
+    /// <param name="source">Exchange that sends the messages.</param>
+    /// <param name="bindingKey">Binding key that the routing key of a message must match.</param>
+    /// <param name="arguments">Optional arguments, or null.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>exchange.bind-ok</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes, or <paramref name="arguments"/> is nested
+    /// more than 32 levels deep.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A value in <paramref name="arguments"/> has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task ExchangeBindAsync(
         string destination,
         string source,
@@ -304,7 +382,26 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Removes an exchange-to-exchange binding.</summary>
+    /// <summary>Removes an exchange-to-exchange binding with <c>exchange.unbind</c>.</summary>
+    /// <param name="destination">Exchange that gets the messages.</param>
+    /// <param name="source">Exchange that sends the messages.</param>
+    /// <param name="bindingKey">Binding key of the binding.</param>
+    /// <param name="arguments">Arguments of the binding, or null.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>exchange.unbind-ok</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes, or <paramref name="arguments"/> is nested
+    /// more than 32 levels deep.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A value in <paramref name="arguments"/> has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task ExchangeUnbindAsync(
         string destination,
         string source,
@@ -324,13 +421,47 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     // ---- Queues ----
 
-    /// <summary>
-    /// Declares a queue. An empty name makes the broker assign one; read it from the result.
+    /// <summary>Declares a queue with <c>queue.declare</c>.</summary>
+    /// <remarks>
     /// When <paramref name="durable"/>, <paramref name="exclusive"/> or
-    /// <paramref name="autoDelete"/> is null, it follows the name, like <see cref="QueueOptions"/>:
-    /// a queue with a name is durable, not exclusive and not auto-delete, and a queue that the
-    /// broker names is not durable, exclusive and auto-delete.
-    /// </summary>
+    /// <paramref name="autoDelete"/> is null, it follows the name, like <see cref="QueueOptions"/>.
+    /// A queue with a name is durable, not exclusive and not auto-delete. A queue that the broker
+    /// names is not durable, exclusive and auto-delete.
+    /// </remarks>
+    /// <param name="name">
+    /// Queue name. An empty name makes the broker assign one. Read it from the result.
+    /// </param>
+    /// <param name="durable">
+    /// True if the queue survives a broker restart. Null follows the name.
+    /// </param>
+    /// <param name="exclusive">
+    /// True if only this connection can use the queue, and the queue goes away with the
+    /// connection. Null follows the name.
+    /// </param>
+    /// <param name="autoDelete">
+    /// True if the broker deletes the queue when its last consumer is cancelled. Null follows the
+    /// name.
+    /// </param>
+    /// <param name="passive">
+    /// True to only check that the queue exists. The broker closes the channel with 404
+    /// (NOT_FOUND) if it does not.
+    /// </param>
+    /// <param name="arguments">Optional arguments, or null.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>The queue name, and its counts of ready messages and consumers.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes, or <paramref name="arguments"/> is nested
+    /// more than 32 levels deep.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A value in <paramref name="arguments"/> has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task<QueueDeclareResult> QueueDeclareAsync(
         string name = "",
         bool? durable = null,
@@ -373,7 +504,26 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         return (QueueDeclareResult)result!;
     }
 
-    /// <summary>Binds a queue to an exchange.</summary>
+    /// <summary>Binds a queue to an exchange with <c>queue.bind</c>.</summary>
+    /// <param name="queue">Queue name.</param>
+    /// <param name="exchange">Exchange name.</param>
+    /// <param name="bindingKey">Binding key that the routing key of a message must match.</param>
+    /// <param name="arguments">Optional arguments, or null.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>queue.bind-ok</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes, or <paramref name="arguments"/> is nested
+    /// more than 32 levels deep.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A value in <paramref name="arguments"/> has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task QueueBindAsync(
         string queue,
         string exchange,
@@ -391,7 +541,26 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Removes a queue binding.</summary>
+    /// <summary>Removes a queue binding with <c>queue.unbind</c>.</summary>
+    /// <param name="queue">Queue name.</param>
+    /// <param name="exchange">Exchange name.</param>
+    /// <param name="bindingKey">Binding key of the binding.</param>
+    /// <param name="arguments">Arguments of the binding, or null.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>queue.unbind-ok</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes, or <paramref name="arguments"/> is nested
+    /// more than 32 levels deep.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A value in <paramref name="arguments"/> has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task QueueUnbindAsync(
         string queue,
         string exchange,
@@ -427,7 +596,19 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         );
     }
 
-    /// <summary>Removes all ready messages from a queue. Returns how many were removed.</summary>
+    /// <summary>Removes all ready messages from a queue with <c>queue.purge</c>.</summary>
+    /// <param name="queue">Queue name.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>The number of messages that the broker removed.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task<uint> QueuePurgeAsync(
         string queue,
         CancellationToken cancellationToken = default
@@ -453,7 +634,21 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         return (uint)result!;
     }
 
-    /// <summary>Deletes a queue. Returns the number of messages it held.</summary>
+    /// <summary>Deletes a queue with <c>queue.delete</c>.</summary>
+    /// <param name="queue">Queue name.</param>
+    /// <param name="ifUnused">True to delete the queue only if it has no consumers.</param>
+    /// <param name="ifEmpty">True to delete the queue only if it has no messages.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>The number of messages that the queue held.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task<uint> QueueDeleteAsync(
         string queue,
         bool ifUnused = false,
@@ -484,8 +679,24 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     // ---- Basic ----
 
     /// <summary>
-    /// Limits unacked messages per consumer (or per channel with <paramref name="global"/>).
+    /// Limits unacked messages per consumer, or per channel with <paramref name="global"/>.
+    /// Sends <c>basic.qos</c>.
     /// </summary>
+    /// <param name="prefetchCount">Maximum number of unacked messages. 0 means no limit.</param>
+    /// <param name="prefetchSize">
+    /// Maximum size of unacked messages in bytes. 0 means no limit.
+    /// </param>
+    /// <param name="global">
+    /// True to apply the limit to the channel, false for each consumer.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>basic.qos-ok</c>.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task BasicQosAsync(
         ushort prefetchCount,
         uint prefetchSize = 0,
@@ -507,9 +718,30 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         );
 
     /// <summary>
-    /// Starts a consumer. Read deliveries from the returned <see cref="AmqpConsumer"/>. The
-    /// consumer is registered before any delivery can arrive.
+    /// Starts a consumer with <c>basic.consume</c>. Read deliveries from the returned
+    /// <see cref="AmqpConsumer"/>.
     /// </summary>
+    /// <remarks>The consumer is registered before any delivery can arrive.</remarks>
+    /// <param name="queue">Queue name.</param>
+    /// <param name="noAck">True if the broker treats messages as acked when it sends them.</param>
+    /// <param name="exclusive">True if no other consumer can consume from the queue.</param>
+    /// <param name="consumerTag">Consumer tag. An empty tag makes the broker assign one.</param>
+    /// <param name="arguments">Optional arguments, or null.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>The consumer.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes, or <paramref name="arguments"/> is nested
+    /// more than 32 levels deep.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A value in <paramref name="arguments"/> has a type with no AMQP field type.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task<AmqpConsumer> BasicConsumeAsync(
         string queue,
         bool noAck = false,
@@ -558,9 +790,20 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         return consumer;
     }
 
-    /// <summary>
-    /// Cancels a consumer. Messages already delivered stay readable on the consumer.
-    /// </summary>
+    /// <summary>Cancels a consumer with <c>basic.cancel</c>.</summary>
+    /// <remarks>Messages already delivered stay readable on the consumer.</remarks>
+    /// <param name="consumerTag">Tag of the consumer.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>basic.cancel-ok</c>.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="consumerTag"/> is null or longer than 255 UTF-8 bytes.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task BasicCancelAsync(string consumerTag, CancellationToken cancellationToken = default)
     {
         int size = Ss(consumerTag, nameof(consumerTag)) + 1;
@@ -578,7 +821,20 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         );
     }
 
-    /// <summary>Fetches one message from a queue. Null if the queue is empty.</summary>
+    /// <summary>Fetches one message from a queue with <c>basic.get</c>.</summary>
+    /// <param name="queue">Queue name.</param>
+    /// <param name="noAck">True if the broker treats the message as acked when it sends it.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>The message, or null if the queue is empty.</returns>
+    /// <exception cref="ArgumentException">
+    /// A name is null or longer than 255 UTF-8 bytes.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task<Message?> BasicGetAsync(
         string queue,
         bool noAck = false,
@@ -609,7 +865,16 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     /// <summary>
     /// Acknowledges a delivery, or every delivery up to the tag with <paramref name="multiple"/>.
+    /// Sends <c>basic.ack</c>.
     /// </summary>
+    /// <param name="deliveryTag">Delivery tag of the message.</param>
+    /// <param name="multiple">
+    /// True to acknowledge every delivery up to and including the tag.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait for room in the write buffer.</param>
+    /// <returns>A task that completes when the frame is buffered for sending.</returns>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public ValueTask BasicAckAsync(
         ulong deliveryTag,
         bool multiple = false,
@@ -627,7 +892,16 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Negatively acknowledges deliveries.</summary>
+    /// <summary>Negatively acknowledges deliveries with <c>basic.nack</c>.</summary>
+    /// <param name="deliveryTag">Delivery tag of the message.</param>
+    /// <param name="multiple">True to nack every delivery up to and including the tag.</param>
+    /// <param name="requeue">
+    /// True to put the messages back in the queue. False makes the broker dead-letter or drop them.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait for room in the write buffer.</param>
+    /// <returns>A task that completes when the frame is buffered for sending.</returns>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public ValueTask BasicNackAsync(
         ulong deliveryTag,
         bool multiple = false,
@@ -646,7 +920,15 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Rejects a delivery.</summary>
+    /// <summary>Rejects a delivery with <c>basic.reject</c>.</summary>
+    /// <param name="deliveryTag">Delivery tag of the message.</param>
+    /// <param name="requeue">
+    /// True to put the message back in the queue. False makes the broker dead-letter or drop it.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait for room in the write buffer.</param>
+    /// <returns>A task that completes when the frame is buffered for sending.</returns>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public ValueTask BasicRejectAsync(
         ulong deliveryTag,
         bool requeue = false,
@@ -664,7 +946,19 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Asks the broker to redeliver all unacked messages on this channel.</summary>
+    /// <summary>
+    /// Asks the broker to deliver all unacked messages on this channel again. Sends
+    /// <c>basic.recover</c>.
+    /// </summary>
+    /// <param name="requeue">True to put the messages back in their queues.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>basic.recover-ok</c>.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task BasicRecoverAsync(
         bool requeue = true,
         CancellationToken cancellationToken = default
@@ -680,7 +974,16 @@ public sealed partial class AmqpChannel : IAsyncDisposable
 
     // ---- Confirm and Tx ----
 
-    /// <summary>Turns on publisher confirms. Safe to call more than once.</summary>
+    /// <summary>Turns on publisher confirms with <c>confirm.select</c>.</summary>
+    /// <remarks>A call on a channel that is already in confirm mode sends nothing.</remarks>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the channel is in confirm mode.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task ConfirmSelectAsync(CancellationToken cancellationToken = default)
     {
         if (_confirms is not null)
@@ -704,13 +1007,16 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Waits until every publish so far is confirmed. False if the broker nacked any of them.
-    /// </summary>
+    /// <summary>Waits until the broker confirms every publish so far.</summary>
     /// <remarks>
     /// A nack is reported by every call that covers it, until one of them has returned false. A
     /// canceled call does not count, so the next call reports the nack.
     /// </remarks>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>True if the broker acked every publish, false if it nacked any of them.</returns>
+    /// <exception cref="InvalidOperationException">The channel is not in confirm mode.</exception>
+    /// <exception cref="ChannelClosedException">The channel is closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public async Task<bool> WaitForConfirmsAsync(CancellationToken cancellationToken = default)
     {
         ConfirmTracker confirms = _confirms
@@ -718,7 +1024,15 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         return await confirms.WaitForAllAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Starts a transaction mode on the channel.</summary>
+    /// <summary>Puts the channel in transaction mode with <c>tx.select</c>.</summary>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>tx.select-ok</c>.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task TxSelectAsync(CancellationToken cancellationToken = default) =>
         CallAsync(
             Method.TxSelect,
@@ -729,7 +1043,15 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Commits the current transaction.</summary>
+    /// <summary>Commits the current transaction with <c>tx.commit</c>.</summary>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>tx.commit-ok</c>.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task TxCommitAsync(CancellationToken cancellationToken = default) =>
         CallAsync(
             Method.TxCommit,
@@ -740,7 +1062,15 @@ public sealed partial class AmqpChannel : IAsyncDisposable
             cancellationToken
         );
 
-    /// <summary>Rolls back the current transaction.</summary>
+    /// <summary>Rolls back the current transaction with <c>tx.rollback</c>.</summary>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>tx.rollback-ok</c>.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The channel is closed, or the broker closed it because of this call.
+    /// </exception>
+    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
     public Task TxRollbackAsync(CancellationToken cancellationToken = default) =>
         CallAsync(
             Method.TxRollback,
