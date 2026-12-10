@@ -117,7 +117,7 @@ public class TelemetryTests
 
         await queue.PublishAsync(
             "hi",
-            new Properties { MessageId = "m1" },
+            new MessageProperties { MessageId = "m1" },
             cancellationToken: Wait.Ct
         );
         Message message = await Wait.For(handled.Task);
@@ -220,7 +220,7 @@ public class TelemetryTests
 
         await queue.PublishAsync(
             "hi",
-            new Properties { Headers = headers },
+            new MessageProperties { Headers = headers },
             cancellationToken: Wait.Ct
         );
         Message message = await Wait.For(handled.Task);

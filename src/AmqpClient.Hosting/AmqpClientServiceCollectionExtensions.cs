@@ -1,10 +1,10 @@
 using System;
 using System.Linq;
+using CloudAMQP.Amqp;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-namespace CloudAMQP.Amqp;
+namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>Registers an <see cref="AmqpClient"/> in an <see cref="IServiceCollection"/>.</summary>
 public static class AmqpClientServiceCollectionExtensions

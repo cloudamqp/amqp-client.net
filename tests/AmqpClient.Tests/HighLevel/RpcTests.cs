@@ -12,7 +12,9 @@ public class RpcTests
 
     private sealed record Response(int Doubled, string Echo);
 
-    /// <summary>Gets a request before its <see cref="Properties.Expiration"/> ends.</summary>
+    /// <summary>
+    /// Gets a request before its <see cref="MessageProperties.Expiration"/> ends.
+    /// </summary>
     private static async Task<Message> GetRequestAsync(AmqpQueue queue)
     {
         Message? request = null;
@@ -239,7 +241,7 @@ public class RpcTests
             "hi",
             "",
             queue,
-            new Properties { ReplyTo = names.Queue("rpc-stop-reply") },
+            new MessageProperties { ReplyTo = names.Queue("rpc-stop-reply") },
             cancellationToken: Wait.Ct
         );
         Task encode = await Wait.For(encoding.Task);
@@ -348,7 +350,7 @@ public class RpcTests
             queue.Name,
             "hi",
             timeoutMs is null ? null : TimeSpan.FromMilliseconds(timeoutMs.Value),
-            new Properties { Expiration = expiration },
+            new MessageProperties { Expiration = expiration },
             call.Token
         );
         await Wait.UntilAsync(
@@ -547,7 +549,7 @@ public class RpcTests
             cancellationToken: Wait.Ct
         );
         await using var client = await Clients.StartAsync();
-        var props = new Properties { AppId = "app" };
+        var props = new MessageProperties { AppId = "app" };
 
         Message reply = await client.RpcCallAsync(queue, "hi", Wait.Timeout, props, Wait.Ct);
 
@@ -737,7 +739,7 @@ public class RpcTests
         // For example an event that carries the correlation ID of the call for tracing
         await audit.PublishAsync(
             "pay 100 to Bob",
-            new Properties { CorrelationId = request.Properties.CorrelationId },
+            new MessageProperties { CorrelationId = request.Properties.CorrelationId },
             cancellationToken: Wait.Ct
         );
         Message? captured = await channel.BasicGetAsync(audit.Name, noAck: true, Wait.Ct);

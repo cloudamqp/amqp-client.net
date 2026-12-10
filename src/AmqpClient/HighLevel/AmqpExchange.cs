@@ -54,7 +54,7 @@ public sealed class AmqpExchange
     public Task PublishAsync<T>(
         T body,
         string routingKey = "",
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     ) => Client.PublishAsync(body, Name, routingKey, properties, mandatory, cancellationToken);
@@ -66,7 +66,7 @@ public sealed class AmqpExchange
     public Task PublishAndForgetAsync<T>(
         T body,
         string routingKey = "",
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     ) =>

@@ -208,7 +208,7 @@ public class RecoveryTests
             new Dictionary<string, object?> { ["x-match"] = "all", ["kind"] = "a" },
             Wait.Ct
         );
-        await client.UnbindAsync(
+        await client.UnbindQueueAsync(
             queue.Name,
             "amq.headers",
             "",
@@ -724,7 +724,7 @@ public class RecoveryTests
                 body,
                 "",
                 queue.Name,
-                new Properties
+                new MessageProperties
                 {
                     Headers = new Dictionary<string, object?>
                     {
@@ -822,7 +822,7 @@ public class RecoveryTests
             cancellationToken: Wait.Ct
         );
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
-        await client.BindAsync(queue.Name, exchange.Name, "key", cancellationToken: Wait.Ct);
+        await client.BindQueueAsync(queue.Name, exchange.Name, "key", cancellationToken: Wait.Ct);
         var received = new ConcurrentQueue<string>();
         var subscription = await client.SubscribeAsync(
             queue.Name,

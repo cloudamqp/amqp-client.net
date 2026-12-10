@@ -73,7 +73,7 @@ public abstract class LowLevelTest : IAsyncDisposable
         string exchange,
         string routingKey,
         byte[]? body = null,
-        Properties? properties = null
+        MessageProperties? properties = null
     ) =>
         ch.BasicPublishConfirmAsync(
                 body ?? "m"u8.ToArray(),

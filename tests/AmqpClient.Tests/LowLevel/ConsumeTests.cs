@@ -21,7 +21,7 @@ public class ConsumeTests : LowLevelTest
         {
             Message msg = await consumer.Reader.ReadAsync(Ct);
             Assert.Equal(i, BitConverter.ToInt32(msg.Body.Span));
-            Assert.Equal(consumer.Tag, msg.ConsumerTag);
+            Assert.Equal(consumer.ConsumerTag, msg.ConsumerTag);
             await msg.AckAsync(Ct);
         }
     }
@@ -146,7 +146,7 @@ public class ConsumeTests : LowLevelTest
             consumerTag: "my-tag",
             cancellationToken: Ct
         );
-        Assert.Equal("my-tag", consumer.Tag);
+        Assert.Equal("my-tag", consumer.ConsumerTag);
         int read = 0;
         Task reading = Task.Run(
             async () =>
@@ -155,7 +155,7 @@ public class ConsumeTests : LowLevelTest
                 {
                     await msg.AckAsync(Ct);
                     if (++read == 3)
-                        await ch.BasicCancelAsync(consumer.Tag, Ct);
+                        await ch.BasicCancelAsync(consumer.ConsumerTag, Ct);
                 }
             },
             Ct
@@ -197,15 +197,15 @@ public class ConsumeTests : LowLevelTest
         string q2 = await TempQueueAsync(ch);
         AmqpConsumer c1 = await ch.BasicConsumeAsync(q1, noAck: true, cancellationToken: Ct);
         AmqpConsumer c2 = await ch.BasicConsumeAsync(q2, noAck: true, cancellationToken: Ct);
-        Assert.NotEqual(c1.Tag, c2.Tag);
+        Assert.NotEqual(c1.ConsumerTag, c2.ConsumerTag);
 
         await PublishConfirmedAsync(ch, "", q1, "one"u8.ToArray());
         await PublishConfirmedAsync(ch, "", q2, "two"u8.ToArray());
 
         Message m1 = await c1.Reader.ReadAsync(Ct);
         Message m2 = await c2.Reader.ReadAsync(Ct);
-        Assert.Equal(("one", c1.Tag), (m1.BodyString, m1.ConsumerTag));
-        Assert.Equal(("two", c2.Tag), (m2.BodyString, m2.ConsumerTag));
+        Assert.Equal(("one", c1.ConsumerTag), (m1.BodyString, m1.ConsumerTag));
+        Assert.Equal(("two", c2.ConsumerTag), (m2.BodyString, m2.ConsumerTag));
         await c1.CancelAsync(Ct);
         await PublishConfirmedAsync(ch, "", q2, "three"u8.ToArray());
         Assert.Equal("three", (await c2.Reader.ReadAsync(Ct)).BodyString);
@@ -271,7 +271,7 @@ public class ConsumeTests : LowLevelTest
             "",
             queue,
             "good"u8.ToArray(),
-            new Properties { MessageId = "m-1" }
+            new MessageProperties { MessageId = "m-1" }
         );
 
         Message got = (await ch.BasicGetAsync(queue, cancellationToken: Ct))!;
@@ -282,7 +282,7 @@ public class ConsumeTests : LowLevelTest
         foreach (Message bad in (Message[])[got, delivered])
         {
             Assert.IsType<FormatException>(bad.PropertiesError?.InnerException);
-            Assert.Equal(new Properties { DeliveryMode = 2 }, bad.Properties);
+            Assert.Equal(new MessageProperties { DeliveryMode = 2 }, bad.Properties);
             Assert.Equal("bad", bad.BodyString);
             await bad.RejectAsync(cancellationToken: Ct);
         }
@@ -302,7 +302,7 @@ public class ConsumeTests : LowLevelTest
         byte[] deliver =
         [
             .. (byte[])[0, 60, 0, 60],
-            .. RawPublisher.ShortString(consumer.Tag),
+            .. RawPublisher.ShortString(consumer.ConsumerTag),
             .. new byte[9],
             .. RawPublisher.ShortString(""),
             .. RawPublisher.ShortString(queue),
@@ -316,7 +316,7 @@ public class ConsumeTests : LowLevelTest
 
         Assert.True(consumer.Reader.TryRead(out Message? msg));
         Assert.IsAssignableFrom<ArgumentException>(msg.PropertiesError?.InnerException);
-        Assert.Equal(new Properties(), msg.Properties);
+        Assert.Equal(new MessageProperties(), msg.Properties);
     }
 
     [Fact]

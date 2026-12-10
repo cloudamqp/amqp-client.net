@@ -189,7 +189,7 @@ public class DeclarationTests
     }
 
     [Fact]
-    public async Task Client_BindAsync_and_UnbindAsync_work_by_name()
+    public async Task Client_BindQueueAsync_and_UnbindQueueAsync_work_by_name()
     {
         await using var names = new Names();
         await using var client = await Clients.StartAsync();
@@ -197,9 +197,9 @@ public class DeclarationTests
         await client.FanoutExchangeAsync(exchange, cancellationToken: Wait.Ct);
         var queue = await client.QueueAsync(cancellationToken: Wait.Ct);
 
-        await client.BindAsync(queue.Name, exchange, cancellationToken: Wait.Ct);
+        await client.BindQueueAsync(queue.Name, exchange, cancellationToken: Wait.Ct);
         await client.PublishAsync("one", exchange, cancellationToken: Wait.Ct);
-        await client.UnbindAsync(queue.Name, exchange, cancellationToken: Wait.Ct);
+        await client.UnbindQueueAsync(queue.Name, exchange, cancellationToken: Wait.Ct);
         await client.PublishAsync("two", exchange, cancellationToken: Wait.Ct);
 
         Assert.Equal("one", (await queue.GetAsync(noAck: true, Wait.Ct))!.BodyString);

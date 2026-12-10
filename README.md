@@ -50,7 +50,7 @@ AmqpQueue audit = await client.QueueAsync("audit");
 await audit.BindAsync(events, "order.*");
 
 await events.PublishAsync("order created", "order.created",
-    new Properties { Headers = new Dictionary<string, object?> { ["tenant"] = "acme" } });
+    new MessageProperties { Headers = new Dictionary<string, object?> { ["tenant"] = "acme" } });
 ```
 
 ### Unroutable messages

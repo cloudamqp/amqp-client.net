@@ -99,8 +99,8 @@ public sealed partial class AmqpClient
 
     /// <summary>
     /// Publishes a message and waits for the broker to confirm it. Messages are persistent unless
-    /// <see cref="Properties.DeliveryMode"/> says otherwise. Strings, byte arrays and memory are
-    /// sent as is; other objects are serialized by content type (default JSON). Many concurrent
+    /// <see cref="MessageProperties.DeliveryMode"/> says otherwise. Strings, byte arrays and memory
+    /// are sent as is; other objects are serialized by content type (default JSON). Many concurrent
     /// calls are fine and are much faster than one at a time.
     /// </summary>
     /// <remarks>
@@ -152,7 +152,7 @@ public sealed partial class AmqpClient
         T body,
         string exchange,
         string routingKey = "",
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     ) =>
@@ -179,7 +179,7 @@ public sealed partial class AmqpClient
         T body,
         string exchange,
         string routingKey,
-        Properties? properties,
+        MessageProperties? properties,
         bool mandatory,
         bool confirm,
         CancellationToken cancellationToken
@@ -234,12 +234,12 @@ public sealed partial class AmqpClient
         T body,
         string exchange,
         string routingKey,
-        Properties? properties,
+        MessageProperties? properties,
         bool mandatory,
         CancellationToken cancellationToken
     )
     {
-        (ReadOnlyMemory<byte> bytes, Properties props) = await EncodeAsync(
+        (ReadOnlyMemory<byte> bytes, MessageProperties props) = await EncodeAsync(
                 body,
                 exchange,
                 routingKey,
@@ -374,7 +374,7 @@ public sealed partial class AmqpClient
         T body,
         string exchange,
         string routingKey = "",
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     ) =>
@@ -401,12 +401,12 @@ public sealed partial class AmqpClient
         T body,
         string exchange,
         string routingKey,
-        Properties? properties,
+        MessageProperties? properties,
         bool mandatory,
         CancellationToken cancellationToken
     )
     {
-        (ReadOnlyMemory<byte> bytes, Properties props) = await EncodeAsync(
+        (ReadOnlyMemory<byte> bytes, MessageProperties props) = await EncodeAsync(
                 body,
                 exchange,
                 routingKey,
@@ -424,7 +424,7 @@ public sealed partial class AmqpClient
         ReadOnlyMemory<byte> bytes,
         string exchange,
         string routingKey,
-        Properties props,
+        MessageProperties props,
         bool mandatory,
         CancellationToken cancellationToken
     )
@@ -527,11 +527,11 @@ public sealed partial class AmqpClient
     private AmqpChannel? _forgetChannel;
     private Exception? _forgetLost;
 
-    private async ValueTask<(ReadOnlyMemory<byte>, Properties)> EncodeAsync<T>(
+    private async ValueTask<(ReadOnlyMemory<byte>, MessageProperties)> EncodeAsync<T>(
         T body,
         string exchange,
         string routingKey,
-        Properties? properties,
+        MessageProperties? properties,
         RpcRole rpcRole,
         string? rpcQueue,
         CancellationToken cancellationToken
@@ -540,7 +540,7 @@ public sealed partial class AmqpClient
         ArgumentNullException.ThrowIfNull(exchange);
         ArgumentNullException.ThrowIfNull(routingKey);
         // Copy, because serializers and transforms set properties and the caller may reuse theirs.
-        Properties props = properties is null ? new Properties() : properties with { };
+        MessageProperties props = properties is null ? new() : properties with { };
         props.DeliveryMode ??= 2;
         ReadOnlyMemory<byte> bytes = Codecs.Serialize(body, props);
         if (Codecs.Transforms.Count > 0)
@@ -779,7 +779,7 @@ public sealed partial class AmqpClient
     /// Binds queue <paramref name="queue"/> to <paramref name="exchange"/>. Restored after
     /// reconnects.
     /// </summary>
-    public Task BindAsync(
+    public Task BindQueueAsync(
         string queue,
         string exchange,
         string bindingKey = "",
@@ -795,7 +795,7 @@ public sealed partial class AmqpClient
         );
 
     /// <summary>Removes a queue binding.</summary>
-    public Task UnbindAsync(
+    public Task UnbindQueueAsync(
         string queue,
         string exchange,
         string bindingKey = "",

@@ -40,7 +40,7 @@ public class MalformedInputTests
     public async Task Gzip_decode_of_a_tiny_body_with_a_small_limit_works()
     {
         var gzip = new GzipTransform { MaxDecompressedBytes = 1024 };
-        var props = new Properties { ContentEncoding = "gzip" };
+        var props = new MessageProperties { ContentEncoding = "gzip" };
         var context = new MessageContext(props, "", "q");
         var encoded = await gzip.EncodeAsync(
             "hello"u8.ToArray(),

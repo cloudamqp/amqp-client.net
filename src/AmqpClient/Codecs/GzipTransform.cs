@@ -30,7 +30,7 @@ public sealed class GzipTransform : IMessageTransform
     )
     {
         ArgumentNullException.ThrowIfNull(context);
-        Properties p = context.Properties;
+        MessageProperties p = context.Properties;
         if (p.ContentEncoding is null && CompressAll)
             p.ContentEncoding = "gzip";
         if (p.ContentEncoding != "gzip")

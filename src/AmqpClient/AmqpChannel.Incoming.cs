@@ -29,7 +29,7 @@ public sealed partial class AmqpChannel
     private uint _contentMessageCount;
     private ushort _contentReplyCode;
     private string _contentReplyText = "";
-    private Properties? _contentProperties;
+    private MessageProperties? _contentProperties;
     private MessageDecodeException? _contentPropertiesError;
     private byte[] _contentBody = [];
     private int _contentReceived;
@@ -149,7 +149,7 @@ public sealed partial class AmqpChannel
     {
         // Registered here on the read loop, before the next frame, so deliveries right behind
         // consume-ok aren't lost.
-        consumer.Tag = tag;
+        consumer.ConsumerTag = tag;
         _consumers[tag] = consumer;
         return consumer;
     }
@@ -338,13 +338,13 @@ public sealed partial class AmqpChannel
         Exception? error;
         try
         {
-            _contentProperties = Properties.Decode(ref r, out error);
+            _contentProperties = MessageProperties.Decode(ref r, out error);
         }
 #pragma warning disable CA1031 // The frame is intact, so bad properties cost only this message
         catch (Exception e)
 #pragma warning restore CA1031
         {
-            _contentProperties = new Properties();
+            _contentProperties = new MessageProperties();
             error = e;
         }
         _contentPropertiesError = error is null
@@ -378,7 +378,7 @@ public sealed partial class AmqpChannel
 
     private void CompleteContent()
     {
-        Properties properties = _contentProperties!;
+        MessageProperties properties = _contentProperties!;
         byte[] body = _contentBody;
         ContentKind kind = _contentKind;
         _contentKind = ContentKind.None;
@@ -398,7 +398,7 @@ public sealed partial class AmqpChannel
         }
     }
 
-    private void Deliver(Properties properties, byte[] body)
+    private void Deliver(MessageProperties properties, byte[] body)
     {
         string tag = _contentConsumerTag!;
         if (!_consumers.TryGetValue(tag, out AmqpConsumer? consumer))
@@ -421,7 +421,7 @@ public sealed partial class AmqpChannel
         );
     }
 
-    private void CompleteGet(Properties properties, byte[] body)
+    private void CompleteGet(MessageProperties properties, byte[] body)
     {
         var message = new Message(
             this,
@@ -442,7 +442,7 @@ public sealed partial class AmqpChannel
         pending.Result.TrySetResult(message);
     }
 
-    private void RaiseReturned(Properties properties, byte[] body)
+    private void RaiseReturned(MessageProperties properties, byte[] body)
     {
         _confirms?.Return(
             _contentReplyCode,

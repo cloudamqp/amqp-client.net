@@ -5,7 +5,7 @@ using CloudAMQP.Amqp.Protocol;
 namespace CloudAMQP.Amqp;
 
 /// <summary>AMQP basic message properties. All are optional.</summary>
-public sealed record Properties
+public sealed record MessageProperties
 {
     /// <summary>MIME type of the body, for example <c>application/json</c>.</summary>
     public string? ContentType { get; set; }
@@ -171,13 +171,13 @@ public sealed record Properties
     /// Decodes flags and property values. A headers table that cannot be decoded is skipped:
     /// <see cref="Headers"/> stays null and <paramref name="headersError"/> has the reason.
     /// </summary>
-    internal static Properties Decode(ref WireReader reader, out Exception? headersError)
+    internal static MessageProperties Decode(ref WireReader reader, out Exception? headersError)
     {
         headersError = null;
         ushort flags = reader.ReadUInt16();
         if (flags == 0)
-            return new Properties();
-        var p = new Properties();
+            return new MessageProperties();
+        var p = new MessageProperties();
         if ((flags & ContentTypeFlag) != 0)
             p.ContentType = reader.ReadShortString();
         if ((flags & ContentEncodingFlag) != 0)

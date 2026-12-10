@@ -1,7 +1,8 @@
 namespace CloudAMQP.Amqp.Tests.Support;
 
 /// <summary>Leaves the body as it is and changes the properties on encode.</summary>
-internal sealed class PropertiesChangingTransform(Action<Properties> change) : IMessageTransform
+internal sealed class PropertiesChangingTransform(Action<MessageProperties> change)
+    : IMessageTransform
 {
     public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
         ReadOnlyMemory<byte> body,

@@ -13,7 +13,7 @@ public sealed partial class AmqpChannel
         ReadOnlyMemory<byte> Body,
         string Exchange,
         string RoutingKey,
-        Properties? Properties,
+        MessageProperties? Properties,
         int PropsSize,
         int ArgsSize,
         bool Mandatory,
@@ -32,7 +32,7 @@ public sealed partial class AmqpChannel
         ReadOnlyMemory<byte> body,
         string exchange,
         string routingKey,
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     ) =>
@@ -76,7 +76,7 @@ public sealed partial class AmqpChannel
         ReadOnlyMemory<byte> body,
         string exchange,
         string routingKey,
-        Properties? properties = null,
+        MessageProperties? properties = null,
         bool mandatory = false,
         CancellationToken cancellationToken = default
     )
@@ -130,7 +130,7 @@ public sealed partial class AmqpChannel
         ReadOnlyMemory<byte> body,
         string exchange,
         string routingKey,
-        Properties? properties,
+        MessageProperties? properties,
         bool mandatory,
         ConfirmWaiter? waiter,
         CancellationToken cancellationToken

@@ -91,14 +91,15 @@ internal sealed class RpcClient
     }
 
     /// <summary>
-    /// Sends a request whose <see cref="Properties.CorrelationId"/> and
-    /// <see cref="Properties.ReplyTo"/> are set, and waits for the reply with that correlation ID.
-    /// The timeout also covers a wait while the broker blocks the connection, before the send.
+    /// Sends a request whose <see cref="MessageProperties.CorrelationId"/> and
+    /// <see cref="MessageProperties.ReplyTo"/> are set, and waits for the reply with that
+    /// correlation ID. The timeout also covers a wait while the broker blocks the connection,
+    /// before the send.
     /// </summary>
     public async Task<Message> CallAsync(
         string queue,
         ReadOnlyMemory<byte> body,
-        Properties properties,
+        MessageProperties properties,
         TimeSpan timeout,
         CancellationToken cancellationToken
     )
@@ -146,8 +147,8 @@ public sealed partial class AmqpClient
     /// <summary>
     /// Sends <paramref name="request"/> to the queue <paramref name="queue"/> and waits for the
     /// reply. Read the reply with <see cref="Message.Parse{T}"/>. The request's
-    /// <see cref="Properties.Expiration"/> is set to <paramref name="timeout"/>, unless it is
-    /// infinite or <paramref name="properties"/> sets a shorter one, so the broker drops or
+    /// <see cref="MessageProperties.Expiration"/> is set to <paramref name="timeout"/>, unless it
+    /// is infinite or <paramref name="properties"/> sets a shorter one, so the broker drops or
     /// dead-letters a request whose caller has given up.
     /// </summary>
     /// <remarks>
@@ -170,7 +171,7 @@ public sealed partial class AmqpClient
         string queue,
         T request,
         TimeSpan? timeout = null,
-        Properties? properties = null,
+        MessageProperties? properties = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -198,7 +199,7 @@ public sealed partial class AmqpClient
         string queue,
         T request,
         TimeSpan? timeout,
-        Properties? properties,
+        MessageProperties? properties,
         string correlationId,
         CancellationToken cancellationToken
     )
@@ -238,7 +239,7 @@ public sealed partial class AmqpClient
         string queue,
         T request,
         TimeSpan? timeout,
-        Properties? properties,
+        MessageProperties? properties,
         string correlationId,
         CancellationToken cancellationToken
     )
@@ -252,7 +253,7 @@ public sealed partial class AmqpClient
                 timeout,
                 "Must not be negative or longer than about 49.7 days"
             );
-        Properties callProperties = (properties ?? new Properties()) with
+        MessageProperties callProperties = (properties ?? new MessageProperties()) with
         {
             CorrelationId = correlationId,
             ReplyTo = RpcClient.ReplyTo,
@@ -271,7 +272,7 @@ public sealed partial class AmqpClient
                     ? properties?.Expiration
                     : ms.ToString(CultureInfo.InvariantCulture),
         };
-        (ReadOnlyMemory<byte> body, Properties props) = await EncodeAsync(
+        (ReadOnlyMemory<byte> body, MessageProperties props) = await EncodeAsync(
                 request,
                 "",
                 queue,
@@ -336,7 +337,7 @@ public sealed partial class AmqpClient
                         .ConfigureAwait(false);
                     if (message.Properties.ReplyTo is not { Length: > 0 } replyTo)
                         return;
-                    var props = new Properties
+                    var props = new MessageProperties
                     {
                         CorrelationId = message.Properties.CorrelationId,
                         DeliveryMode = 1,
@@ -344,7 +345,7 @@ public sealed partial class AmqpClient
                     using var publish = CancellationTokenSource.CreateLinkedTokenSource(
                         StoppingToken
                     );
-                    (ReadOnlyMemory<byte> body, Properties replyProps) = await EncodeAsync(
+                    (ReadOnlyMemory<byte> body, MessageProperties replyProps) = await EncodeAsync(
                             response,
                             "",
                             replyTo,
