@@ -348,7 +348,11 @@ public class PublishTests
         );
         ushort channel = await OpenPublishChannelAsync(broker, client);
         var handled = Wait.Signal();
-        client.Connection!.Blocked += _ => handled.TrySetResult();
+        client.Connection!.Blocked += (_, _) =>
+        {
+            handled.TrySetResult();
+            return Task.CompletedTask;
+        };
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Wait.Ct);
 
         Task publish = client.PublishAsync(
@@ -805,6 +809,25 @@ public class PublishTests
         await Wait.For(confirmed);
         await Wait.For(forgotten);
         broker.Drop();
+    }
+
+    [Fact]
+    public async Task A_failing_event_handler_is_logged_to_the_logger_of_the_client()
+    {
+        var logged = Wait.Signal();
+        await using var broker = new FakeBroker();
+        await using var client = await StartOnAsync(
+            broker,
+            new ClientOptions
+            {
+                Logger = new LogHook("EventHandlerFailed", () => logged.TrySetResult()),
+            }
+        );
+        client.Connection!.Blocked += (_, _) => throw new InvalidOperationException("boom");
+
+        await BlockAsync(broker, client);
+
+        await Wait.For(logged.Task);
     }
 
     [Fact]

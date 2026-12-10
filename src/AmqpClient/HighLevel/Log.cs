@@ -148,4 +148,7 @@ internal static partial class Log
         ushort replyCode,
         string replyText
     );
+
+    [LoggerMessage(24, LogLevel.Error, "AMQP event handler failed")]
+    public static partial void EventHandlerFailed(ILogger logger, Exception error);
 }

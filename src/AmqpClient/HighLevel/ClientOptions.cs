@@ -15,21 +15,23 @@ public sealed record ClientOptions
     /// <summary>
     /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
     /// restored. A subscription that the broker refused can still be trying to start again. The
-    /// client is usable inside the callback. Exceptions are logged.
+    /// client is usable inside the callback. The token is cancelled when the client stops.
+    /// Exceptions are logged.
     /// </summary>
     /// <remarks>
     /// If the connection drops while the callback runs, client calls inside it throw
     /// <see cref="ConnectionClosedException"/> instead of waiting for the reconnect. The client
     /// reconnects when the callback returns, and then runs it again.
     /// </remarks>
-    public Func<AmqpClient, Task>? OnConnected { get; init; }
+    public Func<AmqpClient, CancellationToken, Task>? OnConnected { get; init; }
 
     /// <summary>
     /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached. The
     /// client is stopped by then, and its subscriptions end with a
-    /// <see cref="ConnectionClosedException"/>. Exceptions are logged.
+    /// <see cref="ConnectionClosedException"/>. The client awaits the task, and
+    /// <see cref="AmqpClient.StopAsync"/> waits for it. Exceptions are logged.
     /// </summary>
-    public Action<Exception>? OnFailed { get; init; }
+    public Func<Exception, Task>? OnFailed { get; init; }
 
     /// <summary>
     /// Consecutive failed reconnects before the client gives up. Null retries forever. A value
@@ -185,9 +187,11 @@ public sealed record SubscribeOptions
 
     /// <summary>
     /// Called when a handler throws or a message can't be decoded, also for each attempt of a
-    /// message that is requeued after a transient decode failure. Exceptions are also logged.
+    /// message that is requeued after a transient decode failure. The client awaits the task
+    /// before it rejects the message, and the worker takes no other message meanwhile. Exceptions
+    /// are also logged.
     /// </summary>
-    public Action<Message, Exception>? OnError { get; init; }
+    public Func<Message, Exception, Task>? OnError { get; init; }
 
     internal RpcRole RpcRole { get; init; }
 }

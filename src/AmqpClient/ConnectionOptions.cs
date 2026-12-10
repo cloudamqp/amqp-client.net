@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.Extensions.Logging;
 
 namespace CloudAMQP.Amqp;
 
@@ -82,6 +83,16 @@ public sealed record ConnectionOptions
     /// FRAME_ERROR when it is larger. Must be 1 to <see cref="Array.MaxLength"/>.
     /// </summary>
     public int MaxMessageSize { get; init; } = 128 * 1024 * 1024;
+
+    /// <summary>
+    /// Logger for exceptions from the handlers of <see cref="AmqpConnection.Blocked"/>,
+    /// <see cref="AmqpConnection.Unblocked"/>, <see cref="AmqpChannel.MessageReturned"/> and
+    /// <see cref="AmqpChannel.Closed"/>. With null they are written to
+    /// <see cref="System.Diagnostics.Trace"/>. <see cref="AmqpClient"/> uses
+    /// <see cref="ClientOptions.Logger"/> when this is null. Not part of <see cref="ToString"/>,
+    /// and <see cref="Parse"/> does not set it.
+    /// </summary>
+    public ILogger? Logger { get; init; }
 
     /// <summary>Parses an <c>amqp://</c> or <c>amqps://</c> URI.</summary>
     /// <remarks>
