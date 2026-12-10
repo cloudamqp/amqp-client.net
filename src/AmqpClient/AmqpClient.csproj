@@ -5,15 +5,10 @@
     <AssemblyName>CloudAMQP.AmqpClient</AssemblyName>
     <PackageId>CloudAMQP.AmqpClient</PackageId>
     <Description>AMQP 0-9-1 client for LavinMQ and RabbitMQ</Description>
-    <Authors>84codes</Authors>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/cloudamqp/amqp-client.net</RepositoryUrl>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="CloudAMQP.AmqpClient.Tests" />
     <InternalsVisibleTo Include="CloudAMQP.AmqpClient.Benchmarks" />
   </ItemGroup>
