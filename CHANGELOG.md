@@ -4,14 +4,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-The first release, as a preview: the API can still change.
+The first release, as a preview: the API can still change. Known limitations: the client logs in only with the PLAIN mechanism, and the low-level API does not reconnect.
 
 ### Added
 
 - `CloudAMQP.AmqpClient`, an AMQP 0-9-1 client for .NET 10 that works with LavinMQ and RabbitMQ.
-- A high-level `AmqpClient` that reconnects and declares its exchanges, queues, bindings and subscriptions again, with publisher confirms, reports of unroutable messages, waits while the broker blocks publishing, stream queues, RPC and message codecs.
+- Requirements: .NET 10. Tested with LavinMQ and RabbitMQ 4.4.
+- A high-level `AmqpClient` that reconnects and declares its exchanges, queues, bindings and subscriptions again, with publisher confirms, reports of unroutable messages, waits while the broker blocks publishing, stream queues and RPC.
+- `PublishAndForgetAsync`, which does not wait for the confirm, and `WaitForConfirmsAsync`, which waits for the confirms of all messages so far.
+- `ConsumeAsync`, which consumes a queue as an `IAsyncEnumerable<Message>`.
+- When a subscription handler throws, the client requeues the message on its first delivery. It rejects the message without requeue when the broker has redelivered it, or when the handler throws `MessageDecodeException`, so the broker dead-letters or discards it. With `RequeueOnReject = false`, it never requeues.
+- Message codecs: JSON and text serializers, your own serializers, and Gzip compression.
 - A low-level `AmqpConnection` and `AmqpChannel`, where each method is 1 AMQP method.
-- TLS, client certificates, and OAuth 2 tokens that the client refreshes before they expire.
+- TLS, client certificates, and a `CredentialsProvider` for OAuth 2 tokens that the client refreshes before they expire, or for passwords that a secrets manager rotates.
 - Encryption of message bodies with AES-256-GCM.
 - OpenTelemetry tracing and metrics.
 - Support for trimming and Native AOT.

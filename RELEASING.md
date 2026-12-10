@@ -5,7 +5,7 @@
 ## Checklist
 
 1. In `CHANGELOG.md`, rename `## [Unreleased]` to the version and date, like `## [0.1.0-preview.1] - 2026-12-20`, and add an empty `## [Unreleased]` above it. In both projects under `src`, move the lines of `PublicAPI.Unshipped.txt` to `PublicAPI.Shipped.txt` (keep the `#nullable enable` line in both), so that the next release shows only what changed since this one. Merge this to `main`.
-2. Tag that commit on `main` and push the tag:
+2. Tag that commit on `main` and push the tag. Nothing checks that the commit is on `main`: the release workflow runs for a `v*` tag on any commit, and the `nuget` environment checks only the tag name. So it is your job to tag the right commit:
 
    ```sh
    git tag v0.1.0-preview.1
