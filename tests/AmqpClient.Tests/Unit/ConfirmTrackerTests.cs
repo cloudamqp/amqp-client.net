@@ -255,6 +255,25 @@ public class ConfirmTrackerTests
     }
 
     [Fact]
+    public async Task A_close_gives_a_returned_publish_its_return()
+    {
+        var tracker = new ConfirmTracker();
+        var returned = new ConfirmWaiter(tracker);
+        tracker.Register(returned, ("", "q"));
+        var other = new ConfirmWaiter(tracker);
+        tracker.Register(other, ("", "r"));
+
+        tracker.Return(312, "NO_ROUTE", "", "q");
+        tracker.Close(new ChannelClosedException(1, 404, "NOT_FOUND", 60, 40));
+
+        var error = await Assert.ThrowsAsync<PublishReturnedException>(async () =>
+            await returned.Task
+        );
+        Assert.Equal(312, error.ReplyCode);
+        await Assert.ThrowsAsync<ChannelClosedException>(async () => await other.Task);
+    }
+
+    [Fact]
     public async Task Close_tells_each_waiter_how_many_publishes_were_unconfirmed()
     {
         var (tracker, w) = WithWaiters(3);

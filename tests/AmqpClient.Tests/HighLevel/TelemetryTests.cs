@@ -115,7 +115,11 @@ public class TelemetryTests
             cancellationToken: Wait.Ct
         );
 
-        await queue.PublishAsync("hi", new Properties { MessageId = "m1" }, Wait.Ct);
+        await queue.PublishAsync(
+            "hi",
+            new Properties { MessageId = "m1" },
+            cancellationToken: Wait.Ct
+        );
         Message message = await Wait.For(handled.Task);
         Activity process = await recorder.SpanAsync($"process {queue.Name}");
 
@@ -214,7 +218,11 @@ public class TelemetryTests
             ["traceparent"] = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
         };
 
-        await queue.PublishAsync("hi", new Properties { Headers = headers }, Wait.Ct);
+        await queue.PublishAsync(
+            "hi",
+            new Properties { Headers = headers },
+            cancellationToken: Wait.Ct
+        );
         Message message = await Wait.For(handled.Task);
         Activity process = await recorder.SpanAsync($"process {queue.Name}");
 
@@ -429,6 +437,46 @@ public class TelemetryTests
                 .Select(m => (string)m.Tags["amqp.client.settle.outcome"]!)
                 .Order()
         );
+    }
+
+    [Fact]
+    public async Task A_returned_publish_ends_its_span_with_an_error_and_is_counted()
+    {
+        using var recorder = new Recorder();
+        await using var client = await Clients.StartAsync();
+        string unbound = Broker.Name("unbound");
+
+        await Assert.ThrowsAsync<PublishReturnedException>(() =>
+            client.PublishAsync(
+                "returned",
+                "amq.direct",
+                unbound,
+                mandatory: true,
+                cancellationToken: Wait.Ct
+            )
+        );
+        await client.PublishAndForgetAsync(
+            "returned",
+            "amq.direct",
+            unbound,
+            mandatory: true,
+            cancellationToken: Wait.Ct
+        );
+        Assert.True(await client.WaitForConfirmsAsync(Wait.Ct));
+
+        Activity publish = Assert.Single(recorder.Spans("publish amq.direct"), a =>
+            a.Status == ActivityStatusCode.Error
+        );
+        Assert.Equal("CloudAMQP.Amqp.PublishReturnedException", publish.GetTagItem("error.type"));
+        Assert.Single(recorder.Measurements("messaging.client.sent.messages", "publish"), m =>
+            Equals(
+                m.Tags.GetValueOrDefault("error.type"),
+                "CloudAMQP.Amqp.PublishReturnedException"
+            )
+        );
+        Measurement confirm = Assert.Single(recorder.Measurements("amqp.client.publish.confirms"));
+        Assert.Equal("ack", confirm.Tags["amqp.client.confirm.outcome"]);
+        Assert.Equal(2, recorder.Measurements("amqp.client.publish.returns").Sum(m => m.Value));
     }
 
     [Fact]

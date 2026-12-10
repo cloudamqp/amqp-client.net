@@ -60,19 +60,25 @@ public sealed class AmqpQueue
 
     /// <summary>
     /// Publishes to this queue through the default exchange and waits for the broker's confirm.
+    /// With <c>mandatory</c>, see <see cref="AmqpClient.PublishAsync"/>.
     /// </summary>
     public Task PublishAsync<T>(
         T body,
         Properties? properties = null,
+        bool mandatory = false,
         CancellationToken cancellationToken = default
-    ) => Client.PublishAsync(body, "", Name, properties, cancellationToken);
+    ) => Client.PublishAsync(body, "", Name, properties, mandatory, cancellationToken);
 
-    /// <summary>Publishes to this queue without waiting for a confirm.</summary>
+    /// <summary>
+    /// Publishes to this queue without waiting for a confirm. With <c>mandatory</c>, see
+    /// <see cref="AmqpClient.PublishAndForgetAsync"/>.
+    /// </summary>
     public Task PublishAndForgetAsync<T>(
         T body,
         Properties? properties = null,
+        bool mandatory = false,
         CancellationToken cancellationToken = default
-    ) => Client.PublishAndForgetAsync(body, "", Name, properties, cancellationToken);
+    ) => Client.PublishAndForgetAsync(body, "", Name, properties, mandatory, cancellationToken);
 
     /// <summary>
     /// Consumes with <paramref name="handler"/>. A message is acked when the handler returns and

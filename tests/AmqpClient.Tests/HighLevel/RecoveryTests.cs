@@ -423,7 +423,13 @@ public class RecoveryTests
 
         proxy.Cut();
         await Wait.UntilAsync(() => connects() == 2, "a reconnect");
-        await direct.PublishAsync("to the highest priority", "", queue.Name, null, Wait.Ct);
+        await direct.PublishAsync(
+            "to the highest priority",
+            "",
+            queue.Name,
+            null,
+            cancellationToken: Wait.Ct
+        );
 
         Assert.Equal("restored", await Wait.For(receiver.Task));
     }
