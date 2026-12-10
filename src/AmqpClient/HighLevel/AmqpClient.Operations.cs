@@ -251,6 +251,14 @@ public sealed partial class AmqpClient
     /// The client is stopped, or the connection closed during the call. If the connection closed
     /// after the message was sent, the broker may or may not have the message.
     /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="routingKey"/> is longer than 255 UTF-8 bytes,
+    /// or the properties do not fit in 1 frame.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A header has a value of a type that AMQP cannot encode, or the serializer does not support
+    /// <typeparamref name="T"/>.
+    /// </exception>
     /// <example>
     /// <code language="csharp">
     /// try
@@ -506,6 +514,14 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="routingKey"/> is longer than 255 UTF-8 bytes,
+    /// or the properties do not fit in 1 frame.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// A header has a value of a type that AMQP cannot encode, or the serializer does not support
+    /// <typeparamref name="T"/>.
     /// </exception>
     public Task PublishAndForgetAsync<T>(
         T body,
@@ -963,6 +979,14 @@ public sealed partial class AmqpClient
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
     /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="bindingKey"/> is null, or longer than 255
+    /// UTF-8 bytes.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task BindQueueAsync(
         string queue,
         string exchange,
@@ -990,6 +1014,14 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="bindingKey"/> is null, or longer than 255
+    /// UTF-8 bytes.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
     /// </exception>
     public Task UnbindQueueAsync(
         string queue,
@@ -1025,6 +1057,10 @@ public sealed partial class AmqpClient
     /// <exception cref="ChannelClosedException">
     /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
     /// (PRECONDITION_FAILED).
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="source"/> or <paramref name="bindingKey"/> is null, or longer than 255
+    /// UTF-8 bytes.
     /// </exception>
     public async Task BindExchangeAsync(
         string destination,
@@ -1062,6 +1098,10 @@ public sealed partial class AmqpClient
     /// <exception cref="ChannelClosedException">
     /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
     /// (PRECONDITION_FAILED).
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="source"/> or <paramref name="bindingKey"/> is null, or longer than 255
+    /// UTF-8 bytes.
     /// </exception>
     public async Task UnbindExchangeAsync(
         string destination,

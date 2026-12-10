@@ -239,6 +239,10 @@ public sealed class AmqpQueue
     /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
     /// (PRECONDITION_FAILED).
     /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="bindingKey"/> is null, or longer than 255
+    /// UTF-8 bytes.
+    /// </exception>
     public async Task<AmqpQueue> BindAsync(
         string exchange,
         string bindingKey = "",
@@ -287,6 +291,10 @@ public sealed class AmqpQueue
     /// <exception cref="ChannelClosedException">
     /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
     /// (PRECONDITION_FAILED).
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="exchange"/> or <paramref name="bindingKey"/> is null, or longer than 255
+    /// UTF-8 bytes.
     /// </exception>
     public async Task<AmqpQueue> UnbindAsync(
         string exchange,
