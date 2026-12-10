@@ -103,7 +103,7 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// <param name="reason">Reply text of channel.close.</param>
     /// <param name="code">Reply code of channel.close.</param>
     /// <param name="cancellationToken">
-    /// Ends the wait for the broker: for room in the write buffer and for close-ok. The channel is
+    /// Ends the wait of the caller: for room in the write buffer and for close-ok. The channel is
     /// closed anyway.
     /// </param>
     /// <exception cref="TimeoutException">
@@ -112,9 +112,9 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken"/> was cancelled before the broker answered. The channel
-    /// is closed anyway, and its ID is not used again on this connection. If the write buffer was
-    /// full, channel.close is not sent, and the broker keeps the channel until the connection
-    /// closes.
+    /// is closed anyway. If channel.close is sent already, the ID is not used again on this
+    /// connection. If the close waited for room in the write buffer, channel.close is sent when
+    /// the buffer has room, and the ID is free again after the broker's close-ok.
     /// </exception>
     public Task CloseAsync(
         string reason = "",
@@ -172,6 +172,12 @@ public sealed partial class AmqpChannel : IAsyncDisposable
         catch (ConnectionClosedException)
         {
             await _closeOk.Task.WaitAsync(CloseTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref _closing) is null)
+        {
+            if (OnClosed(closing))
+                _ = AbortAsync(closing, reason, code);
+            throw;
         }
         finally
         {

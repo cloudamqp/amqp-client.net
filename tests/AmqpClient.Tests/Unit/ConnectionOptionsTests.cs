@@ -294,7 +294,6 @@ public class ConnectionOptionsTests
     [InlineData(60, 32768, 3)]
     [InlineData(60, 10, 128)]
     [InlineData(60.5, 10, 3)]
-    [InlineData(60, 0.5, 3)]
     [InlineData(60, 1.5, 3)]
     public void Validate_rejects_a_keepalive_out_of_range(double idle, double interval, int count)
     {

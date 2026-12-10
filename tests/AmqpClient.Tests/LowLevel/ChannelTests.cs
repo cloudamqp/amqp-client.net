@@ -187,6 +187,33 @@ public class ChannelTests : LowLevelTest
         Assert.False(conn.IsClosed);
     }
 
+    [Fact]
+    public async Task A_close_cancelled_on_a_full_write_buffer_is_sent_later_with_its_reason()
+    {
+        await using var broker = new FakeBroker();
+        await broker.ConnectAsync(Ct);
+        AmqpChannel publishing = await broker.OpenChannelAsync(Ct);
+        AmqpChannel ch = await broker.OpenChannelAsync(Ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task publisher = await PublishUntilBlockedAsync(publishing, "q", stop.Token);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        Task closing = ch.CloseAsync("bye", 320, cts.Token);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(closing));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
+
+        FakeBroker.Frame frame;
+        do frame = await broker.ReadAsync(Ct);
+        while (frame.Method != Method.ChannelClose);
+        Assert.Equal(ch.Id, frame.Channel);
+        Assert.Equal(
+            [.. FakeBroker.U16(320), .. FakeBroker.ShortString("bye"), 0, 0, 0, 0],
+            frame.Payload[4..]
+        );
+    }
+
     [Theory]
     [InlineData("", null, null, null, false, 0b1100)]
     [InlineData("q", null, null, null, false, 0b0010)]

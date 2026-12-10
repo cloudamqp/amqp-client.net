@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Security.Authentication;
 using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.HighLevel;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -323,7 +324,7 @@ public class FailureTests : LowLevelTest
     }
 
     [Fact]
-    public async Task Channel_CloseAsync_with_a_cancelled_token_returns_when_the_write_buffer_is_full()
+    public async Task Channel_CloseAsync_cancelled_on_a_full_write_buffer_sends_the_close_later()
     {
         await using var proxy = new TcpProxy();
         ConnectionOptions options = ConnectionOptions.Parse(proxy.Uri("?heartbeat=0")) with
@@ -331,11 +332,17 @@ public class FailureTests : LowLevelTest
             MaxPendingWriteBytes = 256 * 1024,
         };
         AmqpConnection conn = await ConnectAsync(options);
-        conn.CloseTimeout = TimeSpan.FromSeconds(1);
         AmqpChannel publishing = await conn.OpenChannelAsync(Ct);
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
-        proxy.Freeze();
-        Task publisher = await PublishUntilBlockedAsync(publishing, Broker.Name("nowhere"), Ct);
+        string queue = await TempQueueAsync(publishing);
+        await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        proxy.FreezeRequests();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task publisher = await PublishUntilBlockedAsync(
+            publishing,
+            Broker.Name("nowhere"),
+            stop.Token
+        );
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
 
         Task closing = ch.CloseAsync(cancellationToken: cts.Token);
@@ -344,8 +351,23 @@ public class FailureTests : LowLevelTest
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(closing));
         Assert.True(ch.IsClosed);
         Assert.False(conn.IsClosed);
-        await Within(conn.CloseAsync(cancellationToken: Ct));
-        await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
+        proxy.Unfreeze();
+        await Wait.UntilAsync(
+            async () =>
+                (
+                    await publishing.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct)
+                ).ConsumerCount == 0,
+            "the broker to cancel the consumer"
+        );
+        for (int i = 0; i < 10; i++)
+            await PublishConfirmedAsync(publishing, "", queue);
+        Assert.Equal(10u, await MessageCountAsync(publishing, queue));
+        await Wait.UntilAsync(
+            () => conn.GetChannel(ch.Id) is null,
+            "the close-ok to release the channel ID"
+        );
     }
 
     [Fact]
