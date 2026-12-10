@@ -140,11 +140,11 @@ public sealed partial class AmqpChannel : IAsyncDisposable
     /// The broker did not answer within 30 seconds. The channel is closed anyway, and its ID is
     /// not used again on this connection.
     /// </exception>
-    /// <exception cref="OperationCanceledException"> <paramref name="cancellationToken"/> was
-    /// cancelled before the broker answered. The channel is closed anyway. If <c>channel.close</c>
-    /// is sent already, the ID is not used again on this connection. If the close waited for room
-    /// in the write buffer, <c>channel.close</c> is sent when
-    /// the buffer has room, and the ID is free again after the broker's close-ok.
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was cancelled before the broker answered. The channel
+    /// is closed anyway. If <c>channel.close</c> is sent already, the ID is not used again on this
+    /// connection. If the close waited for room in the write buffer, <c>channel.close</c> is sent
+    /// when the buffer has room, and the ID is free again after the broker's close-ok.
     /// </exception>
     /// <returns>A task that completes when the channel is closed.</returns>
     public Task CloseAsync(

@@ -7,29 +7,29 @@ The `CloudAMQP.AmqpClient` package. Start with <xref:CloudAMQP.Amqp.AmqpClient>.
 **High-level API.** It reconnects and declares its topology again after a reconnect.
 
 - <xref:CloudAMQP.Amqp.AmqpClient>, with <xref:CloudAMQP.Amqp.ClientOptions>
+- <xref:CloudAMQP.Amqp.Credentials>, for OAuth 2 tokens and rotated passwords
 - <xref:CloudAMQP.Amqp.AmqpQueue> and <xref:CloudAMQP.Amqp.AmqpExchange>, with <xref:CloudAMQP.Amqp.QueueOptions> and <xref:CloudAMQP.Amqp.ExchangeOptions>
 - <xref:CloudAMQP.Amqp.Subscription>, with <xref:CloudAMQP.Amqp.SubscribeOptions>
-- <xref:CloudAMQP.Amqp.RpcRole>
 
 **Low-level API.** Each method is 1 AMQP method. It does not reconnect.
 
 - <xref:CloudAMQP.Amqp.AmqpConnection>
 - <xref:CloudAMQP.Amqp.AmqpChannel>, <xref:CloudAMQP.Amqp.AmqpConsumer> and <xref:CloudAMQP.Amqp.QueueDeclareResult>
+- <xref:CloudAMQP.Amqp.ReturnedMessage>
 
 **Connection settings.** Both APIs use these types.
 
 - <xref:CloudAMQP.Amqp.ConnectionOptions> and <xref:CloudAMQP.Amqp.TcpKeepalive>
-- <xref:CloudAMQP.Amqp.Credentials>, for OAuth 2 tokens and rotated passwords
 
 **Messages.** Both APIs use these types.
 
-- <xref:CloudAMQP.Amqp.Message>, <xref:CloudAMQP.Amqp.MessageProperties> and <xref:CloudAMQP.Amqp.ReturnedMessage>
+- <xref:CloudAMQP.Amqp.Message> and <xref:CloudAMQP.Amqp.MessageProperties>
 
 **Serialization, compression and encryption.**
 
 - <xref:CloudAMQP.Amqp.MessageCodecs>
 - Serializers: <xref:CloudAMQP.Amqp.IMessageSerializer>, <xref:CloudAMQP.Amqp.JsonMessageSerializer> and <xref:CloudAMQP.Amqp.TextMessageSerializer>
-- Transforms: <xref:CloudAMQP.Amqp.IMessageTransform>, <xref:CloudAMQP.Amqp.MessageContext>, <xref:CloudAMQP.Amqp.GzipTransform> and <xref:CloudAMQP.Amqp.AesGcmEncryption>
+- Transforms: <xref:CloudAMQP.Amqp.IMessageTransform>, <xref:CloudAMQP.Amqp.MessageContext>, <xref:CloudAMQP.Amqp.RpcRole>, <xref:CloudAMQP.Amqp.GzipTransform> and <xref:CloudAMQP.Amqp.AesGcmEncryption>
 - Encryption keys: <xref:CloudAMQP.Amqp.IEncryptionKeyProvider> and <xref:CloudAMQP.Amqp.StaticKeyRing>
 
 **Errors.** All exceptions derive from <xref:CloudAMQP.Amqp.AmqpException>.

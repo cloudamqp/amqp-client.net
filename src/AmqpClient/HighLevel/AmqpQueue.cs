@@ -120,7 +120,7 @@ public sealed class AmqpQueue
     /// </summary>
     /// <remarks>
     /// A message is acked when the handler returns and rejected when it throws. See
-    /// <see cref="AmqpClient.SubscribeAsync"/> for the details and the exceptions.
+    /// <see cref="AmqpClient.SubscribeAsync"/> for the details.
     /// </remarks>
     /// <param name="handler">Runs for each message.</param>
     /// <param name="options">Settings for the subscription. Null uses the defaults.</param>
@@ -218,6 +218,10 @@ public sealed class AmqpQueue
     /// <param name="noAck">True makes the broker remove the message when it sends it.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The message, or null when the queue is empty.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task<Message?> GetAsync(
         bool noAck = false,
         CancellationToken cancellationToken = default
@@ -231,6 +235,10 @@ public sealed class AmqpQueue
     /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>This queue, after the broker has made the binding.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public async Task<AmqpQueue> BindAsync(
         string exchange,
         string bindingKey = "",
@@ -253,6 +261,10 @@ public sealed class AmqpQueue
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>This queue, after the broker has made the binding.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="exchange"/> is null.</exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task<AmqpQueue> BindAsync(
         AmqpExchange exchange,
         string bindingKey = "",
@@ -272,6 +284,10 @@ public sealed class AmqpQueue
     /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>This queue, after the broker has removed the binding.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public async Task<AmqpQueue> UnbindAsync(
         string exchange,
         string bindingKey = "",
@@ -292,6 +308,10 @@ public sealed class AmqpQueue
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>This queue, after the broker has removed the binding.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="exchange"/> is null.</exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task<AmqpQueue> UnbindAsync(
         AmqpExchange exchange,
         string bindingKey = "",
@@ -308,14 +328,28 @@ public sealed class AmqpQueue
     /// <summary>Removes all ready messages.</summary>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The number of messages that the broker removed.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task<uint> PurgeAsync(CancellationToken cancellationToken = default) =>
         Client.PurgeQueueAsync(Name, cancellationToken);
 
     /// <summary>Deletes the queue and stops restoring it.</summary>
-    /// <param name="ifUnused">True deletes the queue only if it has no consumers.</param>
-    /// <param name="ifEmpty">True deletes the queue only if it has no messages.</param>
+    /// <param name="ifUnused">
+    /// True deletes the queue only if it has no consumers. Otherwise the broker refuses with 406
+    /// (PRECONDITION_FAILED).
+    /// </param>
+    /// <param name="ifEmpty">
+    /// True deletes the queue only if it has no messages. Otherwise the broker refuses with 406
+    /// (PRECONDITION_FAILED).
+    /// </param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The number of messages that the queue held.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task<uint> DeleteAsync(
         bool ifUnused = false,
         bool ifEmpty = false,

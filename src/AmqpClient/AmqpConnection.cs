@@ -479,6 +479,9 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// frame.
     /// </exception>
     /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
+    /// <exception cref="AmqpProtocolException">
+    /// The connection closed because of a protocol error while the call waited for the reply.
+    /// </exception>
     public async Task UpdateSecretAsync(
         string secret,
         string reason,

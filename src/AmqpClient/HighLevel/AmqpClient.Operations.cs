@@ -39,6 +39,10 @@ public sealed partial class AmqpClient
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
     /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     /// <example>
     /// <code language="csharp">
     /// AmqpQueue orders = await client.QueueAsync("orders");
@@ -91,6 +95,10 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
     /// </exception>
     public async Task<AmqpExchange> ExchangeAsync(
         string name,
@@ -240,7 +248,8 @@ public sealed partial class AmqpClient
     /// <see cref="StartAsync"/> was not called, or it failed.
     /// </exception>
     /// <exception cref="ConnectionClosedException">
-    /// The client is stopped, or the connection closed during the call.
+    /// The client is stopped, or the connection closed during the call. If the connection closed
+    /// after the message was sent, the broker may or may not have the message.
     /// </exception>
     /// <example>
     /// <code language="csharp">
@@ -792,6 +801,10 @@ public sealed partial class AmqpClient
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
     /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task<Message?> GetAsync(
         string queue,
         bool noAck = false,
@@ -1009,6 +1022,10 @@ public sealed partial class AmqpClient
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
     /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public async Task BindExchangeAsync(
         string destination,
         string source,
@@ -1041,6 +1058,10 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
     /// </exception>
     public async Task UnbindExchangeAsync(
         string destination,
@@ -1079,6 +1100,10 @@ public sealed partial class AmqpClient
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
     /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public async Task<uint> PurgeQueueAsync(
         string queue,
         CancellationToken cancellationToken = default
@@ -1097,8 +1122,14 @@ public sealed partial class AmqpClient
 
     /// <summary>Deletes a queue and stops restoring it.</summary>
     /// <param name="queue">The name of the queue.</param>
-    /// <param name="ifUnused">True deletes the queue only if it has no consumers.</param>
-    /// <param name="ifEmpty">True deletes the queue only if it has no messages.</param>
+    /// <param name="ifUnused">
+    /// True deletes the queue only if it has no consumers. Otherwise the broker refuses with 406
+    /// (PRECONDITION_FAILED).
+    /// </param>
+    /// <param name="ifEmpty">
+    /// True deletes the queue only if it has no messages. Otherwise the broker refuses with 406
+    /// (PRECONDITION_FAILED).
+    /// </param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The number of messages that the queue held.</returns>
     /// <exception cref="InvalidOperationException">
@@ -1106,6 +1137,10 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
     /// </exception>
     public async Task<uint> DeleteQueueAsync(
         string queue,
@@ -1130,7 +1165,10 @@ public sealed partial class AmqpClient
 
     /// <summary>Deletes an exchange and stops restoring it.</summary>
     /// <param name="exchange">The name of the exchange.</param>
-    /// <param name="ifUnused">True deletes the exchange only if it has no bindings.</param>
+    /// <param name="ifUnused">
+    /// True deletes the exchange only if it has no bindings. Otherwise the broker refuses with 406
+    /// (PRECONDITION_FAILED).
+    /// </param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>A task that completes when the broker has deleted the exchange.</returns>
     /// <exception cref="InvalidOperationException">
@@ -1138,6 +1176,10 @@ public sealed partial class AmqpClient
     /// </exception>
     /// <exception cref="ConnectionClosedException">
     /// The client is stopped, or the connection closed during the call.
+    /// </exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
     /// </exception>
     public async Task DeleteExchangeAsync(
         string exchange,

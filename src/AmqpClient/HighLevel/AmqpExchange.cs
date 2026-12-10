@@ -119,6 +119,10 @@ public sealed class AmqpExchange
     /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>This exchange, after the broker has made the binding.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public async Task<AmqpExchange> BindAsync(
         string source,
         string bindingKey = "",
@@ -140,6 +144,10 @@ public sealed class AmqpExchange
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>This exchange, after the broker has made the binding.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task<AmqpExchange> BindAsync(
         AmqpExchange source,
         string bindingKey = "",
@@ -159,6 +167,10 @@ public sealed class AmqpExchange
     /// <param name="arguments">Binding arguments, for example for a headers exchange.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>This exchange, after the broker has removed the binding.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public async Task<AmqpExchange> UnbindAsync(
         string source,
         string bindingKey = "",
@@ -173,9 +185,16 @@ public sealed class AmqpExchange
     }
 
     /// <summary>Deletes the exchange and stops restoring it.</summary>
-    /// <param name="ifUnused">True deletes the exchange only if it has no bindings.</param>
+    /// <param name="ifUnused">
+    /// True deletes the exchange only if it has no bindings. Otherwise the broker refuses with 406
+    /// (PRECONDITION_FAILED).
+    /// </param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>A task that completes when the broker has deleted the exchange.</returns>
+    /// <exception cref="ChannelClosedException">
+    /// The broker refused the call, for example with 404 (NOT_FOUND) or 406
+    /// (PRECONDITION_FAILED).
+    /// </exception>
     public Task DeleteAsync(bool ifUnused = false, CancellationToken cancellationToken = default) =>
         Client.DeleteExchangeAsync(Name, ifUnused, cancellationToken);
 

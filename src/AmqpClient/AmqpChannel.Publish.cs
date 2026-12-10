@@ -100,7 +100,8 @@ public sealed partial class AmqpChannel
     /// message to a queue.
     /// </param>
     /// <param name="cancellationToken">
-    /// Cancels the wait for room in the write buffer and for the confirm.
+    /// Cancels the wait for room in the write buffer and for the confirm. When the call turns on
+    /// confirm mode, a cancel after <c>confirm.select</c> is sent closes the channel.
     /// </param>
     /// <returns>A task that completes when the broker acks the message.</returns>
     /// <exception cref="PublishNackedException">The broker nacked the message.</exception>

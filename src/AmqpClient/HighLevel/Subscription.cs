@@ -16,8 +16,9 @@ namespace CloudAMQP.Amqp;
 /// The subscription runs on its own channel. It starts again on the new connection after a
 /// reconnect, or on a new channel when its channel closes. If the broker refuses that, for
 /// example because another consumer holds the queue for a moment or because the queue is gone,
-/// the subscription tries again with the reconnect backoff. By default it keeps trying until it is cancelled or the client stops. With
-/// <see cref="ClientOptions.MaxRetries"/> it stops after that many refused attempts.
+/// the subscription tries again with the reconnect backoff. By default it keeps trying until it
+/// is cancelled or the client stops. With <see cref="ClientOptions.MaxRetries"/> it stops after
+/// that many refused attempts.
 /// </remarks>
 public sealed class Subscription : IAsyncDisposable
 {

@@ -95,11 +95,11 @@ public sealed record ClientOptions
     /// <remarks>
     /// <para>
     /// Use it for a password that expires, such as an OAuth 2 access token. When the credentials
-    /// have an <see cref="Credentials.ExpiresAt"/>, the client calls it again on the open connection when
-    /// 80 % of the time from the call to that expiry has passed, and sends the new password with
-    /// <see cref="AmqpConnection.UpdateSecretAsync"/>. This starts when the connection opens,
-    /// before the topology is restored and <see cref="OnConnected"/> runs. The token is cancelled
-    /// when the client stops, and in a refresh also when the connection closes.
+    /// have an <see cref="Credentials.ExpiresAt"/>, the client calls it again on the open
+    /// connection when 80 % of the time from the call to that expiry has passed, and sends the new
+    /// password with <see cref="AmqpConnection.UpdateSecretAsync"/>. This starts when the
+    /// connection opens, before the topology is restored and <see cref="OnConnected"/> runs. The
+    /// token is cancelled when the client stops, and in a refresh also when the connection closes.
     /// </para>
     /// <para>
     /// An exception from the callback fails <see cref="AmqpClient.StartAsync"/> on the first
@@ -202,8 +202,8 @@ public sealed record SubscribeOptions
     /// Consumer arguments, for example <c>x-priority</c> or <c>x-stream-offset</c>.
     /// </summary>
     /// <remarks>
-    /// On a stream, after a reconnect, the subscription starts at the first message it read and has not
-    /// settled or has requeued, or after the last settled one, instead of at the
+    /// On a stream, after a reconnect, the subscription starts at the first message it read and has
+    /// not settled or has requeued, or after the last settled one, instead of at the
     /// <c>x-stream-offset</c> given here. When the broker tracks the offset, the client leaves the
     /// offset to the broker: with a <see cref="ConsumerTag"/> and no <c>x-stream-offset</c>, or
     /// with <c>x-stream-automatic-offset-tracking</c>.
