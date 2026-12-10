@@ -6,13 +6,22 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 namespace CloudAMQP.Amqp;
 
 /// <summary>
-/// Reports the connection of the registered <see cref="AmqpClient"/>: healthy while connected,
-/// degraded while it connects or reconnects, and the registration's failure status (unhealthy by
-/// default) when it is not started, stopped, or gave up after
-/// <see cref="ClientOptions.MaxRetries"/>.
+/// A health check that reports the connection state of the registered <see cref="AmqpClient"/>.
 /// </summary>
+/// <remarks>
+/// <para>This type is in the <c>CloudAMQP.AmqpClient.Hosting</c> package. It uses the
+/// <see cref="AmqpClient"/> that <c>AddAmqpClient</c> registers (see
+/// <see cref="Microsoft.Extensions.DependencyInjection.AmqpClientServiceCollectionExtensions"/>).
+/// <c>AddAmqpClient</c> does not add the health check. Add it with
+/// <c>AddHealthChecks().AddCheck&lt;AmqpClientHealthCheck&gt;()</c>, as in the example.</para>
+/// <para>The check reports healthy while the client is connected, and degraded while it connects
+/// or reconnects. It reports the failure status of the registration (unhealthy by default) when
+/// the client is not started, is stopped, or gave up after
+/// <see cref="ClientOptions.MaxRetries"/>.</para>
+/// </remarks>
+/// <param name="client">The client to check.</param>
 /// <example>
-/// <code>
+/// <code language="csharp">
 /// builder.Services.AddHealthChecks().AddCheck&lt;AmqpClientHealthCheck&gt;("amqp");
 /// </code>
 /// </example>

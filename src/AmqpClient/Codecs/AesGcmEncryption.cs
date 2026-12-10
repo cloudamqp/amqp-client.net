@@ -20,26 +20,38 @@ public interface IEncryptionKeyProvider
     /// <summary>ID of the key to encrypt new messages with.</summary>
     string CurrentKeyId { get; }
 
-    /// <summary>
-    /// Returns the 32-byte AES-256 key with this ID. Cache keys; this runs for every message. A
-    /// key of another length fails the publish with <see cref="InvalidOperationException"/> and
-    /// the decryption with <see cref="MessageDecodeException"/>.
-    /// </summary>
+    /// <summary>Returns the 32-byte AES-256 key with the ID <paramref name="keyId"/>.</summary>
+    /// <param name="keyId">
+    /// ID of the key, from <see cref="CurrentKeyId"/> or from a message.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    /// <returns>The 32-byte key.</returns>
     /// <remarks>
-    /// Throw <see cref="MessageDecodeException"/> for a key ID that does not exist, as
-    /// <see cref="StaticKeyRing"/> does: the message can never be decrypted, so the client rejects
+    /// <para>This method runs for every message, so cache the keys. A key of another length fails
+    /// the publish with <see cref="InvalidOperationException"/> and the decryption with
+    /// <see cref="MessageDecodeException"/>.</para>
+    /// <para>Throw <see cref="MessageDecodeException"/> for a key ID that does not exist, as
+    /// <see cref="StaticKeyRing"/> does. The message can never be decrypted, so the client rejects
     /// it without requeue. <see cref="CryptographicException"/> and
-    /// <see cref="System.IO.InvalidDataException"/> count the same. Any other exception counts as a transient failure, for example when a
-    /// key management service does not answer: a subscription waits and requeues the message, as
-    /// described on <see cref="IMessageTransform.DecodeAsync"/>.
+    /// <see cref="System.IO.InvalidDataException"/> count the same. Any other exception counts as
+    /// a transient failure, for example when a key management service does not answer. A
+    /// subscription then waits and requeues the message, as described on
+    /// <see cref="IMessageTransform.DecodeAsync"/>.</para>
     /// </remarks>
     ValueTask<ReadOnlyMemory<byte>> GetKeyAsync(string keyId, CancellationToken cancellationToken);
 }
 
-/// <summary>
-/// A fixed set of keys in memory. To rotate, add the new key, make it current, and keep the old
+/// <summary>A fixed set of encryption keys in memory.</summary>
+/// <remarks>
+/// To rotate keys, add the new key and set <see cref="CurrentKeyId"/> to its ID. Keep the old
 /// keys until every message encrypted with them is consumed.
-/// </summary>
+/// </remarks>
+/// <example>
+/// <code language="csharp">
+/// var keys = new StaticKeyRing("key-2026-12", oldKey).Add("key-2027-01", newKey);
+/// keys.CurrentKeyId = "key-2027-01"; // new messages use the new key, old messages still decrypt
+/// </code>
+/// </example>
 public sealed class StaticKeyRing : IEncryptionKeyProvider
 {
     // Concurrent, because keys can be added while publishers and consumers read them
@@ -48,6 +60,11 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
     );
 
     /// <summary>Creates a key ring with one key, which becomes the current key.</summary>
+    /// <param name="keyId">ID of the key. The client sends it with each encrypted message.</param>
+    /// <param name="key">The 32-byte AES-256 key.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="keyId"/> is null or empty, or <paramref name="key"/> is not 32 bytes.
+    /// </exception>
     public StaticKeyRing(string keyId, ReadOnlyMemory<byte> key)
     {
         Add(keyId, key);
@@ -66,6 +83,12 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
     /// <summary>
     /// Adds a key for decryption. Set <see cref="CurrentKeyId"/> to encrypt with it.
     /// </summary>
+    /// <param name="keyId">ID of the key. A key with the same ID is replaced.</param>
+    /// <param name="key">The 32-byte AES-256 key.</param>
+    /// <returns>This key ring, to chain calls.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="keyId"/> is null or empty, or <paramref name="key"/> is not 32 bytes.
+    /// </exception>
     public StaticKeyRing Add(string keyId, ReadOnlyMemory<byte> key)
     {
         ArgumentException.ThrowIfNullOrEmpty(keyId);
@@ -79,6 +102,9 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
     }
 
     /// <inheritdoc/>
+    /// <exception cref="MessageDecodeException">
+    /// No key has the ID <paramref name="keyId"/>.
+    /// </exception>
     public ValueTask<ReadOnlyMemory<byte>> GetKeyAsync(
         string keyId,
         CancellationToken cancellationToken
@@ -100,10 +126,14 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
 /// not sent: each side knows them from the method it calls and the queue it calls or serves. A
 /// ciphertext therefore can't be moved to another RPC call or RPC queue, a plain message can't be
 /// used as an RPC request or reply, and an RPC request can't be sent back as its own reply.</para>
-/// <para>Not authenticated: the exchange and routing key, so dead-lettered messages still decrypt
-/// (an RPC request only with its RPC role and queue); reply-to, because the broker rewrites it for
-/// direct reply-to; timestamp and expiration, because a broker can change them; and the other
-/// properties and headers.</para>
+/// <para>Not authenticated:</para>
+/// <list type="bullet">
+/// <item>The exchange and routing key, so dead-lettered messages still decrypt (an RPC request
+/// only with its RPC role and queue).</item>
+/// <item>Reply-to, because the broker rewrites it for direct reply-to.</item>
+/// <item>Timestamp and expiration, because a broker can change them.</item>
+/// <item>The other properties and headers.</item>
+/// </list>
 /// <para>An unchanged message that is published again to the same destination decrypts again: the
 /// encryption can't detect a replay. A consumer that must not act twice on a message has to
 /// deduplicate, for example by message ID.</para>
@@ -117,6 +147,21 @@ public sealed class StaticKeyRing : IEncryptionKeyProvider
 /// added after this one must not change the authenticated properties. If it does, the publish
 /// fails with <see cref="InvalidOperationException"/>.</para>
 /// </remarks>
+/// <example>
+/// <code language="csharp">
+/// // 32 bytes
+/// byte[] key = Convert.FromBase64String(Environment.GetEnvironmentVariable("AMQP_KEY")!);
+/// var keys = new StaticKeyRing("key-2026-12", key);
+///
+/// var codecs = new MessageCodecs()
+///     .AddTransform(new GzipTransform { CompressAll = true }) // compress first
+///     .AddTransform(new AesGcmEncryption(keys));
+///
+/// var clientOptions = new ClientOptions { Codecs = codecs };
+/// await using var client = new AmqpClient("amqp://localhost", clientOptions);
+/// </code>
+/// </example>
+/// <param name="keys">Supplies the keys to encrypt and decrypt with. Must not be null.</param>
 public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTransform
 {
     /// <summary>Header that names the algorithm.</summary>
@@ -136,16 +181,23 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
         ?? throw new ArgumentNullException(nameof(keys));
 
     /// <summary>Creates the transform with a single key.</summary>
+    /// <param name="keyId">ID of the key. The client sends it with each encrypted message.</param>
+    /// <param name="key">The 32-byte AES-256 key.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="keyId"/> is null or empty, or <paramref name="key"/> is not 32 bytes.
+    /// </exception>
     public AesGcmEncryption(string keyId, ReadOnlyMemory<byte> key)
         : this(new StaticKeyRing(keyId, key)) { }
 
-    /// <summary>
-    /// Fail on messages that are not encrypted. Default true, so a plaintext message can't be
-    /// mistaken for a verified one.
-    /// </summary>
+    /// <summary>Fail on messages that are not encrypted. Default <c>true</c>.</summary>
+    /// <remarks>
+    /// With the default, a plaintext message can't be mistaken for a verified one.
+    /// </remarks>
     public bool RequireEncryption { get; init; } = true;
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">The current key is not 32 bytes.</exception>
     public async ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
         ReadOnlyMemory<byte> body,
         MessageContext context,
@@ -184,6 +236,12 @@ public sealed class AesGcmEncryption(IEncryptionKeyProvider keys) : IMessageTran
     }
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
+    /// <exception cref="MessageDecodeException">
+    /// The message is not encrypted and <see cref="RequireEncryption"/> is <c>true</c>, has an
+    /// unknown algorithm, has no key ID, or is too short. Also when its key is not 32 bytes, or
+    /// the body does not decrypt with the key.
+    /// </exception>
     public async ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
         ReadOnlyMemory<byte> body,
         MessageContext context,

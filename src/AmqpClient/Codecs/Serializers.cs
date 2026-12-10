@@ -8,11 +8,24 @@ using System.Text.Json.Serialization.Metadata;
 namespace CloudAMQP.Amqp;
 
 /// <summary>
-/// JSON with System.Text.Json. Trimmed and Native AOT apps have no reflection-based serialization:
-/// there, pass the options of a source-generated
-/// <see cref="System.Text.Json.Serialization.JsonSerializerContext"/>.
+/// Serializes message bodies as JSON with System.Text.Json, for <c>application/json</c>.
 /// </summary>
-/// <param name="options">Serializer options. Default: web defaults (camelCase).</param>
+/// <remarks>
+/// Trimmed and Native AOT apps have no reflection-based serialization. In such an app, pass the
+/// options of a source-generated
+/// <see cref="System.Text.Json.Serialization.JsonSerializerContext"/> that has each type you
+/// publish or parse. Without options, a serialize or deserialize there throws
+/// <see cref="NotSupportedException"/>.
+/// </remarks>
+/// <example>
+/// <code language="csharp">
+/// var codecs = new MessageCodecs()
+///     .AddSerializer(new JsonMessageSerializer(AppJsonContext.Default.Options));
+/// </code>
+/// </example>
+/// <param name="options">
+/// Serializer options. Default: <see cref="JsonSerializerOptions.Web"/> (camelCase).
+/// </param>
 public sealed class JsonMessageSerializer(JsonSerializerOptions? options = null)
     : IMessageSerializer
 {
@@ -23,6 +36,9 @@ public sealed class JsonMessageSerializer(JsonSerializerOptions? options = null)
     public string ContentType => "application/json";
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">
+    /// Reflection-based serialization is off in this app and no options were given.
+    /// </exception>
     public void Serialize<T>(T value, IBufferWriter<byte> output)
     {
         using var writer = new Utf8JsonWriter(output);
@@ -30,6 +46,9 @@ public sealed class JsonMessageSerializer(JsonSerializerOptions? options = null)
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">
+    /// Reflection-based serialization is off in this app and no options were given.
+    /// </exception>
     public T? Deserialize<T>(ReadOnlyMemory<byte> body) =>
         JsonSerializer.Deserialize(body.Span, TypeInfo<T>());
 
@@ -49,15 +68,18 @@ public sealed class JsonMessageSerializer(JsonSerializerOptions? options = null)
     }
 }
 
-/// <summary>
-/// UTF-8 text for <c>text/plain</c>. Serializes with <see cref="object.ToString"/>.
-/// </summary>
+/// <summary>Serializes message bodies as UTF-8 text, for <c>text/plain</c>.</summary>
+/// <remarks>
+/// It serializes a value with <see cref="object.ToString"/>, and a null value as an empty body.
+/// It deserializes only to <see cref="string"/> or <see cref="object"/>.
+/// </remarks>
 public sealed class TextMessageSerializer : IMessageSerializer
 {
     /// <inheritdoc/>
     public string ContentType => "text/plain";
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException"><paramref name="output"/> is null.</exception>
     public void Serialize<T>(T value, IBufferWriter<byte> output)
     {
         ArgumentNullException.ThrowIfNull(output);
@@ -65,6 +87,9 @@ public sealed class TextMessageSerializer : IMessageSerializer
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">
+    /// <typeparamref name="T"/> is not <see cref="string"/> or <see cref="object"/>.
+    /// </exception>
     public T? Deserialize<T>(ReadOnlyMemory<byte> body)
     {
         if (typeof(T) != typeof(string) && typeof(T) != typeof(object))
