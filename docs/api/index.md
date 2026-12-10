@@ -1,4 +1,6 @@
 # API reference
 
-- `CloudAMQP.AmqpClient`: start with `AmqpClient` for the high-level client. `AmqpConnection` and `AmqpChannel` are the low-level API.
-- `CloudAMQP.AmqpClient.Hosting`: `AddAmqpClient` registers the client with dependency injection.
+- [CloudAMQP.Amqp](CloudAMQP.Amqp.yml): the `CloudAMQP.AmqpClient` package. The page groups the types by use. Start with <xref:CloudAMQP.Amqp.AmqpClient>.
+- [Microsoft.Extensions.DependencyInjection](Microsoft.Extensions.DependencyInjection.yml): the `CloudAMQP.AmqpClient.Hosting` package, with `AddAmqpClient` for dependency injection.
+
+The [README](../index.md) shows how to use the client.

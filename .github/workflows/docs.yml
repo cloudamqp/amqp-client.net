@@ -28,6 +28,9 @@ jobs:
         with:
           global-json-file: global.json
       - name: Build the API documentation
+        env:
+          # The "View source" links point to this tag or branch.
+          DOCFX_SOURCE_BRANCH_NAME: ${{ github.ref_name }}
         run: |
           dotnet tool restore
           cp README.md docs/index.md
