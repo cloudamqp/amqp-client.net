@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+  workflow_call:
 
 permissions:
   contents: read
@@ -60,6 +61,10 @@ jobs:
           --coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml
       - name: Run without reflection-based JSON, as in trimmed and Native AOT apps
         run: dotnet run -c Release --no-build --project tests/AmqpClient.AotCheck
+      - name: Pack and validate the packages
+        run: >-
+          dotnet pack -c Release -p:ContinuousIntegrationBuild=true
+          -o "$RUNNER_TEMP/packages"
 
   rabbitmq:
     name: RabbitMQ
