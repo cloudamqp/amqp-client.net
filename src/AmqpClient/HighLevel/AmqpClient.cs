@@ -219,9 +219,24 @@ public sealed partial class AmqpClient : IAsyncDisposable
 
     private async Task<Session> ConnectAsync(CancellationToken cancellationToken)
     {
+        ConnectionOptions connectionOptions = _connectionOptions;
+        DateTimeOffset fetched = DateTimeOffset.UtcNow;
+        DateTimeOffset? expiresAt = null;
+        if (_options.CredentialsProvider is { } provider)
+        {
+            Credentials credentials = await provider(cancellationToken).ConfigureAwait(false);
+            connectionOptions = connectionOptions with
+            {
+                User = credentials.User,
+                Password = credentials.Password,
+            };
+            expiresAt = credentials.ExpiresAt;
+        }
         AmqpConnection connection = await AmqpConnection
-            .ConnectAsync(_connectionOptions, cancellationToken)
+            .ConnectAsync(connectionOptions, cancellationToken)
             .ConfigureAwait(false);
+        if (expiresAt is { } expires)
+            RefreshCredentialsAsync(connection, fetched + (expires - fetched) * 0.8).ObserveFault();
         var session = new Session(connection);
         try
         {
@@ -237,9 +252,74 @@ public sealed partial class AmqpClient : IAsyncDisposable
             _session = session;
             _ready.TrySetResult(session);
         }
-        Log.Connected(_logger, _connectionOptions.ToString());
+        Log.Connected(_logger, connectionOptions.ToString());
         await RunOnConnectedAsync(session).ConfigureAwait(false);
         return session;
+    }
+
+    /// <summary>
+    /// Sends a new password from <see cref="ClientOptions.CredentialsProvider"/> on
+    /// <paramref name="connection"/> at <paramref name="refreshAt"/>, and again before each new
+    /// password expires, until the connection closes or the client stops.
+    /// </summary>
+    private async Task RefreshCredentialsAsync(AmqpConnection connection, DateTimeOffset refreshAt)
+    {
+        using var connected = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        Task refreshing = RefreshLoopAsync(connected.Token);
+        await Task.WhenAny(refreshing, connection.Completion).ConfigureAwait(false);
+        await connected.CancelAsync().ConfigureAwait(false);
+        await refreshing.ConfigureAwait(false);
+
+        async Task RefreshLoopAsync(CancellationToken cancellationToken)
+        {
+            DateTimeOffset? next = refreshAt;
+            int failures = 0;
+            try
+            {
+                while (next is { } at)
+                {
+                    TimeSpan wait = at - DateTimeOffset.UtcNow;
+                    if (wait > TimeSpan.Zero)
+                    {
+                        await Task.Delay(
+                                wait < TimeSpan.FromDays(1) ? wait : TimeSpan.FromDays(1),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                        continue;
+                    }
+                    DateTimeOffset fetched = DateTimeOffset.UtcNow;
+                    try
+                    {
+                        Credentials credentials = await _options
+                            .CredentialsProvider!(cancellationToken)
+                            .ConfigureAwait(false);
+                        next = null;
+                        if (credentials.ExpiresAt is { } expires)
+                        {
+                            if (expires - fetched < TimeSpan.FromSeconds(1))
+                                throw new AmqpException(
+                                    "CredentialsProvider returned credentials that expire in less than 1 second"
+                                );
+                            next = fetched + (expires - fetched) * 0.8;
+                        }
+                        await connection
+                            .UpdateSecretAsync(credentials.Password, "Refresh", cancellationToken)
+                            .ConfigureAwait(false);
+                        failures = 0;
+                    }
+                    catch (Exception e)
+                        when (!cancellationToken.IsCancellationRequested && !connection.IsClosed)
+                    {
+                        failures++;
+                        Log.CredentialsRefreshFailed(_logger, e, failures);
+                        next = DateTimeOffset.UtcNow + Backoff(failures);
+                    }
+                }
+            }
+            catch (Exception)
+                when (cancellationToken.IsCancellationRequested || connection.IsClosed) { }
+        }
     }
 
     // Holds the session whose OnConnected callback the caller runs in. It flows into everything

@@ -58,21 +58,39 @@ internal sealed class FakeBroker : IAsyncDisposable
     public string Uri =>
         $"amqp://guest:guest@127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
 
-    /// <summary>Accepts the connection of a client that connects to <see cref="Uri"/>.</summary>
-    public Task AcceptAsync(CancellationToken ct) => HandshakeAsync(131_072, ct);
+    /// <summary>
+    /// Accepts the connection of a client that connects to <see cref="Uri"/>. Returns the user and
+    /// password of its login.
+    /// </summary>
+    public Task<(string User, string Password)> AcceptAsync(CancellationToken ct) =>
+        HandshakeAsync(131_072, ct);
 
-    private async Task HandshakeAsync(uint frameMax, CancellationToken ct)
+    private async Task<(string User, string Password)> HandshakeAsync(
+        uint frameMax,
+        CancellationToken ct
+    )
     {
         _peer = await _listener.AcceptTcpClientAsync(ct);
         await _peer.GetStream().ReadExactlyAsync(new byte[8], ct);
         byte[] plain = [.. U32(5), .. "PLAIN"u8];
         byte[] locale = [.. U32(5), .. "en_US"u8];
         await SendAsync(0, Method.ConnectionStart, [0, 9, .. U32(0), .. plain, .. locale], ct);
-        await ReadAsync(ct); // start-ok
+        Frame startOk = await ReadAsync(ct);
         await SendAsync(0, Method.ConnectionTune, [.. U16(2047), .. U32(frameMax), .. U16(0)], ct);
         await ReadAsync(ct); // tune-ok
         await ReadAsync(ct); // open
         await SendAsync(0, Method.ConnectionOpenOk, [0], ct);
+        // Client properties, then the mechanism, then the response: "\0user\0password"
+        int at = 8 + BinaryPrimitives.ReadInt32BigEndian(startOk.Payload.AsSpan(4));
+        at += 1 + startOk.Payload[at];
+        string[] login = Encoding
+            .UTF8.GetString(
+                startOk.Payload,
+                at + 4,
+                BinaryPrimitives.ReadInt32BigEndian(startOk.Payload.AsSpan(at))
+            )
+            .Split('\0');
+        return (login[1], login[2]);
     }
 
     public async Task<AmqpChannel> OpenChannelAsync(CancellationToken ct)

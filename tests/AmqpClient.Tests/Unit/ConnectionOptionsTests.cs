@@ -165,6 +165,15 @@ public class ConnectionOptionsTests
         Assert.Equal("amqp://guest@localhost:5672/%2F", new ConnectionOptions().ToString());
     }
 
+    [Fact]
+    public void Credentials_ToString_hides_the_password()
+    {
+        var credentials = new Credentials("bob", "hunter2", DateTimeOffset.UnixEpoch);
+        string text = credentials.ToString();
+        Assert.StartsWith("Credentials { User = bob, ExpiresAt = ", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("amqp://user:secret@host/vh", "amqp://***@host/vh")]
     [InlineData("amqps://secret@host", "amqps://***@host")]

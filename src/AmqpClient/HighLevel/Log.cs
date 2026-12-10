@@ -126,6 +126,17 @@ internal static partial class Log
     );
 
     [LoggerMessage(
+        22,
+        LogLevel.Warning,
+        "Could not send a new password on the AMQP connection, attempt {Attempt} failed"
+    )]
+    public static partial void CredentialsRefreshFailed(
+        ILogger logger,
+        Exception error,
+        int attempt
+    );
+
+    [LoggerMessage(
         23,
         LogLevel.Warning,
         "The broker returned a message to exchange '{Exchange}', routing key '{RoutingKey}': ({ReplyCode}) {ReplyText}"
