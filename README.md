@@ -154,6 +154,27 @@ An operation that starts while the client is disconnected waits until the client
 
 The `OnConnected` callback runs after every connect. If the connection goes down while the callback runs, an operation inside the callback does not wait. It fails with `ConnectionClosedException`. The client connects again when the callback returns, and then runs the callback again.
 
+### OAuth 2 and token refresh
+
+With OAuth 2, the password is an access token that expires. Give the client a `CredentialsProvider` that returns the current token and when it expires:
+
+```csharp
+var client = new AmqpClient("amqps://broker.example.com/vhost", new ClientOptions
+{
+    CredentialsProvider = async cancellationToken =>
+    {
+        TokenResponse token = await tokens.GetTokenAsync(cancellationToken); // your OAuth 2 client
+        return new Credentials("app", token.AccessToken, DateTimeOffset.UtcNow.AddSeconds(token.ExpiresIn));
+    },
+});
+```
+
+The client calls the provider before every connect and reconnect, and logs in with its user and password instead of those in the URI. When 80 % of the time from the call to `ExpiresAt` has passed, the client calls the provider again and sends the new token on the open connection with `connection.update-secret`. This starts as soon as the connection is open, also while the client declares the topology again and runs `OnConnected`. LavinMQ closes a connection whose token expires, unless it got a new token in time. The new token must be for the same user. LavinMQ takes the user name from the token, so the user in `Credentials` is only logged.
+
+If the provider throws during a refresh, or returns a token that expires in less than 1 second, the client logs a warning, does not send that token, and tries again with the reconnect delays. If the token expires first, or the broker refuses the new token, the broker closes the connection. Then the client reconnects, and the reconnect calls the provider again. On a connect, an exception from the provider fails `StartAsync`, or counts as a failed attempt in a reconnect. The provider's `CancellationToken` is cancelled when the client stops, and in a refresh also when the connection closes, so a slow token endpoint does not hold up the reconnect.
+
+Set `ExpiresAt` only when the broker checks the password with OAuth 2. LavinMQ closes the connection of a local user that sends a new password. Without `ExpiresAt`, the provider is still called on each connect, for example for a password that a secrets manager rotates. The client never logs the password: `Credentials.ToString()` and `ConnectionOptions.ToString()` leave it out.
+
 ### Stream queues
 
 A stream keeps its messages, and each consumer reads from its own offset. Stream consumers must ack and have a prefetch, as `SubscribeAsync` and `ConsumeAsync` do by default (do not set `NoAck`).
@@ -215,7 +236,7 @@ class OrderWorker(AmqpClient client) : BackgroundService
 }
 ```
 
-`AddAmqpClient` registers 1 `AmqpClient` as a singleton, and a hosted service that starts and stops it. A second call throws `InvalidOperationException`. `AddAmqpClient("Orders")` reads `ConnectionStrings:Orders` instead. If the connection string is missing, the host start fails with `InvalidOperationException`. To give the URL in code, pass a `ConnectionOptions`, for example `AddAmqpClient(ConnectionOptions.Parse(url))`. Both take a `ClientOptions` as the second argument. The client logs to the host's `ILoggerFactory`, in the category `CloudAMQP.Amqp.AmqpClient`, unless `ClientOptions.Logger` is set. To create the client yourself, for example with options from other services, pass a factory: `AddAmqpClient(sp => new AmqpClient(...))`. The factory then sets the logger itself.
+`AddAmqpClient` registers 1 `AmqpClient` as a singleton, and a hosted service that starts and stops it. A second call throws `InvalidOperationException`. `AddAmqpClient("Orders")` reads `ConnectionStrings:Orders` instead. If the connection string is missing, the host start fails with `InvalidOperationException`. To give the URL in code, pass a `ConnectionOptions`, for example `AddAmqpClient(ConnectionOptions.Parse(url))`. Both take a `ClientOptions` as the second argument, for example with a `CredentialsProvider` for OAuth 2 (see "OAuth 2 and token refresh"); the URL then needs no password. The client logs to the host's `ILoggerFactory`, in the category `CloudAMQP.Amqp.AmqpClient`, unless `ClientOptions.Logger` is set. To create the client yourself, for example with options from other services, pass a factory: `AddAmqpClient(sp => new AmqpClient(...))`. The factory then sets the logger itself.
 
 The host start waits until the client is connected, like `StartAsync`. If the first connect fails, the host start fails. When the host stops, the client stops like `DisposeAsync` (see "Stop"): it waits for the running handlers, up to `ClientOptions.StopTimeout`, and then closes the connection. The broker then returns the unacked messages to the queue. The host waits for this up to its `HostOptions.ShutdownTimeout` (default 30 seconds). Keep `StopTimeout` (default 30 seconds) not longer than that time. Otherwise the host goes on with its stop while handlers still run, and the dispose of the host waits for the rest of the client's stop.
 
