@@ -367,7 +367,7 @@ public class ConsumeTests : LowLevelTest
         AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
         await consumer.Reader.ReadAsync(Ct);
 
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
 
         await Assert.ThrowsAsync<ChannelClosedException>(() => Within(consumer.Completion));
         Message? back = await setup.BasicGetAsync(queue, true, Ct);
@@ -385,7 +385,7 @@ public class ConsumeTests : LowLevelTest
         AmqpConsumer consumer = await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
         await BufferedAsync(consumer, 3);
 
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
 
         Assert.False(consumer.Reader.TryRead(out _));
         await Assert.ThrowsAsync<ChannelClosedException>(() => Within(consumer.Completion));
@@ -411,7 +411,7 @@ public class ConsumeTests : LowLevelTest
         );
         await BufferedAsync(consumer, 3);
 
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
 
         for (int i = 0; i < 3; i++)
         {
@@ -460,7 +460,7 @@ public class ConsumeTests : LowLevelTest
         await BufferedAsync(consumer, 3);
         await consumer.CancelAsync(Ct);
 
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
 
         Assert.False(consumer.Reader.TryRead(out _));
         await Within(consumer.Completion);
@@ -482,7 +482,7 @@ public class ConsumeTests : LowLevelTest
         await other.QueueDeleteAsync(queue, cancellationToken: Ct);
         await Assert.ThrowsAsync<ConsumerCancelledException>(() => Within(empty.Completion));
 
-        await Within(conn.CloseAsync());
+        await Within(conn.CloseAsync(cancellationToken: Ct));
 
         Assert.False(consumer.Reader.TryRead(out _));
         await Assert.ThrowsAsync<ConsumerCancelledException>(() => Within(consumer.Completion));

@@ -93,20 +93,27 @@ public sealed partial class AmqpChannel
             confirms.Settle(tag, multiple, ack);
         else
             QueueEvent(
-                static s => s.confirms.Settle(s.tag, s.multiple, s.ack),
+                static (s, _) =>
+                {
+                    s.confirms.Settle(s.tag, s.multiple, s.ack);
+                    return Task.CompletedTask;
+                },
                 (confirms, tag, multiple, ack)
             );
     }
 
-    /// <summary>Queues <paramref name="run"/> on the connection's event loop.</summary>
-    private void QueueEvent<TState>(Action<TState> run, TState state)
+    /// <summary>
+    /// Queues <paramref name="run"/> on the connection's event loop. It counts as queued until its
+    /// task completes.
+    /// </summary>
+    private void QueueEvent<TState>(Func<TState, CancellationToken, Task> run, TState state)
     {
         Interlocked.Increment(ref _queuedEvents);
-        Connection.QueueEvent(() =>
+        Connection.QueueEvent(async token =>
         {
             try
             {
-                run(state);
+                await run(state, token).ConfigureAwait(false);
             }
             finally
             {
@@ -234,7 +241,8 @@ public sealed partial class AmqpChannel
                     Reason,
                     540,
                     Method.ChannelFlow,
-                    new ChannelClosedException(Id, 540, Reason, 20, 20)
+                    new ChannelClosedException(Id, 540, Reason, 20, 20),
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
@@ -442,8 +450,8 @@ public sealed partial class AmqpChannel
             _contentExchange,
             _contentRoutingKey
         );
-        Action<ReturnedMessage>? handler = MessageReturned;
-        if (handler is null)
+        Func<ReturnedMessage, CancellationToken, Task>? handlers = MessageReturned;
+        if (handlers is null)
             return;
         var returned = new ReturnedMessage(
             _contentReplyCode,
@@ -456,7 +464,8 @@ public sealed partial class AmqpChannel
         {
             PropertiesError = _contentPropertiesError,
         };
-        QueueEvent(static s => s.handler(s.returned), (handler, returned));
+        foreach (var handler in Delegate.EnumerateInvocationList(handlers))
+            QueueEvent(static (s, token) => s.handler(s.returned, token), (handler, returned));
     }
 
     internal void OnConnectionClosed(Exception reason)
@@ -476,7 +485,14 @@ public sealed partial class AmqpChannel
         _rpc?.Result.TrySetException(ClosedError(reason));
         ConfirmTracker? confirms = _confirms;
         if (confirms is not null && Volatile.Read(ref _queuedEvents) > 0)
-            QueueEvent(static s => s.confirms.Close(s.reason), (confirms, reason));
+            QueueEvent(
+                static (s, _) =>
+                {
+                    s.confirms.Close(s.reason);
+                    return Task.CompletedTask;
+                },
+                (confirms, reason)
+            );
         else
             confirms?.Close(reason);
         foreach (AmqpConsumer consumer in _consumers.Values)
@@ -485,9 +501,8 @@ public sealed partial class AmqpChannel
         foreach (AmqpConsumer consumer in _endedWithBuffer.Keys)
             consumer.Complete(ClosedError(reason));
         _endedWithBuffer.Clear();
-        Action<AmqpChannel, Exception>? handler = Closed;
-        if (handler is not null)
-            Connection.QueueEvent(() => handler(this, reason));
+        foreach (var handler in Delegate.EnumerateInvocationList(Closed))
+            Connection.QueueEvent(token => handler(this, reason, token));
         return true;
     }
 }

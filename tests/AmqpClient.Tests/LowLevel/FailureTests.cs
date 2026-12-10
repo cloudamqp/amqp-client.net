@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Security.Authentication;
 using CloudAMQP.Amqp.Protocol;
+using CloudAMQP.Amqp.Tests.HighLevel;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -48,7 +49,7 @@ public class FailureTests : LowLevelTest
             PublishConfirmedAsync(confirmChannel, "", queue)
         );
         await Assert.ThrowsAsync<ConnectionClosedException>(() => conn.OpenChannelAsync(Ct));
-        await Within(conn.CloseAsync());
+        await Within(conn.CloseAsync(cancellationToken: Ct));
     }
 
     [Fact]
@@ -82,7 +83,7 @@ public class FailureTests : LowLevelTest
             ConnectionOptions.Parse(proxy.Uri("?heartbeat=1"))
         );
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
-        Assert.Equal(1, conn.Heartbeat);
+        Assert.Equal(TimeSpan.FromSeconds(1), conn.Heartbeat);
         var sw = Stopwatch.StartNew();
 
         proxy.Freeze();
@@ -96,7 +97,12 @@ public class FailureTests : LowLevelTest
     [Fact]
     public async Task Idle_connection_with_heartbeat_2_stays_open()
     {
-        AmqpConnection conn = await ConnectAsync(Options with { Heartbeat = 2 });
+        AmqpConnection conn = await ConnectAsync(
+            Options with
+            {
+                Heartbeat = TimeSpan.FromSeconds(2),
+            }
+        );
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
 
         await Task.Delay(5000, Ct);
@@ -137,7 +143,7 @@ public class FailureTests : LowLevelTest
                 cancellationToken: Ct
             );
             Assert.Equal(expected, q.QueueName);
-            await Within(next.CloseAsync());
+            await Within(next.CloseAsync(cancellationToken: Ct));
         }
         Assert.False(conn.IsClosed);
     }
@@ -291,7 +297,7 @@ public class FailureTests : LowLevelTest
         await conn.OpenChannelAsync(Ct);
         proxy.Freeze();
 
-        await Within(conn.CloseAsync());
+        await Within(conn.CloseAsync(cancellationToken: Ct));
 
         Assert.True(conn.IsClosed);
     }
@@ -311,10 +317,57 @@ public class FailureTests : LowLevelTest
         Task publisher = await PublishUntilBlockedAsync(ch, Broker.Name("nowhere"), Ct);
         var sw = Stopwatch.StartNew();
 
-        await Within(conn.CloseAsync());
+        await Within(conn.CloseAsync(cancellationToken: Ct));
 
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Took {sw.Elapsed}");
         await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(publisher));
+    }
+
+    [Fact]
+    public async Task Channel_CloseAsync_cancelled_on_a_full_write_buffer_sends_the_close_later()
+    {
+        await using var proxy = new TcpProxy();
+        ConnectionOptions options = ConnectionOptions.Parse(proxy.Uri("?heartbeat=0")) with
+        {
+            MaxPendingWriteBytes = 256 * 1024,
+        };
+        AmqpConnection conn = await ConnectAsync(options);
+        AmqpChannel publishing = await conn.OpenChannelAsync(Ct);
+        AmqpChannel ch = await conn.OpenChannelAsync(Ct);
+        string queue = await TempQueueAsync(publishing);
+        await ch.BasicConsumeAsync(queue, cancellationToken: Ct);
+        proxy.FreezeRequests();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task publisher = await PublishUntilBlockedAsync(
+            publishing,
+            Broker.Name("nowhere"),
+            stop.Token
+        );
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        Task closing = ch.CloseAsync(cancellationToken: cts.Token);
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(closing));
+        Assert.True(ch.IsClosed);
+        Assert.False(conn.IsClosed);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Within(publisher));
+        proxy.Unfreeze();
+        await Wait.UntilAsync(
+            async () =>
+                (
+                    await publishing.QueueDeclareAsync(queue, passive: true, cancellationToken: Ct)
+                ).ConsumerCount == 0,
+            "the broker to cancel the consumer"
+        );
+        for (int i = 0; i < 10; i++)
+            await PublishConfirmedAsync(publishing, "", queue);
+        Assert.Equal(10u, await MessageCountAsync(publishing, queue));
+        await Wait.UntilAsync(
+            () => conn.GetChannel(ch.Id) is null,
+            "the close-ok to release the channel ID"
+        );
     }
 
     [Fact]
@@ -437,7 +490,7 @@ public class FailureTests : LowLevelTest
         proxy.Unfreeze();
         await Within(message.AckAsync(Ct));
         Assert.True(message.IsSettled);
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
         // Without the ack, closing the channel would have put the message back
         Assert.Null(await other.BasicGetAsync(queue, noAck: true, Ct));
     }
@@ -463,7 +516,7 @@ public class FailureTests : LowLevelTest
         await Within(message.AckAsync(Ct));
         // A second ack for the same tag would make the broker close the channel with 406
         Assert.Equal(0u, await MessageCountAsync(ch, queue));
-        await Within(ch.CloseAsync());
+        await Within(ch.CloseAsync(cancellationToken: Ct));
         Assert.Null(await other.BasicGetAsync(queue, noAck: true, Ct));
     }
 

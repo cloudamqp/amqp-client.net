@@ -115,7 +115,14 @@ public class CodecTests
                 Interlocked.Increment(ref handled);
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            new SubscribeOptions
+            {
+                OnError = (_, e) =>
+                {
+                    errors.Enqueue(e);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -376,7 +383,14 @@ public class CodecTests
                 handled.Enqueue(m.BodyString);
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            new SubscribeOptions
+            {
+                OnError = (_, e) =>
+                {
+                    errors.Enqueue(e);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -419,7 +433,14 @@ public class CodecTests
                 received.TrySetResult(m);
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            new SubscribeOptions
+            {
+                OnError = (_, e) =>
+                {
+                    errors.Enqueue(e);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -456,7 +477,14 @@ public class CodecTests
         int errors = 0;
         Subscription subscription = await queue.SubscribeAsync(
             _ => Task.CompletedTask,
-            new SubscribeOptions { OnError = (_, _) => Interlocked.Increment(ref errors) },
+            new SubscribeOptions
+            {
+                OnError = (_, _) =>
+                {
+                    Interlocked.Increment(ref errors);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -498,7 +526,14 @@ public class CodecTests
                 handled.Enqueue(clock.Elapsed);
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (_, _) => errors.Enqueue(clock.Elapsed) },
+            new SubscribeOptions
+            {
+                OnError = (_, _) =>
+                {
+                    errors.Enqueue(clock.Elapsed);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -612,7 +647,14 @@ public class CodecTests
                 Interlocked.Increment(ref served);
                 return Task.FromResult(request!);
             },
-            new SubscribeOptions { OnError = (_, _) => Interlocked.Increment(ref errors) },
+            new SubscribeOptions
+            {
+                OnError = (_, _) =>
+                {
+                    Interlocked.Increment(ref errors);
+                    return Task.CompletedTask;
+                },
+            },
             cancellationToken: Wait.Ct
         );
 
@@ -662,7 +704,14 @@ public class CodecTests
                 m.Parse<Order>();
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m.Redelivered, e)) },
+            new SubscribeOptions
+            {
+                OnError = (m, e) =>
+                {
+                    errors.Enqueue((m.Redelivered, e));
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 

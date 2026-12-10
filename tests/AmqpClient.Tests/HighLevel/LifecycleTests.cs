@@ -657,7 +657,7 @@ public class LifecycleTests
             Clients.Fast(
                 new ClientOptions
                 {
-                    OnConnected = async c =>
+                    OnConnected = async (c, _) =>
                     {
                         if (Interlocked.Increment(ref connects) != 2)
                             return;
@@ -714,7 +714,7 @@ public class LifecycleTests
         await using var other = await Clients.StartAsync(
             options: new ClientOptions
             {
-                OnConnected = _ =>
+                OnConnected = (_, _) =>
                 {
                     seen = client.StopAsync();
                     return Task.CompletedTask;
@@ -736,7 +736,7 @@ public class LifecycleTests
         var client = await Clients.StartAsync(
             options: new ClientOptions
             {
-                OnConnected = c =>
+                OnConnected = (c, _) =>
                 {
                     started = Task.Run(
                         async () =>
@@ -798,7 +798,7 @@ public class LifecycleTests
                     Logger = new LogHook("PeerNotVerified", () =>
                         Interlocked.Increment(ref warnings)
                     ),
-                    OnConnected = _ =>
+                    OnConnected = (_, _) =>
                     {
                         Interlocked.Increment(ref connects);
                         return Task.CompletedTask;
@@ -862,7 +862,7 @@ public class LifecycleTests
                 new ClientOptions
                 {
                     Logger = logger,
-                    OnConnected = _ =>
+                    OnConnected = (_, _) =>
                     {
                         Interlocked.Increment(ref connects);
                         return Task.CompletedTask;
@@ -942,7 +942,7 @@ public class LifecycleTests
         await using var client = await Clients.StartAsync(
             options: new ClientOptions
             {
-                OnConnected = async c =>
+                OnConnected = async (c, _) =>
                     declared.TrySetResult(
                         (await c.QueueAsync("", cancellationToken: Wait.Ct)).Name
                     ),
@@ -953,12 +953,38 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task StopAsync_cancels_the_token_of_OnConnected_and_releases_a_callback_that_waits()
+    {
+        var waiting = Wait.Signal<CancellationToken>();
+        await using var client = new AmqpClient(
+            Broker.Uri,
+            new ClientOptions
+            {
+                OnConnected = async (_, token) =>
+                {
+                    waiting.TrySetResult(token);
+                    await Task.Delay(Wait.Timeout * 2, token);
+                },
+            }
+        );
+        Task start = client.StartAsync(Wait.Ct);
+        CancellationToken token = await Wait.For(waiting.Task);
+        Assert.False(token.IsCancellationRequested);
+        Assert.False(start.IsCompleted);
+
+        await Wait.For(client.StopAsync());
+
+        Assert.True(token.IsCancellationRequested);
+        await Wait.For(start);
+    }
+
+    [Fact]
     public async Task A_throwing_OnConnected_does_not_fail_StartAsync()
     {
         await using var client = await Clients.StartAsync(
             options: new ClientOptions
             {
-                OnConnected = _ => throw new InvalidOperationException("boom"),
+                OnConnected = (_, _) => throw new InvalidOperationException("boom"),
             }
         );
 
@@ -976,7 +1002,7 @@ public class LifecycleTests
             Clients.Fast(
                 new ClientOptions
                 {
-                    OnConnected = async c =>
+                    OnConnected = async (c, _) =>
                     {
                         if (Interlocked.Increment(ref calls) != 1)
                             return;
@@ -1025,7 +1051,7 @@ public class LifecycleTests
             Clients.Fast(
                 new ClientOptions
                 {
-                    OnConnected = async c =>
+                    OnConnected = async (c, _) =>
                     {
                         if (Interlocked.Increment(ref connects) != 2)
                             return;

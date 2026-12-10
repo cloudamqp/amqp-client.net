@@ -74,7 +74,14 @@ public class SubscribeTests
                     throw new InvalidOperationException("fail once");
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            new SubscribeOptions
+            {
+                OnError = (_, e) =>
+                {
+                    errors.Enqueue(e);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -85,6 +92,36 @@ public class SubscribeTests
 
         Assert.Equal([("first", false), ("first", true), ("second", false)], seen.ToArray());
         Assert.IsType<InvalidOperationException>(Assert.Single(errors));
+    }
+
+    [Fact]
+    public async Task The_message_is_rejected_after_the_task_of_OnError_is_done()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+        var reported = Wait.Signal<Message>();
+        var release = Wait.Signal();
+        await queue.SubscribeAsync(
+            _ => throw new InvalidOperationException("boom"),
+            new SubscribeOptions
+            {
+                RequeueOnReject = false,
+                OnError = async (m, _) =>
+                {
+                    reported.TrySetResult(m);
+                    await release.Task;
+                },
+            },
+            Wait.Ct
+        );
+
+        await queue.PublishAsync("bad", cancellationToken: Wait.Ct);
+        Message message = await Wait.For(reported.Task);
+        await Task.Delay(200, Wait.Ct);
+        Assert.False(message.IsSettled, "The message was rejected while OnError was running");
+        release.TrySetResult();
+
+        await Wait.UntilAsync(() => message.IsSettled, "the reject");
     }
 
     [Fact]
@@ -122,7 +159,14 @@ public class SubscribeTests
                 m.Parse<Order>();
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            new SubscribeOptions
+            {
+                OnError = (_, e) =>
+                {
+                    errors.Enqueue(e);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -175,7 +219,14 @@ public class SubscribeTests
                     await m.AckAsync();
                 done.Enqueue(m.BodyString);
             },
-            new SubscribeOptions { OnError = (_, e) => errors.Enqueue(e) },
+            new SubscribeOptions
+            {
+                OnError = (_, e) =>
+                {
+                    errors.Enqueue(e);
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 
@@ -254,7 +305,11 @@ public class SubscribeTests
             new SubscribeOptions
             {
                 RequeueOnReject = false,
-                OnError = (m, e) => reported.TrySetResult((m, e)),
+                OnError = (m, e) =>
+                {
+                    reported.TrySetResult((m, e));
+                    return Task.CompletedTask;
+                },
             },
             Wait.Ct
         );
@@ -274,7 +329,7 @@ public class SubscribeTests
             options: Clients.Fast(
                 new ClientOptions
                 {
-                    OnConnected = _ =>
+                    OnConnected = (_, _) =>
                     {
                         Interlocked.Increment(ref connects);
                         return Task.CompletedTask;
@@ -293,7 +348,14 @@ public class SubscribeTests
                 good.TrySetResult();
                 return Task.CompletedTask;
             },
-            new SubscribeOptions { OnError = (m, e) => errors.Enqueue((m, e)) },
+            new SubscribeOptions
+            {
+                OnError = (m, e) =>
+                {
+                    errors.Enqueue((m, e));
+                    return Task.CompletedTask;
+                },
+            },
             Wait.Ct
         );
 

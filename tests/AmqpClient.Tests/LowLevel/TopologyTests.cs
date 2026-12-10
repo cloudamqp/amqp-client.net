@@ -24,6 +24,19 @@ public class TopologyTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Queue_without_a_name_is_temporary_by_default()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+
+        QueueDeclareResult q = await ch.QueueDeclareAsync(cancellationToken: Ct);
+
+        JsonElement queue = await Management.GetQueueAsync(q.QueueName, Ct);
+        Assert.False(queue.GetProperty("durable").GetBoolean());
+        Assert.True(queue.GetProperty("exclusive").GetBoolean());
+        Assert.True(queue.GetProperty("auto_delete").GetBoolean());
+    }
+
+    [Fact]
     public async Task Passive_declare_reports_message_and_consumer_counts()
     {
         AmqpChannel ch = await OpenChannelAsync();
