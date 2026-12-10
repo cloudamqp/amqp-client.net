@@ -37,7 +37,7 @@ internal sealed class RpcClient
             .BasicConsumeAsync(ReplyTo, noAck: true, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         var client = new RpcClient(channel);
-        channel.MessageReturned += returned =>
+        channel.MessageReturned += (returned, _) =>
         {
             if (
                 returned.Properties.CorrelationId is { } id
@@ -59,6 +59,7 @@ internal sealed class RpcClient
                     returned.ReplyCode,
                     returned.ReplyText
                 );
+            return Task.CompletedTask;
         };
         _ = client.ReceiveAsync(consumer);
         return client;

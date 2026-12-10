@@ -23,11 +23,11 @@ public class RecoveryTests
             proxy.Uri(),
             fast with
             {
-                OnConnected = async c =>
+                OnConnected = async (c, cancellationToken) =>
                 {
                     Interlocked.Increment(ref connects);
                     if (fast.OnConnected is { } inner)
-                        await inner(c);
+                        await inner(c, cancellationToken);
                 },
             }
         );
@@ -1162,7 +1162,7 @@ public class RecoveryTests
             proxy.Uri("?channel_max=2"),
             Quick with
             {
-                OnConnected = _ =>
+                OnConnected = (_, _) =>
                 {
                     Interlocked.Increment(ref connects);
                     return Task.CompletedTask;
@@ -1381,7 +1381,7 @@ public class RecoveryTests
                 Logger = new LogHook("SubscriptionResumeRefused", () =>
                     Interlocked.Increment(ref refused)
                 ),
-                OnConnected = _ =>
+                OnConnected = (_, _) =>
                 {
                     Interlocked.Increment(ref connects);
                     return Task.CompletedTask;
@@ -1566,7 +1566,7 @@ public class RecoveryTests
             {
                 MaxRetries = null,
                 Logger = logger,
-                OnConnected = _ =>
+                OnConnected = (_, _) =>
                 {
                     Interlocked.Increment(ref connects);
                     return Task.CompletedTask;
@@ -1767,7 +1767,7 @@ public class RecoveryTests
             proxy,
             new ClientOptions
             {
-                OnConnected = async c =>
+                OnConnected = async (c, _) =>
                 {
                     if (Interlocked.Increment(ref calls) != 2)
                         return;
@@ -1818,7 +1818,7 @@ public class RecoveryTests
             proxy,
             new ClientOptions
             {
-                OnConnected = async c =>
+                OnConnected = async (c, _) =>
                 {
                     if (Interlocked.Increment(ref calls) != 1)
                         return;
@@ -1920,7 +1920,15 @@ public class RecoveryTests
         var failed = Wait.Signal<Exception>();
         var (client, _) = await ProxiedClientAsync(
             proxy,
-            new ClientOptions { MaxRetries = 3, OnFailed = e => failed.TrySetResult(e) }
+            new ClientOptions
+            {
+                MaxRetries = 3,
+                OnFailed = e =>
+                {
+                    failed.TrySetResult(e);
+                    return Task.CompletedTask;
+                },
+            }
         );
         await using var __ = client;
 
@@ -1950,7 +1958,15 @@ public class RecoveryTests
             var failed = Wait.Signal<Exception>();
             var (client, _) = await ProxiedClientAsync(
                 proxy,
-                new ClientOptions { MaxRetries = 1, OnFailed = e => failed.TrySetResult(e) }
+                new ClientOptions
+                {
+                    MaxRetries = 1,
+                    OnFailed = e =>
+                    {
+                        failed.TrySetResult(e);
+                        return Task.CompletedTask;
+                    },
+                }
             );
             await using var __ = client;
             proxy.Down = true;
@@ -2075,7 +2091,15 @@ public class RecoveryTests
         var failed = Wait.Signal();
         var (client, _) = await ProxiedClientAsync(
             proxy,
-            new ClientOptions { MaxRetries = 1, OnFailed = _ => failed.TrySetResult() }
+            new ClientOptions
+            {
+                MaxRetries = 1,
+                OnFailed = _ =>
+                {
+                    failed.TrySetResult();
+                    return Task.CompletedTask;
+                },
+            }
         );
         await using var __ = client;
         var queue = await client.TempQueueAsync();
@@ -2102,16 +2126,16 @@ public class RecoveryTests
     {
         await using var proxy = new TcpProxy();
         var failing = Wait.Signal();
-        using var release = new ManualResetEventSlim();
+        var release = Wait.Signal();
         var (client, _) = await ProxiedClientAsync(
             proxy,
             new ClientOptions
             {
                 MaxRetries = 1,
-                OnFailed = _ =>
+                OnFailed = async _ =>
                 {
                     failing.TrySetResult();
-                    release.Wait(Wait.Timeout, Wait.Ct);
+                    await release.Task.WaitAsync(Wait.Timeout, Wait.Ct);
                 },
             }
         );
@@ -2123,7 +2147,7 @@ public class RecoveryTests
         Task stop = client.StopAsync();
         await Task.Delay(100, Wait.Ct);
         Assert.False(stop.IsCompleted);
-        release.Set();
+        release.TrySetResult();
 
         await Wait.For(stop);
     }
@@ -2144,6 +2168,7 @@ public class RecoveryTests
                     {
                         client!.StopAsync().GetAwaiter().GetResult();
                         stopped.TrySetResult();
+                        return Task.CompletedTask;
                     },
                 }
             )
@@ -2229,7 +2254,7 @@ public class RecoveryTests
             Clients.Fast(
                 new ClientOptions
                 {
-                    OnConnected = _ =>
+                    OnConnected = (_, _) =>
                     {
                         Interlocked.Increment(ref connects);
                         return Task.CompletedTask;
@@ -2891,7 +2916,7 @@ public class RecoveryTests
             broker.Uri,
             new ClientOptions
             {
-                OnConnected = _ => release.Task.WaitAsync(Wait.Timeout, Wait.Ct),
+                OnConnected = (_, _) => release.Task.WaitAsync(Wait.Timeout, Wait.Ct),
                 CredentialsProvider = _ =>
                     ValueTask.FromResult(
                         new Credentials(
