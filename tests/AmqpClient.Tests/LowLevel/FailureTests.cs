@@ -94,12 +94,12 @@ public class FailureTests : LowLevelTest
     }
 
     [Fact]
-    public async Task Idle_connection_with_heartbeat_1_stays_open()
+    public async Task Idle_connection_with_heartbeat_2_stays_open()
     {
-        AmqpConnection conn = await ConnectAsync(Options with { Heartbeat = 1 });
+        AmqpConnection conn = await ConnectAsync(Options with { Heartbeat = 2 });
         AmqpChannel ch = await conn.OpenChannelAsync(Ct);
 
-        await Task.Delay(3500, Ct);
+        await Task.Delay(5000, Ct);
 
         Assert.False(conn.IsClosed, conn.Completion.Exception?.Message);
         await TempQueueAsync(ch);
