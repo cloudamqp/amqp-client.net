@@ -254,6 +254,27 @@ public class ConsumeTests : LowLevelTest
     }
 
     [Fact]
+    public async Task Integer_header_with_type_tag_L_from_another_publisher_arrives_as_long()
+    {
+        AmqpChannel ch = await OpenChannelAsync();
+        string queue = await TempQueueAsync(ch);
+        byte[] headers = [0, 0, 0, 11, 1, (byte)'n', (byte)'L', .. new byte[8]];
+        BinaryPrimitives.WriteInt64BigEndian(headers.AsSpan(7), 1_700_000_000_000);
+
+        await RawPublisher.PublishAsync(
+            queue,
+            RawPublisher.HeadersFlag,
+            headers,
+            "x"u8.ToArray(),
+            Ct
+        );
+        Message msg = (await ch.BasicGetAsync(queue, noAck: true, Ct))!;
+
+        Assert.Null(msg.PropertiesError);
+        Assert.Equal(1_700_000_000_000L, Assert.Single(msg.Properties.Headers!).Value);
+    }
+
+    [Fact]
     public async Task Undecodable_properties_arrive_as_PropertiesError_and_keep_the_connection()
     {
         AmqpChannel ch = await OpenChannelAsync();
