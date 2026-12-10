@@ -106,6 +106,8 @@ LavinMQ does not block the connection. When it is low on disk space, it refuses 
 
 `RpcCallAsync` does the same. While the broker blocks the connection, it waits before it sends the request. The call's timeout covers that wait, so a call that times out while the connection is blocked sends nothing and throws `TimeoutException`. LavinMQ refuses a request with the same 406 when it is low on disk space, and the call fails with `ChannelClosedException`. The next call opens a new channel for RPC only when `ReconnectDelay` has passed since the close.
 
+LavinMQ also refuses the declare of a new queue when it is low on disk space, with 406 `Server low on disk space, can not create queue`, and `QueueAsync` fails with `ChannelClosedException`. The declare, bind, unbind, purge, delete and `GetAsync` calls of a client share 1 channel, and that is the channel LavinMQ closes. The next of these calls opens a new channel only when `ReconnectDelay` has passed since the close, so code that declares a queue for each request tries about once per delay. A call that comes later than that does not wait.
+
 ### Consume as a stream
 
 ```csharp

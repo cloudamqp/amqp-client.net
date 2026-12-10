@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text.Json;
+using CloudAMQP.Amqp.Protocol;
 using CloudAMQP.Amqp.Tests.Support;
 using Xunit;
 
@@ -398,5 +400,58 @@ public class DeclarationTests
         );
 
         Assert.All(queues, q => Assert.Same(queues[0], q));
+    }
+
+    [Fact]
+    public async Task A_refusal_for_low_disk_space_delays_the_next_channel_for_declares()
+    {
+        await using var broker = new FakeBroker();
+        Task accept = broker.AcceptAsync(Wait.Ct);
+        await using var client = await Clients.StartAsync(
+            broker.Uri,
+            new ClientOptions { ReconnectDelay = TimeSpan.FromMilliseconds(500) }
+        );
+        await Wait.For(accept);
+
+        Task<AmqpQueue> refused = client.QueueAsync("refused", cancellationToken: Wait.Ct);
+        FakeBroker.Frame open = await broker.ReadAsync(Wait.Ct);
+        Assert.Equal(Method.ChannelOpen, open.Method);
+        await broker.SendAsync(open.Channel, Method.ChannelOpenOk, FakeBroker.U32(0), Wait.Ct);
+        Assert.Equal(Method.QueueDeclare, (await broker.ReadAsync(Wait.Ct)).Method);
+        var clock = Stopwatch.StartNew();
+        await broker.SendAsync(
+            open.Channel,
+            Method.ChannelClose,
+            [
+                .. FakeBroker.U16(406),
+                .. FakeBroker.ShortString(
+                    "PRECONDITION_FAILED - Server low on disk space, can not create queue"
+                ),
+                .. FakeBroker.U16(50),
+                .. FakeBroker.U16(10),
+            ],
+            Wait.Ct
+        );
+        Assert.Equal(Method.ChannelCloseOk, (await broker.ReadAsync(Wait.Ct)).Method);
+        var error = await Assert.ThrowsAsync<ChannelClosedException>(() => Wait.For(refused));
+        Assert.Equal(406, error.ReplyCode);
+
+        Task<AmqpQueue> next = client.QueueAsync("next", cancellationToken: Wait.Ct);
+        open = await broker.ReadAsync(Wait.Ct);
+        Assert.Equal(Method.ChannelOpen, open.Method);
+        Assert.True(
+            clock.ElapsedMilliseconds >= 450,
+            $"Opened after {clock.ElapsedMilliseconds} ms"
+        );
+        await broker.SendAsync(open.Channel, Method.ChannelOpenOk, FakeBroker.U32(0), Wait.Ct);
+        Assert.Equal(Method.QueueDeclare, (await broker.ReadAsync(Wait.Ct)).Method);
+        await broker.SendAsync(
+            open.Channel,
+            Method.QueueDeclareOk,
+            [.. FakeBroker.ShortString("next"), .. FakeBroker.U32(0), .. FakeBroker.U32(0)],
+            Wait.Ct
+        );
+        Assert.Equal("next", (await Wait.For(next)).Name);
+        broker.Drop();
     }
 }

@@ -554,7 +554,8 @@ public sealed partial class AmqpClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// The channel for declarations and other synchronous calls. Reopened if the broker closed it.
+    /// The channel for declarations and other synchronous calls. Reopened if the broker closed it,
+    /// after the wait of <see cref="LowDiskDelayAsync"/>.
     /// </summary>
     private ValueTask<AmqpChannel> OpsChannelAsync(CancellationToken cancellationToken) =>
         ChannelAsync(
@@ -594,8 +595,7 @@ public sealed partial class AmqpClient : IAsyncDisposable
     )
     {
         Session session = await SessionAsync(cancellationToken).ConfigureAwait(false);
-        if (confirm)
-            await LowDiskDelayAsync(get(session), cancellationToken).ConfigureAwait(false);
+        await LowDiskDelayAsync(get(session), cancellationToken).ConfigureAwait(false);
         await _channelLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {

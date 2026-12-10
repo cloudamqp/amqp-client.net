@@ -16,6 +16,13 @@ public sealed partial class AmqpClient
     /// a server-named, exclusive, auto-delete queue. Declaring the same name again returns the same
     /// object.
     /// </summary>
+    /// <remarks>
+    /// When LavinMQ is low on disk space, it refuses the declare of a new queue with 406
+    /// (PRECONDITION_FAILED) and closes the channel, and the call fails with
+    /// <see cref="ChannelClosedException"/>. The declare, bind, unbind, purge, delete and
+    /// <see cref="GetAsync"/> calls of the client share that channel. The next of them opens a new
+    /// channel only when <see cref="ClientOptions.ReconnectDelay"/> has passed since the close.
+    /// </remarks>
     public async Task<AmqpQueue> QueueAsync(
         string name = "",
         QueueOptions? options = null,
