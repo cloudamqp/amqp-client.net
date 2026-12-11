@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, a cancel or a client stop during the connect could fail with `ConnectionClosedException` instead of `OperationCanceledException`. Windows reports a cancelled socket read as an I/O error.
+
 ## [0.1.0-preview.1] - 2026-12-10
 
 The first release, as a preview: the API can still change. Known limitations: the client logs in only with the PLAIN mechanism, and the low-level API does not reconnect.

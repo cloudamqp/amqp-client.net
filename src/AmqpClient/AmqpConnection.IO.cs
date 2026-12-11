@@ -484,6 +484,8 @@ public sealed partial class AmqpConnection
         }
         catch (IOException e)
         {
+            // On Windows a cancelled socket read fails with IOException, not the cancellation.
+            cancellationToken.ThrowIfCancellationRequested();
             throw new ConnectionClosedException(
                 $"Handshake with {_options.Host} failed (expected {Method.Name(expected)}): "
                     + $"{e.Message.TrimEnd('.')}. "

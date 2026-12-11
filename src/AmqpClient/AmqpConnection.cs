@@ -342,6 +342,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         }
         catch (IOException e)
         {
+            // On Windows a cancelled socket read fails with IOException, not the cancellation.
+            cancellationToken.ThrowIfCancellationRequested();
             throw new ConnectionClosedException(
                 $"Connection to {options.Host} closed during the TLS handshake: {e.Message}",
                 e
