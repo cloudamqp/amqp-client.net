@@ -32,6 +32,17 @@ public class SubscribeTests
     }
 
     [Fact]
+    public async Task SubscribeAsync_on_a_queue_throws_for_a_null_handler()
+    {
+        await using var client = await Clients.StartAsync();
+        var queue = await client.TempQueueAsync();
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            queue.SubscribeAsync(null!, cancellationToken: Wait.Ct)
+        );
+    }
+
+    [Fact]
     public async Task A_handler_that_returns_acks_the_message()
     {
         await using var client = await Clients.StartAsync();
