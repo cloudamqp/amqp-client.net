@@ -679,7 +679,7 @@ public sealed partial class AmqpConnection : IAsyncDisposable
         Interlocked.Exchange(ref _unblocked, null)?.TrySetResult();
         _events.Writer.TryComplete();
         _closeOk.TrySetResult();
-        _updateSecretOk?.TrySetException(closed);
+        _updateSecretOk?.TrySetException(Closed(closed));
         _outgoing.Writer.CancelPendingFlush();
         _outgoing.Reader.CancelPendingRead();
         return true;
