@@ -480,9 +480,8 @@ public sealed partial class AmqpConnection : IAsyncDisposable
     /// <paramref name="reason"/> is longer than 255 UTF-8 bytes, or the method does not fit in 1
     /// frame.
     /// </exception>
-    /// <exception cref="ConnectionClosedException">The connection is closed.</exception>
-    /// <exception cref="AmqpProtocolException">
-    /// The connection closed because of a protocol error while the call waited for the reply.
+    /// <exception cref="ConnectionClosedException">
+    /// The connection is closed, or it closed while the call waited for the reply.
     /// </exception>
     public async Task UpdateSecretAsync(
         string secret,
