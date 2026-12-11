@@ -139,7 +139,11 @@ public sealed class AmqpQueue
         Func<Message, Task> handler,
         SubscribeOptions? options = null,
         CancellationToken cancellationToken = default
-    ) => Client.SubscribeCoreAsync(this, handler, options, cancellationToken);
+    )
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return Client.SubscribeCoreAsync(this, handler, options, cancellationToken);
+    }
 
     /// <summary>
     /// Consumes as an async stream. Ack each message yourself.

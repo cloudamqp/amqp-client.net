@@ -582,6 +582,21 @@ public class ConnectionTests : LowLevelTest
     }
 
     [Fact]
+    public async Task A_protocol_error_during_UpdateSecretAsync_fails_it_with_ConnectionClosedException()
+    {
+        await using var broker = new FakeBroker();
+        AmqpConnection conn = await broker.ConnectAsync(Ct);
+        conn.CloseTimeout = TimeSpan.FromMilliseconds(500);
+        Task update = conn.UpdateSecretAsync("secret", "test", Ct);
+        Assert.Equal(Method.ConnectionUpdateSecret, (await broker.ReadAsync(Ct)).Method);
+
+        await broker.SendAsync(0, Method.ConnectionOpenOk, [0], Ct);
+
+        var e = await Assert.ThrowsAsync<ConnectionClosedException>(() => Within(update));
+        Assert.IsType<AmqpProtocolException>(e.InnerException);
+    }
+
+    [Fact]
     public async Task A_broker_close_that_nobody_reads_leaves_no_unobserved_exception()
     {
         string reason = Broker.Name("unread-close");
