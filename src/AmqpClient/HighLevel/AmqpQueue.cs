@@ -120,7 +120,7 @@ public sealed class AmqpQueue
     /// </summary>
     /// <remarks>
     /// A message is acked when the handler returns and rejected when it throws. See
-    /// <see cref="AmqpClient.SubscribeAsync"/> for the details.
+    /// <see cref="AmqpClient.SubscribeAsync"/> for the details and the exceptions.
     /// </remarks>
     /// <param name="handler">Runs for each message.</param>
     /// <param name="options">Settings for the subscription. Null uses the defaults.</param>
