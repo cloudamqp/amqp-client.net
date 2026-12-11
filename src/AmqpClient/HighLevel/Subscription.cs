@@ -9,13 +9,17 @@ using CloudAMQP.Amqp.Protocol;
 namespace CloudAMQP.Amqp;
 
 /// <summary>
-/// A consumer created by <see cref="AmqpClient.SubscribeAsync"/>. It runs on its own channel and
-/// starts again on the new connection after a reconnect, or on a new channel when its channel
-/// closes. If the broker refuses that, for example because another consumer holds the queue for a
-/// moment or because the queue is gone, the subscription tries again with the reconnect backoff.
-/// By default it keeps trying until it is cancelled or the client stops. With
-/// <see cref="ClientOptions.MaxRetries"/> it stops after that many refused attempts.
+/// A consumer created by <see cref="AmqpClient.SubscribeAsync"/>. It starts again after a
+/// reconnect.
 /// </summary>
+/// <remarks>
+/// The subscription runs on its own channel. It starts again on the new connection after a
+/// reconnect, or on a new channel when its channel closes. If the broker refuses that, for
+/// example because another consumer holds the queue for a moment or because the queue is gone,
+/// the subscription tries again with the reconnect backoff. By default it keeps trying until it
+/// is cancelled or the client stops. With <see cref="ClientOptions.MaxRetries"/> it stops after
+/// that many refused attempts.
+/// </remarks>
 public sealed class Subscription : IAsyncDisposable
 {
     private readonly AmqpClient _client;
@@ -76,7 +80,11 @@ public sealed class Subscription : IAsyncDisposable
     public bool IsStopped => Volatile.Read(ref _stopped) == 1;
 
     /// <summary>
-    /// Completes when the subscription stops. Faults with <see cref="ConsumerCancelledException"/>
+    /// Completes when the subscription stops. Faults when the subscription stops because of an
+    /// error.
+    /// </summary>
+    /// <remarks>
+    /// It faults with <see cref="ConsumerCancelledException"/>
     /// if the broker cancelled it, for example because the queue was deleted, with
     /// <see cref="ChannelClosedException"/> if the broker refused to start it again
     /// <see cref="ClientOptions.MaxRetries"/> times after a reconnect or after its channel closed,
@@ -84,7 +92,7 @@ public sealed class Subscription : IAsyncDisposable
     /// <see cref="ClientOptions.MaxRetries"/>, a subscription that the broker keeps refusing does
     /// not complete: it keeps trying. Reading it is optional: an unread fault does not reach
     /// <see cref="TaskScheduler.UnobservedTaskException"/>.
-    /// </summary>
+    /// </remarks>
     public Task Completion => _completion.Task;
 
     private static TaskCompletionSource<AmqpConsumer> NewCurrent() =>
@@ -598,10 +606,13 @@ public sealed class Subscription : IAsyncDisposable
     }
 
     /// <summary>
-    /// Cancels the consumer, waits for running handlers, then closes the channel. Inside the
-    /// handler it returns without waiting: the subscription stops when the handler returns, and
-    /// the handler's message is still acked.
+    /// Cancels the consumer, waits for running handlers, then closes the channel.
     /// </summary>
+    /// <remarks>
+    /// Inside the handler it returns without waiting. The subscription then stops when the handler
+    /// returns, and the handler's message is still acked.
+    /// </remarks>
+    /// <returns>A task that completes when the subscription has stopped.</returns>
     public async Task CancelAsync()
     {
         Stop(null);
@@ -610,7 +621,8 @@ public sealed class Subscription : IAsyncDisposable
             await Task.WhenAny(_completion.Task).ConfigureAwait(false);
     }
 
-    /// <summary>Cancels the subscription.</summary>
+    /// <summary>Cancels the subscription like <see cref="CancelAsync"/>.</summary>
+    /// <returns>A task that completes when the subscription has stopped.</returns>
     public ValueTask DisposeAsync() => new(CancelAsync());
 
     /// <summary>

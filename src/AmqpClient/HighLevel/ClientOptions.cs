@@ -14,23 +14,30 @@ public sealed record ClientOptions
 
     /// <summary>
     /// Runs after every connect and reconnect, after the recorded topology and subscriptions are
-    /// restored. A subscription that the broker refused can still be trying to start again. The
-    /// client is usable inside the callback. The token is cancelled when the client stops.
-    /// Exceptions are logged.
+    /// restored.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// A subscription that the broker refused can still be trying to start again. The client is
+    /// usable inside the callback. The token is cancelled when the client stops. Exceptions are
+    /// logged.
+    /// </para>
+    /// <para>
     /// If the connection drops while the callback runs, client calls inside it throw
     /// <see cref="ConnectionClosedException"/> instead of waiting for the reconnect. The client
     /// reconnects when the callback returns, and then runs it again.
+    /// </para>
     /// </remarks>
     public Func<AmqpClient, CancellationToken, Task>? OnConnected { get; init; }
 
     /// <summary>
-    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached. The
-    /// client is stopped by then, and its subscriptions end with a
+    /// Runs when the client stops reconnecting because <see cref="MaxRetries"/> is reached.
+    /// </summary>
+    /// <remarks>
+    /// The client is stopped by then, and its subscriptions end with a
     /// <see cref="ConnectionClosedException"/>. The client awaits the task, and
     /// <see cref="AmqpClient.StopAsync"/> waits for it. Exceptions are logged.
-    /// </summary>
+    /// </remarks>
     public Func<Exception, Task>? OnFailed { get; init; }
 
     /// <summary>
@@ -50,12 +57,15 @@ public sealed record ClientOptions
 
     /// <summary>
     /// First reconnect delay. Doubles per failed attempt, with jitter, up to
-    /// <see cref="MaxReconnectDelay"/>. A subscription waits the same delays between its attempts
+    /// <see cref="MaxReconnectDelay"/>.
+    /// </summary>
+    /// <remarks>
+    /// A subscription waits the same delays between its attempts
     /// to start again after its channel closed, or after the broker refused it on a reconnect.
     /// After LavinMQ refused a publish, an RPC request or a queue declare because it is low on disk
     /// space, the client opens the channel that replaces the closed one only this long after the
     /// close.
-    /// </summary>
+    /// </remarks>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Longest reconnect delay.</summary>
@@ -63,12 +73,14 @@ public sealed record ClientOptions
 
     /// <summary>
     /// How long <see cref="AmqpClient.StopAsync"/> and <see cref="AmqpClient.DisposeAsync"/> wait
-    /// for running subscription handlers before they close the connection. After that the
-    /// connection closes anyway: the handlers still running can't ack, and the broker delivers
-    /// their messages again. <see cref="TimeSpan.Zero"/> does not wait, and
-    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits without a limit. Other
-    /// negative values are rejected. Default 30 seconds.
+    /// for running subscription handlers before they close the connection. Default 30 seconds.
     /// </summary>
+    /// <remarks>
+    /// After that the connection closes anyway: the handlers still running can't ack, and the
+    /// broker delivers their messages again. <see cref="TimeSpan.Zero"/> does not wait, and
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits without a limit. Other
+    /// negative values are rejected.
+    /// </remarks>
     public TimeSpan StopTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
@@ -78,21 +90,25 @@ public sealed record ClientOptions
 
     /// <summary>
     /// Called before every connect and reconnect for the user and password to log in with,
-    /// instead of those in the <see cref="ConnectionOptions"/>. Use it for a password that
-    /// expires, such as an OAuth 2 access token. When the credentials have an
-    /// <see cref="Credentials.ExpiresAt"/>, the client calls it again on the open connection when
-    /// 80 % of the time from the call to that expiry has passed, and sends the new password with
-    /// <see cref="AmqpConnection.UpdateSecretAsync"/>. This starts when the connection opens,
-    /// before the topology is restored and <see cref="OnConnected"/> runs. The token is cancelled
-    /// when the client stops, and in a refresh also when the connection closes.
+    /// instead of those in the <see cref="ConnectionOptions"/>.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Use it for a password that expires, such as an OAuth 2 access token. When the credentials
+    /// have an <see cref="Credentials.ExpiresAt"/>, the client calls it again on the open
+    /// connection when 80 % of the time from the call to that expiry has passed, and sends the new
+    /// password with <see cref="AmqpConnection.UpdateSecretAsync"/>. This starts when the
+    /// connection opens, before the topology is restored and <see cref="OnConnected"/> runs. The
+    /// token is cancelled when the client stops, and in a refresh also when the connection closes.
+    /// </para>
+    /// <para>
     /// An exception from the callback fails <see cref="AmqpClient.StartAsync"/> on the first
     /// connect, and counts as a failed attempt in a reconnect. When it fails in a refresh on the
     /// open connection, or returns credentials that expire in less than 1 second, the client logs
     /// a warning, sends nothing, and tries again after the reconnect delays. If
     /// the broker closes the connection, because the password expired or the broker refused the
     /// new one, the reconnect calls the callback again. A refresh does not change the user.
+    /// </para>
     /// </remarks>
     public Func<CancellationToken, ValueTask<Credentials>>? CredentialsProvider { get; init; }
 
@@ -137,13 +153,14 @@ public sealed record ClientOptions
 /// </param>
 public sealed record Credentials(string User, string Password, DateTimeOffset? ExpiresAt = null)
 {
-    /// <summary>Hides the password.</summary>
+    /// <summary>Returns the credentials as text without the password.</summary>
+    /// <returns>The user and the expiry time. The text does not contain the password.</returns>
     public override string ToString() =>
         $"Credentials {{ User = {User}, ExpiresAt = {ExpiresAt} }}";
 }
 
 /// <summary>
-/// Options for <see cref="AmqpClient.SubscribeAsync"/> and <see cref="AmqpQueue.ConsumeAsync"/>.
+/// Settings for <see cref="AmqpClient.SubscribeAsync"/> and <see cref="AmqpQueue.ConsumeAsync"/>.
 /// </summary>
 public sealed record SubscribeOptions
 {
@@ -160,16 +177,19 @@ public sealed record SubscribeOptions
     public bool NoAck { get; init; }
 
     /// <summary>
-    /// Requeue a message when its handler throws, unless <see cref="Message.Redelivered"/> is set
-    /// or the exception is a <see cref="MessageDecodeException"/>, for example from
+    /// Requeue a message once when its handler throws. Default true.
+    /// </summary>
+    /// <remarks>
+    /// The client requeues the message unless <see cref="Message.Redelivered"/> is set or the
+    /// exception is a <see cref="MessageDecodeException"/>, for example from
     /// <see cref="Message.Parse{T}"/> for a body that can't be deserialized. Then it is rejected
     /// without requeue: the broker dead-letters or drops it. The broker sets
     /// <see cref="Message.Redelivered"/> on every message it delivers again, also after a
     /// connection loss or a stopped consumer whose prefetched messages the handler never saw, so
     /// those messages get no second try. False never requeues a message whose handler throws. A
     /// message whose decode fails for a transient reason is requeued after a wait either way (see
-    /// <see cref="IMessageTransform.DecodeAsync"/>). Default true.
-    /// </summary>
+    /// <see cref="IMessageTransform.DecodeAsync"/>).
+    /// </remarks>
     public bool RequeueOnReject { get; init; } = true;
 
     /// <summary>Only this consumer may consume from the queue.</summary>
@@ -179,27 +199,31 @@ public sealed record SubscribeOptions
     public string ConsumerTag { get; init; } = "";
 
     /// <summary>
-    /// Consumer arguments, for example <c>x-priority</c> or <c>x-stream-offset</c>. On a stream,
-    /// after a reconnect, the subscription starts at the first message it read and has not
-    /// settled or has requeued, or after the last settled one, instead of at the
+    /// Consumer arguments, for example <c>x-priority</c> or <c>x-stream-offset</c>.
+    /// </summary>
+    /// <remarks>
+    /// On a stream, after a reconnect, the subscription starts at the first message it read and has
+    /// not settled or has requeued, or after the last settled one, instead of at the
     /// <c>x-stream-offset</c> given here. When the broker tracks the offset, the client leaves the
     /// offset to the broker: with a <see cref="ConsumerTag"/> and no <c>x-stream-offset</c>, or
     /// with <c>x-stream-automatic-offset-tracking</c>.
-    /// </summary>
+    /// </remarks>
     public IReadOnlyDictionary<string, object?>? Arguments { get; init; }
 
     /// <summary>
-    /// Called when a handler throws or a message can't be decoded, also for each attempt of a
-    /// message that is requeued after a transient decode failure. The client awaits the task
-    /// before it rejects the message, and the worker takes no other message meanwhile. Exceptions
-    /// are also logged.
+    /// Called when a handler throws or a message can't be decoded.
     /// </summary>
+    /// <remarks>
+    /// It is also called for each attempt of a message that is requeued after a transient decode
+    /// failure. The client awaits the task before it rejects the message, and the worker takes no
+    /// other message meanwhile. Exceptions are also logged.
+    /// </remarks>
     public Func<Message, Exception, Task>? OnError { get; init; }
 
     internal RpcRole RpcRole { get; init; }
 }
 
-/// <summary>Options for declaring a queue with <see cref="AmqpClient.QueueAsync"/>.</summary>
+/// <summary>Settings for declaring a queue with <see cref="AmqpClient.QueueAsync"/>.</summary>
 public sealed record QueueOptions
 {
     /// <summary>Survives a broker restart. Default true, except for server-named queues.</summary>
@@ -224,7 +248,9 @@ public sealed record QueueOptions
     public IReadOnlyDictionary<string, object?>? Arguments { get; init; }
 }
 
-/// <summary>Options for declaring an exchange.</summary>
+/// <summary>
+/// Settings for declaring an exchange with <see cref="AmqpClient.ExchangeAsync"/>.
+/// </summary>
 public sealed record ExchangeOptions
 {
     /// <summary>Survives a broker restart. Default true.</summary>

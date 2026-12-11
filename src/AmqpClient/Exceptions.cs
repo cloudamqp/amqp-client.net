@@ -9,10 +9,13 @@ public class AmqpException : Exception
     public AmqpException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public AmqpException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public AmqpException(string message, Exception innerException)
         : base(message, innerException) { }
 }
@@ -24,16 +27,19 @@ public class AmqpProtocolException : AmqpException
     public AmqpProtocolException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public AmqpProtocolException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public AmqpProtocolException(string message, Exception innerException)
         : base(message, innerException) { }
 
     /// <summary>
-    /// The reply code of the connection.close that the client sends: 501 FRAME_ERROR or 505
-    /// UNEXPECTED_FRAME.
+    /// The reply code of the <c>connection.close</c> that the client sends: 501 FRAME_ERROR or
+    /// 505 UNEXPECTED_FRAME.
     /// </summary>
     internal ushort ReplyCode { get; init; } = 505;
 }
@@ -45,14 +51,21 @@ public class ConnectionClosedException : AmqpException
     public ConnectionClosedException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public ConnectionClosedException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public ConnectionClosedException(string message, Exception innerException)
         : base(message, innerException) { }
 
-    /// <summary>Creates an exception from a close method.</summary>
+    /// <summary>Creates an exception from a <c>connection.close</c> method.</summary>
+    /// <param name="replyCode">AMQP reply code.</param>
+    /// <param name="replyText">Reply text from the broker.</param>
+    /// <param name="classId">Class ID of the method that caused the close, or 0.</param>
+    /// <param name="methodId">Method ID of the method that caused the close, or 0.</param>
     public ConnectionClosedException(
         ushort replyCode,
         string replyText,
@@ -94,42 +107,55 @@ public class ConnectionClosedException : AmqpException
 }
 
 /// <summary>
-/// The TLS handshake failed, for example because the broker's certificate is not valid. The
-/// message gives the reason, and the inner exception is the
-/// <see cref="System.Security.Authentication.AuthenticationException"/> of the handshake.
+/// The TLS handshake failed, for example because the broker's certificate is not valid.
 /// </summary>
+/// <remarks>
+/// The message gives the reason. The inner exception is the
+/// <see cref="System.Security.Authentication.AuthenticationException"/> of the handshake.
+/// </remarks>
 public class TlsAuthenticationException : ConnectionClosedException
 {
     /// <summary>Creates an exception.</summary>
     public TlsAuthenticationException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public TlsAuthenticationException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public TlsAuthenticationException(string message, Exception innerException)
         : base(message, innerException) { }
 }
 
-/// <summary>
-/// The channel is closed. Often the broker closes it because of an error, for example 404
-/// NOT_FOUND.
-/// </summary>
+/// <summary>The channel is closed, by the broker or the client.</summary>
+/// <remarks>
+/// Often the broker closes the channel because of an error, for example 404 (NOT_FOUND).
+/// </remarks>
 public class ChannelClosedException : AmqpException
 {
     /// <summary>Creates an exception.</summary>
     public ChannelClosedException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public ChannelClosedException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public ChannelClosedException(string message, Exception innerException)
         : base(message, innerException) { }
 
-    /// <summary>Creates an exception from a close method.</summary>
+    /// <summary>Creates an exception from a <c>channel.close</c> method.</summary>
+    /// <param name="channelId">ID of the closed channel.</param>
+    /// <param name="replyCode">AMQP reply code.</param>
+    /// <param name="replyText">Reply text from the broker.</param>
+    /// <param name="classId">Class ID of the method that caused the close, or 0.</param>
+    /// <param name="methodId">Method ID of the method that caused the close, or 0.</param>
     public ChannelClosedException(
         ushort channelId,
         ushort replyCode,
@@ -180,11 +206,16 @@ public class ChannelClosedException : AmqpException
 
 /// <summary>
 /// The publish channel of an <see cref="AmqpClient"/> closed after the message was sent and before
-/// the broker confirmed it. The broker may or may not have the message. The close can come from
-/// another publish on the same channel. <see cref="Exception.InnerException"/> has the reason.
+/// the broker confirmed it.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The broker may or may not have the message. The close can come from another publish on the
+/// same channel. <see cref="Exception.InnerException"/> has the reason.
+/// </para>
+/// <para>
 /// Publish the message again if duplicates are acceptable, or if the consumer is idempotent.
+/// </para>
 /// </remarks>
 public class PublishOutcomeUnknownException : ChannelClosedException
 {
@@ -192,15 +223,18 @@ public class PublishOutcomeUnknownException : ChannelClosedException
     public PublishOutcomeUnknownException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public PublishOutcomeUnknownException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public PublishOutcomeUnknownException(string message, Exception innerException)
         : base(message, innerException) { }
 }
 
-/// <summary>The broker did not confirm a published message (basic.nack).</summary>
+/// <summary>The broker did not confirm a published message (<c>basic.nack</c>).</summary>
 public class PublishNackedException : AmqpException
 {
     /// <summary>Creates an exception.</summary>
@@ -208,18 +242,24 @@ public class PublishNackedException : AmqpException
         : base("The broker nacked the message") { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public PublishNackedException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public PublishNackedException(string message, Exception innerException)
         : base(message, innerException) { }
 }
 
 /// <summary>
-/// The broker returned a mandatory message (basic.return), for example with 312 (NO_ROUTE) because
-/// no queue is bound for its routing key, and then confirmed it.
+/// The broker returned a mandatory message with <c>basic.return</c>, and then confirmed it.
 /// </summary>
+/// <remarks>
+/// For example, the broker returns the message with 312 (NO_ROUTE) when no queue is bound for its
+/// routing key.
+/// </remarks>
 public class PublishReturnedException : AmqpException
 {
     /// <summary>Creates an exception.</summary>
@@ -227,14 +267,21 @@ public class PublishReturnedException : AmqpException
         : base("The broker returned the message") { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public PublishReturnedException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public PublishReturnedException(string message, Exception innerException)
         : base(message, innerException) { }
 
-    /// <summary>Creates an exception from a basic.return.</summary>
+    /// <summary>Creates an exception from a <c>basic.return</c>.</summary>
+    /// <param name="replyCode">Reply code, for example 312 (NO_ROUTE).</param>
+    /// <param name="replyText">Reply text, for example NO_ROUTE.</param>
+    /// <param name="exchange">Exchange the message was published to.</param>
+    /// <param name="routingKey">Routing key the message was published with.</param>
     public PublishReturnedException(
         ushort replyCode,
         string replyText,
@@ -266,8 +313,8 @@ public class PublishReturnedException : AmqpException
 }
 
 /// <summary>
-/// The properties of a message could not be decoded, or its body could not be decoded, decrypted
-/// or deserialized.
+/// The client could not decode the properties of a message, or could not decode, decrypt or
+/// deserialize its body.
 /// </summary>
 public class MessageDecodeException : AmqpException
 {
@@ -275,10 +322,13 @@ public class MessageDecodeException : AmqpException
     public MessageDecodeException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public MessageDecodeException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public MessageDecodeException(string message, Exception innerException)
         : base(message, innerException) { }
 }

@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 namespace CloudAMQP.Amqp;
 
 /// <summary>
-/// A basic.consume subscription on a low-level channel. Read deliveries with
+/// A <c>basic.consume</c> subscription on a low-level channel. Read deliveries with
 /// <see cref="ReadAllAsync"/> or <see cref="Reader"/>.
 /// </summary>
 /// <remarks>
@@ -61,14 +61,21 @@ public sealed class AmqpConsumer : IAsyncDisposable
     public ChannelReader<Message> Reader => _messages.Reader;
 
     /// <summary>
-    /// Completes when the consumer ends and no buffered message is left to read. Faults with
-    /// <see cref="ChannelClosedException"/> or <see cref="ConnectionClosedException"/> if the
-    /// channel closes, or <see cref="ConsumerCancelledException"/> if the broker cancels it, for
-    /// example because the queue was deleted.
+    /// Completes when the consumer ends and no buffered message is left to read.
     /// </summary>
+    /// <remarks>
+    /// Faults with <see cref="ChannelClosedException"/> or <see cref="ConnectionClosedException"/>
+    /// if the channel closes. Faults with <see cref="ConsumerCancelledException"/> if the broker
+    /// cancels the consumer, for example because the queue was deleted.
+    /// </remarks>
     public Task Completion => _messages.Reader.Completion;
 
     /// <summary>Reads messages until the consumer ends.</summary>
+    /// <param name="cancellationToken">Cancels the wait for the next message.</param>
+    /// <returns>The delivered messages, in the order they arrived.</returns>
+    /// <exception cref="ChannelClosedException">The channel closed.</exception>
+    /// <exception cref="ConnectionClosedException">The connection closed.</exception>
+    /// <exception cref="ConsumerCancelledException">The broker cancelled the consumer.</exception>
     public async IAsyncEnumerable<Message> ReadAllAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default
     )
@@ -81,13 +88,17 @@ public sealed class AmqpConsumer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// Cancels the consumer with basic.cancel. Buffered messages can still be read and acked.
-    /// </summary>
+    /// <summary>Cancels the consumer with <c>basic.cancel</c>.</summary>
+    /// <remarks>Buffered messages can still be read and acked.</remarks>
+    /// <param name="cancellationToken">
+    /// Cancels the wait for the reply. A cancel after the request is sent closes the channel.
+    /// </param>
+    /// <returns>A task that completes when the broker sends <c>basic.cancel-ok</c>.</returns>
     public Task CancelAsync(CancellationToken cancellationToken = default) =>
         Channel.BasicCancelAsync(ConsumerTag, cancellationToken);
 
     /// <summary>Cancels the consumer if the channel is still open.</summary>
+    /// <returns>A task that completes when the cancel is done or not needed.</returns>
     public async ValueTask DisposeAsync()
     {
         if (Completion.IsCompleted || Channel.IsClosed)
@@ -126,10 +137,13 @@ public class ConsumerCancelledException : AmqpException
     public ConsumerCancelledException() { }
 
     /// <summary>Creates an exception with a message.</summary>
+    /// <param name="message">The error message.</param>
     public ConsumerCancelledException(string message)
         : base(message) { }
 
     /// <summary>Creates an exception with a message and an inner exception.</summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this exception.</param>
     public ConsumerCancelledException(string message, Exception innerException)
         : base(message, innerException) { }
 }

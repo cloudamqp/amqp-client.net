@@ -21,9 +21,15 @@ public interface IMessageSerializer
     string ContentType { get; }
 
     /// <summary>Writes <paramref name="value"/> to <paramref name="output"/>.</summary>
+    /// <typeparam name="T">Type of the value.</typeparam>
+    /// <param name="value">The value to serialize.</param>
+    /// <param name="output">Receives the bytes of the message body.</param>
     void Serialize<T>(T value, IBufferWriter<byte> output);
 
     /// <summary>Reads a <typeparamref name="T"/> from <paramref name="body"/>.</summary>
+    /// <typeparam name="T">Type to deserialize to.</typeparam>
+    /// <param name="body">The message body, after the transforms.</param>
+    /// <returns>The deserialized value.</returns>
     /// <remarks>
     /// For a body that can never be read, throw <see cref="MessageDecodeException"/>,
     /// <see cref="JsonException"/> or <see cref="NotSupportedException"/>:
@@ -37,15 +43,23 @@ public interface IMessageSerializer
 }
 
 /// <summary>
-/// Changes the bytes of a body, for example to compress or encrypt it. Transforms run in the order
-/// they were added on publish, and in reverse order on consume. Each transform reads the properties
-/// to decide whether it applies, and may change them (headers, content encoding). A transform that
-/// runs after <see cref="AesGcmEncryption"/> on publish must not change the properties that the
-/// encryption authenticates.
+/// Changes the bytes of a message body, for example to compress or encrypt it.
 /// </summary>
+/// <remarks>
+/// Transforms run in the order they were added on publish, and in reverse order on consume. Each
+/// transform reads the properties to decide whether it applies, and can change them (headers,
+/// content encoding). A transform that runs after <see cref="AesGcmEncryption"/> on publish must
+/// not change the properties that the encryption authenticates.
+/// </remarks>
 public interface IMessageTransform
 {
     /// <summary>Transforms an outgoing body.</summary>
+    /// <param name="body">The body from the serializer or from the previous transform.</param>
+    /// <param name="context">
+    /// The properties, exchange, routing key and RPC role of the message.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the transform.</param>
+    /// <returns>The transformed body.</returns>
     ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
         ReadOnlyMemory<byte> body,
         MessageContext context,
@@ -53,6 +67,12 @@ public interface IMessageTransform
     );
 
     /// <summary>Reverses <see cref="EncodeAsync"/> for an incoming body.</summary>
+    /// <param name="body">The body as delivered, or from the previous transform.</param>
+    /// <param name="context">
+    /// The properties, exchange, routing key and RPC role of the message.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the transform.</param>
+    /// <returns>The decoded body.</returns>
     /// <remarks>
     /// Throw <see cref="MessageDecodeException"/> for a message that can never be decoded, for
     /// example a corrupt or tampered one: the client rejects it without requeue.
@@ -62,7 +82,7 @@ public interface IMessageTransform
     /// <see cref="AmqpClient.RpcServerAsync"/> and <see cref="AmqpQueue.ConsumeAsync"/> then wait
     /// and requeue the message, for as long as the
     /// failure lasts, also when <see cref="SubscribeOptions.RequeueOnReject"/> is false. The wait
-    /// is 1 second after the first failure in a row and doubles up to 30 seconds; a successful
+    /// is 1 second after the first failure in a row and doubles up to 30 seconds. A successful
     /// decode resets it. <see cref="AmqpClient.GetAsync"/> puts the message back, unless it is
     /// redelivered, and throws the exception. With <see cref="SubscribeOptions.NoAck"/> or a get
     /// with no ack, the broker has already removed the message, so it is lost.
@@ -74,7 +94,10 @@ public interface IMessageTransform
     );
 }
 
-/// <summary>What a transform knows about the message.</summary>
+/// <summary>
+/// The data of a message that a transform reads: its properties, exchange, routing key and RPC
+/// role. A transform can change the properties.
+/// </summary>
 /// <param name="Properties">Message properties. Changes on publish go to the broker.</param>
 /// <param name="Exchange">Exchange the message is published to or was delivered from.</param>
 /// <param name="RoutingKey">Routing key.</param>
@@ -92,12 +115,14 @@ public sealed record MessageContext(
     public RpcRole RpcRole { get; init; }
 
     /// <summary>
-    /// The queue of the RPC call, on the request and on the reply: the queue that
-    /// <see cref="AmqpClient.RpcCallAsync"/> sends the request to and
-    /// <see cref="AmqpClient.RpcServerAsync"/> consumes from. Null when <see cref="RpcRole"/> is
-    /// <see cref="RpcRole.None"/>. Like the role, the client sets it from the method, not from
-    /// the message.
+    /// The queue of the RPC call, on the request and on the reply. Null when
+    /// <see cref="RpcRole"/> is <see cref="RpcRole.None"/>.
     /// </summary>
+    /// <remarks>
+    /// This is the queue that <see cref="AmqpClient.RpcCallAsync"/> sends the request to and
+    /// <see cref="AmqpClient.RpcServerAsync"/> consumes from. Like the role, the client sets it
+    /// from the method, not from the message.
+    /// </remarks>
     public string? RpcQueue { get; init; }
 }
 
@@ -123,9 +148,26 @@ public enum RpcRole
 }
 
 /// <summary>
-/// The serializers and transforms that <see cref="AmqpClient"/> uses. JSON (System.Text.Json) and
-/// <c>text/plain</c> are registered by default.
+/// The serializers and transforms that <see cref="AmqpClient"/> uses.
 /// </summary>
+/// <remarks>
+/// JSON (System.Text.Json) and <c>text/plain</c> are registered by default. Pass the codecs in
+/// <see cref="ClientOptions.Codecs"/>, on the publishers and on the consumers.
+/// </remarks>
+/// <example>
+/// <code language="csharp">
+/// var codecs = new MessageCodecs()
+///     .AddSerializer(new JsonMessageSerializer(
+///         new JsonSerializerOptions(JsonSerializerDefaults.Web)
+///         {
+///             Converters = { new JsonStringEnumConverter() },
+///         }))
+///     .AddTransform(new GzipTransform { CompressAll = true });
+///
+/// var clientOptions = new ClientOptions { Codecs = codecs };
+/// await using var client = new AmqpClient("amqp://localhost", clientOptions);
+/// </code>
+/// </example>
 public sealed class MessageCodecs
 {
     // Registration copies and swaps, so publishes and consumes that run at the same time read a
@@ -151,6 +193,11 @@ public sealed class MessageCodecs
     public string DefaultContentType { get; set; } = "application/json";
 
     /// <summary>Registers or replaces the serializer for its content type.</summary>
+    /// <param name="serializer">
+    /// The serializer. Its <see cref="IMessageSerializer.ContentType"/> is the key.
+    /// </param>
+    /// <returns>These codecs, to chain calls.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="serializer"/> is null.</exception>
     public MessageCodecs AddSerializer(IMessageSerializer serializer)
     {
         ArgumentNullException.ThrowIfNull(serializer);
@@ -166,12 +213,16 @@ public sealed class MessageCodecs
         return this;
     }
 
-    /// <summary>
-    /// Adds a transform at the end of the pipeline. Add compression before encryption. A publish
-    /// fails with <see cref="InvalidOperationException"/> if a transform after
+    /// <summary>Adds a transform at the end of the pipeline.</summary>
+    /// <param name="transform">The transform.</param>
+    /// <returns>These codecs, to chain calls.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transform"/> is null.</exception>
+    /// <remarks>
+    /// Add compression before encryption. A publish fails with
+    /// <see cref="InvalidOperationException"/> if a transform after
     /// <see cref="AesGcmEncryption"/> changes the content type, content encoding, message ID,
-    /// correlation ID or an encryption header, because no consumer could decrypt that message.
-    /// </summary>
+    /// correlation ID or an encryption header. No consumer could decrypt that message.
+    /// </remarks>
     public MessageCodecs AddTransform(IMessageTransform transform)
     {
         ArgumentNullException.ThrowIfNull(transform);

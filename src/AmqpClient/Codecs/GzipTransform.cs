@@ -7,22 +7,41 @@ using System.Threading.Tasks;
 
 namespace CloudAMQP.Amqp;
 
-/// <summary>
-/// Gzip compression. Compresses bodies published with content encoding <c>gzip</c>, or every body
-/// when <see cref="CompressAll"/> is set. Decompresses bodies with content encoding <c>gzip</c>.
-/// </summary>
+/// <summary>A transform that compresses and decompresses message bodies with gzip.</summary>
+/// <remarks>
+/// On publish, it compresses bodies with the content encoding <c>gzip</c>. With
+/// <see cref="CompressAll"/>, it also compresses bodies without a content encoding, and sets
+/// the content encoding to <c>gzip</c>. On consume, it decompresses bodies with the content
+/// encoding <c>gzip</c>.
+/// </remarks>
+/// <example>
+/// <code language="csharp">
+/// var codecs = new MessageCodecs().AddTransform(new GzipTransform { CompressAll = true });
+///
+/// var clientOptions = new ClientOptions { Codecs = codecs };
+/// await using var client = new AmqpClient("amqp://localhost", clientOptions);
+/// </code>
+/// </example>
 public sealed class GzipTransform : IMessageTransform
 {
-    /// <summary>Compress every published body and set its content encoding to gzip.</summary>
+    /// <summary>
+    /// Compress every published body that has no content encoding, and set its content encoding
+    /// to <c>gzip</c>.
+    /// </summary>
     public bool CompressAll { get; init; }
 
-    /// <summary>Compression level.</summary>
+    /// <summary>Compression level. Default <see cref="CompressionLevel.Fastest"/>.</summary>
     public CompressionLevel Level { get; init; } = CompressionLevel.Fastest;
 
-    /// <summary>Largest body to decompress, to stop decompression bombs. Default 128 MiB.</summary>
+    /// <summary>Largest decompressed body, in bytes. Default 128 MiB.</summary>
+    /// <remarks>
+    /// The limit stops decompression bombs. A body that decompresses to more fails with
+    /// <see cref="MessageDecodeException"/>.
+    /// </remarks>
     public long MaxDecompressedBytes { get; init; } = 128L * 1024 * 1024;
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
     public ValueTask<ReadOnlyMemory<byte>> EncodeAsync(
         ReadOnlyMemory<byte> body,
         MessageContext context,
@@ -44,6 +63,10 @@ public sealed class GzipTransform : IMessageTransform
     }
 
     /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
+    /// <exception cref="MessageDecodeException">
+    /// The decompressed body is larger than <see cref="MaxDecompressedBytes"/>.
+    /// </exception>
     public ValueTask<ReadOnlyMemory<byte>> DecodeAsync(
         ReadOnlyMemory<byte> body,
         MessageContext context,
