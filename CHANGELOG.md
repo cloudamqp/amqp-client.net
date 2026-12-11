@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `AmqpConnection.UpdateSecretAsync` failed with `AmqpProtocolException` when a protocol error closed the connection during the call. It now fails with `ConnectionClosedException`, like the other calls, with the reason as the inner exception.
+- `AmqpQueue.SubscribeAsync` accepted a null handler and made a consumer that never acked its messages. It now throws `ArgumentNullException`.
+
 ## [0.1.0-preview.1] - 2026-12-10
 
 The first release, as a preview: the API can still change. Known limitations: the client logs in only with the PLAIN mechanism, and the low-level API does not reconnect.
