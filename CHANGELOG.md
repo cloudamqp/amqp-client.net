@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - On Windows, a cancel or a client stop during the connect could fail with `ConnectionClosedException` instead of `OperationCanceledException`. Windows reports a cancelled socket read as an I/O error.
+- `AmqpConnection.UpdateSecretAsync` failed with `AmqpProtocolException` when a protocol error closed the connection during the call. It now fails with `ConnectionClosedException`, like the other calls, with the reason as the inner exception.
+- `AmqpQueue.SubscribeAsync` accepted a null handler and made a consumer that never acked its messages. It now throws `ArgumentNullException`.
 
 ## [0.1.0-preview.1] - 2026-12-10
 
