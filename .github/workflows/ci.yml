@@ -3,10 +3,9 @@ name: CI
 on:
   push:
     branches:
-      - main
+      - "**"
+  # A push to a branch of this repository already runs CI. Only pull requests from forks need it.
   pull_request:
-    branches:
-      - main
   workflow_call:
 
 permissions:
@@ -15,6 +14,7 @@ permissions:
 jobs:
   test:
     name: LavinMQ
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -68,6 +68,7 @@ jobs:
 
   rabbitmq:
     name: RabbitMQ
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -95,6 +96,7 @@ jobs:
 
   windows:
     name: RabbitMQ on Windows
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -179,6 +181,7 @@ jobs:
 
   macos:
     name: LavinMQ on macOS
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
