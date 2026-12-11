@@ -50,7 +50,7 @@ cp README.md docs/index.md
 dotnet docfx docs/docfx.json --warningsAsErrors --serve
 ```
 
-A `v*` tag publishes it to https://cloudamqp.github.io/amqp-client.net/. To publish it again, run the Documentation workflow by hand on the tag of the last release.
+A `v*` tag publishes it to https://cloudamqp.github.io/amqp-client.net/, so the site shows the latest release. To publish it again, run the Documentation workflow by hand on the tag of the last release. A run on a branch or a pull request only builds it.
 
 ## Public API
 
