@@ -126,6 +126,7 @@ public sealed class AmqpQueue
     /// <param name="options">Settings for the subscription. Null uses the defaults.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The subscription, after the broker has accepted the consumer.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="handler"/> is null.</exception>
     /// <example>
     /// <code language="csharp">
     /// await queue.SubscribeAsync(async msg =&gt;
